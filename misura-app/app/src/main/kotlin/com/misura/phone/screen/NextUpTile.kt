@@ -57,7 +57,7 @@ fun NextUpTile(n: NextUp, mark: (@Composable () -> Unit)?, onOpen: () -> Unit, m
                 if (n.progress != null) Strip(n.progress!!)
                 else Text(n.detail, style = T.msg, color = M.text2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("tile-detail"))
             }
-            MButton(n.action, Kind.Forward, onClick = onOpen)
+            MButton(n.action, Kind.Forward, compact = true, onClick = onOpen)
         }
     }
 }

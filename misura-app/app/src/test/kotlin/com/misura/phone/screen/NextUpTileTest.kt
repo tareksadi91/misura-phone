@@ -125,6 +125,23 @@ class NextUpTileTest {
         compose.onAllNodesWithTag("seg-now").assertCountEquals(0)
     }
 
+    @Test fun buttonIsASmallPillMisura() = smallPill(Look.MISURA)
+    @Test fun buttonIsASmallPillNothing() = smallPill(Look.NOTHING)
+
+    /** 9 Dec: the tile's button is the mockup's small pill (no arrow, under the 48 dp card-button floor) so the detail keeps its room. */
+    private fun smallPill(look: Look) {
+        use(look)
+        compose.setContent { NextUpTile(tile(), null, {}, Modifier.width(320.dp)) }
+        compose.onAllNodes(androidx.compose.ui.test.hasText("→")).assertCountEquals(0)
+        val button = compose.onNode(androidx.compose.ui.test.hasClickAction()).fetchSemanticsNode()
+        val h = with(compose.density) { button.size.height.toDp() }
+        assertTrue("button is $h tall", h < 48.dp)
+        val out = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithTag("tile-detail").fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(out)
+        assertEquals(12f * com.misura.phone.cards.K, out.first().layoutInput.style.fontSize.value, 0.01f)
+        assertEquals(M.text2, out.first().layoutInput.style.color)
+    }
+
     @Test fun nowSegmentStaysInsideTheStrip() {
         assertEquals(0, nowSegment(0f)); assertEquals(13, nowSegment(1f)); assertEquals(13, nowSegment(0.99f)); assertEquals(0, nowSegment(-1f))
     }

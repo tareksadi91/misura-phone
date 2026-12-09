@@ -187,9 +187,11 @@ enum class Kind { Commit, Forward, Secondary }
 /**
  * .btn: label left, arrow right for Commit and Forward; Secondary centered.
  * [working] swaps the label for a meter and blocks taps.
+ * [compact]: a small pill for glance surfaces (the next-up tile): no arrow, 6 u padding, no 48 dp floor
+ * (Compose still widens the touch target to 48 dp).
  */
 @Composable
-fun MButton(label: String, kind: Kind, modifier: Modifier = Modifier, enabled: Boolean = true, working: Boolean = false, padV: Dp = 13.u, onClick: () -> Unit) {
+fun MButton(label: String, kind: Kind, modifier: Modifier = Modifier, enabled: Boolean = true, working: Boolean = false, padV: Dp = 13.u, compact: Boolean = false, onClick: () -> Unit) {
     // Nothing look (§13): pills; commit is white with black text (Nothing's "on"), forward a white outline, secondary a grey pill.
     val nothing = Looks.nothing
     val shape = if (nothing) RoundedCornerShape(50) else RoundedCornerShape(LocalRadii.current.tile)
@@ -207,17 +209,17 @@ fun MButton(label: String, kind: Kind, modifier: Modifier = Modifier, enabled: B
         Kind.Secondary -> Modifier.border(1.5.dp, M.outline, shape)
     }
     Row(
-        modifier.width(IntrinsicSize.Max).scale(sc).alpha(if (enabled) 1f else 0.4f).heightIn(min = 48.dp).then(base)
+        modifier.width(IntrinsicSize.Max).scale(sc).alpha(if (enabled) 1f else 0.4f).then(if (compact) Modifier else Modifier.heightIn(min = 48.dp)).then(base)
             .clickable(src, null, enabled = enabled && !working, role = Role.Button, onClickLabel = label, onClick = onClick)
             .semantics { if (working) contentDescription = "$label, working" }
-            .padding(horizontal = 12.u, vertical = padV),
+            .padding(horizontal = 12.u, vertical = if (compact) 6.u else padV),
         horizontalArrangement = if (kind == Kind.Secondary || working) Arrangement.Center else Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (working) Meter(fg, fg.copy(alpha = 0.3f), blocks = 3, modifier = Modifier.width(36.u))
         else {
             Text(label, style = T.btn, color = fg, modifier = Modifier.weight(1f, fill = false))
-            if (kind != Kind.Secondary) Text("→", style = T.btn, color = fg, modifier = Modifier.padding(start = 6.u))
+            if (kind != Kind.Secondary && !compact) Text("→", style = T.btn, color = fg, modifier = Modifier.padding(start = 6.u))
         }
     }
 }

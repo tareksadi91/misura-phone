@@ -287,10 +287,10 @@ One temporary tile on Home under the clock and date, full card width, filled fro
 | Surface, corner | `surface`, card radius | #1c1c1c, at least 20 u |
 | Label | Hanken 11.5, text-2 | NDot55Caps, red, capitals |
 | Title | Jost 17/700 | Geist 600 17 |
-| Detail | Hanken 14/400, text-2 | Geist 400, text-2 |
-| Button | forward: orange outline | forward: white outline pill |
+| Detail | Hanken 12/400, text-2 (9 Dec: was 14) | Geist 400 12, text-2 |
+| Button | forward: orange outline, compact | forward: white outline pill, compact |
 
-The tile is not tappable as a whole (only its button opens), swipes away like a task line (Hide), and yields first when Home is short of space.
+The button is the compact forward button (9 Dec, as in the mockup): no arrow, 6 u vertical padding, no 48 dp height floor (Compose still widens the touch target to 48 dp), so the detail keeps its room. The tile is not tappable as a whole (only its button opens), swipes away like a task line (Hide), and yields first when Home is short of space.
 
 ### Two looks: how UI changes are made (rule, 8 Dec)
 

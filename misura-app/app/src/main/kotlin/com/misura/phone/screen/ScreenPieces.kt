@@ -217,9 +217,10 @@ fun YourGo(modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 14
 /** While Misura decides what to do next and no step is running: the working sign at the left edge of your words. A wait past
  *  [WAIT_SHOWN_S] says so with the seconds (9 Dec: on a weak connection the screen sat silent for a minute per try). */
 @Composable
-fun Thinking(modifier: Modifier = Modifier) {
-    var waited by remember { mutableStateOf(0) }
-    androidx.compose.runtime.LaunchedEffect(Unit) {
+fun Thinking(modifier: Modifier = Modifier, since: Any = Unit) {
+    // [since] = the exchange it waits for: new words start the count again (Codex: an interrupted wait carried its seconds over).
+    var waited by remember(since) { mutableStateOf(0) }
+    androidx.compose.runtime.LaunchedEffect(since) {
         var start = -1L
         while (true) {
             androidx.compose.animation.core.withInfiniteAnimationFrameMillis { now -> if (start < 0) start = now; waited = ((now - start) / 1000).toInt() }

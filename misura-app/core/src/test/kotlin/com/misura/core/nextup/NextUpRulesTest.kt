@@ -138,6 +138,22 @@ class NextUpRulesTest {
         nextUp(listOf(call(startsIn = 5.min)), now, none, zone)!!.open shouldBe NextOpen.Link(Target.Link(LinkTemplate.CALL_JOIN, "https://meet.google.com/abc-defg-hij"))
     }
 
+    @Test fun detailDropsTheTitlesNumberOnly() {
+        fun d(title: String, location: String, kind: (Long) -> CalEvent = { mk(title, location, "", it, null, 240.min, 1) }) =
+            nextUp(listOf(kind(30.min)), now, db, zone)!!
+        d("Train to München", "ICE 1007 Berlin Hbf").let { it.title shouldBe "ICE 1007 10:30 → München"; it.detail shouldBe "in 30 min · Berlin Hbf" }
+        d("Train to München Hbf", "München Hbf").detail shouldBe "in 30 min · München Hbf"          // place words stay
+        d("Train to München", "ICE 1007").detail shouldBe "in 30 min"                              // nothing left: time only
+        d("Flight to Lisbon (LH 1172)", "LH 1172, BER T1").detail shouldBe "in 30 min · BER T1"
+    }
+
+    @Test fun placeShowsThePartBeforeTheFirstComma() {
+        fun d(location: String) = nextUp(listOf(mk("Lunch", location, "", 30.min, null, 60.min, 1)), now, none, zone)!!.detail
+        d("Simitdchi Cafe & Backhaus, Oranienstr. 12, 10999 Berlin") shouldBe "Simitdchi Cafe & Backhaus"
+        d("Hauptstraße 5") shouldBe "Hauptstraße 5"
+        d(", Room 2") shouldBe ", Room 2"
+    }
+
     @Test fun copy() {
         val t = nextUp(listOf(train(startsIn = 30.min)), now, db, zone)!!
         t.title shouldBe "10:30 → Hamburg Hbf"; t.detail shouldBe "in 30 min · Berlin Hbf"; t.action shouldBe "Open trip"
@@ -147,7 +163,7 @@ class NextUpRulesTest {
         val c = nextUp(listOf(call(startsIn = 5.min, title = "Weekly sync")), now, none, zone)!!
         c.label shouldBe "Next · 10:05"; c.title shouldBe "Weekly sync"; c.detail shouldBe "in 5 min · Meet"
         nextUp(listOf(call(startedAgo = 2.min)), now, none, zone)!!.detail shouldBe "now · Meet"
-        nextUp(listOf(place(startsIn = 30.min)), now, none, zone)!!.detail shouldBe "Hauptstraße 5, 10115 Berlin"
+        nextUp(listOf(place(startsIn = 30.min)), now, none, zone)!!.detail shouldBe "Hauptstraße 5"
         nextUp(listOf(mk("Car rental pickup", "", "", 30.min, null, 60.min, 3)), now, none, zone)!!.action shouldBe "Open event"
     }
 }

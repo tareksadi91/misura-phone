@@ -120,17 +120,21 @@ private fun build(e: CalEvent, kind: NextKind, now: Long, installed: Set<String>
         kind.isTrip() -> "Next · " + kind.name.lowercase()
         else -> "Next · " + fmt(e.begin, zone)
     }
+    val number = when (kind) { NextKind.TRAIN -> trainNumber(e); NextKind.FLIGHT -> flightNumber(e); else -> null }
     val title = if (kind.isTrip()) {
-        val number = when (kind) { NextKind.TRAIN -> trainNumber(e); NextKind.FLIGHT -> flightNumber(e); else -> null }
         (if (number != null) "$number " else "") + fmt(e.begin, zone) + " → " + (if (kind == NextKind.CAR) e.title.trim() else destination(e, kind))
     } else e.title
+    // 9 Dec: the detail never repeats the number the title shows (only that token, never place words), and a place or car
+    // shows the part before the first comma (venue or street); the rest of an address is what the button cut anyway.
+    val where = if (number != null) location.replace(number, "").replace(Regex("\\s+"), " ").trim(' ', ',', '·', '-') else location
+    val short = location.substringBefore(',').trim().ifEmpty { location }
     val detail = when {
         onTheWay -> "arrives ${fmt(e.end, zone)} · ${timeLeft(e.end - now)}"
         kind == NextKind.TRAIN || kind == NextKind.FLIGHT ->
             // Time first: the button narrows the line, so the location gets cut, never "in N min" (phone check 8 Dec).
-            if (location.isEmpty()) inMin(e.begin, now) else "${inMin(e.begin, now)} · $location"
+            if (where.isEmpty()) inMin(e.begin, now) else "${inMin(e.begin, now)} · $where"
         kind == NextKind.CALL -> "${inMin(e.begin, now)} · ${callHost(callUrl(e)!!)}"
-        else -> location
+        else -> short
     }
     val progress = if (onTheWay) ((now - e.begin).toDouble() / (e.end - e.begin)).toFloat() else null
     return NextUp(e.id, e.begin, kind, onTheWay, label, title, detail, progress, action, open, fallback)

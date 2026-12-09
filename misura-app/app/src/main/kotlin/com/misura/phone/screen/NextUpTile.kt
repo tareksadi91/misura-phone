@@ -63,9 +63,11 @@ fun NextUpTile(n: NextUp, mark: (@Composable () -> Unit)?, onOpen: () -> Unit, m
     }
 }
 
-/** 9 Dec: the detail is quieter than card body (12, not 14) so the time and the station fit beside the button. */
-@Composable
-private fun detail() = T.line.copy(fontSize = 12.s)
+/** 9 Dec: the detail is quieter than card body (12, not 14) so the time and the station fit beside the button. Home's fit check reads it too. */
+internal fun detail() = T.line.copy(fontSize = 12.s)
+
+/** The compact button's padding, top plus bottom (MButton compact: 6 u each); Home's fit check reads it. */
+internal val TILE_BUTTON_PAD = 12.u
 
 @Composable
 private fun Strip(progress: Float) {

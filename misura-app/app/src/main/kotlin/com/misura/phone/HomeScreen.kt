@@ -1080,10 +1080,10 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
     // the date or a line (none of the fit above reads it).
     val tileShown = nextUp != null && onEarlier != null && run {
         val n = nextUp
-        val button = maxOf(48.dp, heightOf(n.action, ST.step, 1) + 26.u)
+        val button = heightOf(n.action, com.misura.phone.cards.T.btn, 1) + com.misura.phone.screen.TILE_BUTTON_PAD
         val label = maxOf(16.u, heightOf(n.label, com.misura.phone.cards.T.src, 1))
         val title = heightOf(n.title, com.misura.phone.cards.T.who, 1)
-        val detail = heightOf(n.detail, com.misura.phone.cards.T.msg, 1)
+        val detail = heightOf(n.detail, com.misura.phone.screen.detail(), 1)
         val body = if (n.progress != null) detail + 6.u + button + 12.u else 6.u + maxOf(detail, button) + 8.u
         val tile = 12.u + 24.u + label + title + body
         val lines = rowHeight * (yours.size + failed.size + (if (showRunning) 1 else 0) + shownShortcuts.size) + (if (noteShown) heightOf(note!!.second, ST.step) else 0.dp)

@@ -76,7 +76,40 @@ private val SEARCH_WORDS = setOf("search", "query", "suche", "suchen", "url", "o
 private fun searchy(x: String) = x.substringAfter(":id/").split(Regex("[^\\p{L}]+|(?<=\\p{Ll})(?=\\p{Lu})")).any { it.lowercase() in SEARCH_WORDS }
 
 /** What a question card calls a gated control: its first words when they say what it does, else the commit word itself ("Submit" behind a long label). */
-fun cardWords(label: String): String = label.take(30).takeIf { commitWord(it) != null } ?: commitWord(label)?.replaceFirstChar { it.uppercase() } ?: label.take(30)
+fun cardWords(label: String): String = cardLabel(label).let { l -> l.take(30).takeIf { commitWord(it) != null } ?: commitWord(l)?.replaceFirstChar { it.uppercase() } ?: l.take(30) }
+
+/** Text and hidden label that differ only in case ("DELETE / Delete", a tester's Clock card, Nov 2026) read once: the one not all in capitals. */
+private fun cardLabel(label: String): String {
+    val parts = label.split(" / ").map { it.trim() }.filter { it.isNotEmpty() }
+    if (parts.size < 2 || parts.map { it.lowercase() }.distinct().size > 1) return label
+    return parts.firstOrNull { it != it.uppercase() } ?: parts.first()
+}
+
+// Its key adds each switch's on/off, which lives only in the line, not in the words (Codex review: a switch tapped back read as a repeat).
+private fun tapScreen(seen: List<Seen>) = seen.joinToString("\n") { x -> x.words + x.bounds.toList() + x.line.substringAfterLast('"') }
+
+/**
+ * Taps that leave the screen exactly as it was (a tester's Clock run, Nov 2026: ~25 keypad taps on "00h 00m 00s", each a different key, so
+ * never "the same tap"). A hint, never a stop: a slow app can still be loading ("yet"). Outside work(), which sits at the method-size limit.
+ * ponytail: a screen whose words never settle (a ticking clock, a live map) is never flagged, like the repeat check.
+ */
+private class FlatTaps {
+    private var from: String? = null; private var at = -1; private var n = 0
+    /** A confirmed tap on [seen]; its result is about to take did line [did].size. */
+    fun tapped(seen: List<Seen>, did: List<String>) { from = tapScreen(seen); at = did.size }
+    /** The next round's screen: unchanged → the tap's line says so, and the third in a row says try another route. */
+    fun check(seen: List<Seen>, did: MutableList<String>) {
+        val was = from ?: return; from = null
+        if (tapScreen(seen) != was || at !in did.indices) { n = 0; return }
+        did[at] = did[at] + ": no visible change yet" + if (++n == 3) "; three taps in a row changed nothing on screen. Try another route, or call done or fail" else ""
+    }
+}
+
+/** What a scroll that moved nothing says ([both]: both directions are off now). Outside work(), which sits at the method-size limit. */
+private fun scrollOff(both: Boolean, up: Boolean) = ": nothing moved (end of the page, or nothing to scroll here); " +
+    (if (both) "scroll is off in both directions until the screen changes. Try search or back"
+    else "scrolling ${if (up) "up" else "down"} is off until the screen changes. Try ${if (up) "down" else "up"}, search or back") +
+    ", or call done if the answer is on screen"
 
 /** The words of everything inside a node (not its own), each as [label]. */
 fun UiNode.labelsInside(): List<String> = children.flatMap { c -> listOfNotNull(c.label().takeIf { it.isNotBlank() }) + c.labelsInside() }
@@ -320,6 +353,7 @@ class UseApp(
         val ageMs get() = (System.nanoTime() - at) / 1_000_000
     }
     private var parked: Parked? = null // under lock
+    private var flat = FlatTaps() // this run's taps that changed nothing; a field, not a local of work(), which sits at the method-size limit
     /** Counts the screens this hand opened and launched an app on; a resume doesn't add one. */
     @Volatile var opened = 0; private set
     /** The parked screen, for tests that change what it shows. */
@@ -408,7 +442,7 @@ class UseApp(
                 hiddenOperation.withLock {
                     val pkg = args.str("app")
                     withHiddenPackage(pkg) {
-                        try { work(pkg, args, note, near).also { if (it["error"] != null) stopped() } }
+                        try { flat = FlatTaps(); work(pkg, args, note, near).also { if (it["error"] != null) stopped() } }
                         catch (e: kotlinx.coroutines.CancellationException) { stopped(); throw e }
                     }
                 }
@@ -642,17 +676,15 @@ class UseApp(
             // Any change on screen (a tap, the other direction, late loading) gives it back. Never a reason to call done.
             // Both directions are kept (Codex review): with only the last one, a static page let the model alternate down/up to the step limit.
             val stuck = mutableSetOf<Boolean>(); var stuckAt: String? = null // true = up moved nothing, false = down
-            fun unstick(now: String) { if (stuck.isNotEmpty() && now != stuckAt) { stuck.clear(); stuckAt = null } }
+            fun unstick(now: String, seen: List<Seen>? = null) { seen?.let { flat.check(it, did) }; if (stuck.isNotEmpty() && now != stuckAt) { stuck.clear(); stuckAt = null } }
             fun fingerprint(seen: List<Seen>) = seen.joinToString("\n") { x -> x.words + x.bounds.toList() }
             // A tap the model already made on this exact screen (same words in the same places, same element): it is told so, once per repeat.
             // A sports-club app's filter sheet (23 Nov) was opened and confirmed unchanged ten times until the steps ran out. A hint, never a stop:
             // a retry or a second look can be right, and the model decides; only a third same tap is not made. Only taps that went through count.
             // ponytail: taps only; a loop made of back/enter/scroll, or a screen whose words never settle (a live map), is not caught.
             // The screen is the one the model saw when it chose (a sibling may change before the tap lands: the line says "looked the same", Codex review).
-            // Its key adds each switch's on/off, which lives only in the line, not in the words (Codex review: a switch tapped back read as a repeat).
             val tappedAt = mutableMapOf<String, List<Int>>(); val refused = mutableSetOf<String>(); var repeats = 0
             var deletedHere = false // a delete in this run, before batched steps write their history
-            fun tapScreen(seen: List<Seen>) = seen.joinToString("\n") { x -> x.words + x.bounds.toList() + x.line.substringAfterLast('"') }
             // Steps (speed, 22 Nov): the rest of a steps call, run as rounds without a model call. Bound to what the model knew when it
             // planned them ([plannedWith] = words heard then); any stop clears them and the model sees the screen there (Codex audit).
             val queue = ArrayDeque<JsonObject>(); var plannedWith = 0; var stepNo = 0; var stepsTotal = 0; var modelRounds = 0; var lateNudged = false
@@ -691,14 +723,11 @@ class UseApp(
                 val seen = look.seen
                 // A scroll that left the same words in the same places moved nothing (words alone: a list of same-named tiles looked stuck, Codex P2): say so, or the model scrolls on to the end of its steps.
                 val onScreen = fingerprint(seen)
-                unstick(onScreen)
+                unstick(onScreen, seen)
                 scrolledFrom?.let {
                     if (it == onScreen) {
                         stuck += scrolledUp; stuckAt = onScreen
-                        did[did.lastIndex] = did.last() + ": nothing moved (end of the page, or nothing to scroll here); " +
-                            (if (stuck.size == 2) "scroll is off in both directions until the screen changes. Try search or back"
-                            else "scrolling ${if (scrolledUp) "up" else "down"} is off until the screen changes. Try ${if (scrolledUp) "down" else "up"}, search or back") +
-                            ", or call done if the answer is on screen"
+                        did[did.lastIndex] = did.last() + scrollOff(stuck.size == 2, scrolledUp)
                     }
                     scrolledFrom = null
                 }
@@ -883,6 +912,7 @@ class UseApp(
                     tappedAt[key] = earlier + (did.size + 1) // an unconfirmed tap may have landed: it counts as made
                     if (del != null) deletedHere = true
                     if (went == null) return "tap on ${e.line}: $UNCONFIRMED, so it may have landed. Look at the screen before tapping again" + if (del != null) " $DELETED" else ""
+                    flat.tapped(seen, did)
                     if (del != null && label == null) return "tapped ${e.line} $DELETED"
                     val before = earlier.firstOrNull() ?: return "tapped ${e.line}"
                     repeats++

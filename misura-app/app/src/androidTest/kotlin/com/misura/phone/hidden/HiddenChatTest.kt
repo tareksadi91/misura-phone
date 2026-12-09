@@ -1456,6 +1456,26 @@ class HiddenChatTest {
     }
 
     /**
+     * Taps that change nothing, each on something else (a tester's Clock run, Nov 2026: ~25 keypad taps on "00h 00m 00s", never "the same tap").
+     * Each is marked "no visible change yet"; after three in a row the model is told to try another route. A hint: the model decides.
+     * Red before: no such line comes, the scripted model taps on and the run runs out of steps.
+     */
+    @Test fun tapsThatChangeNothingArePointedOut(): Unit = runBlocking {
+        val prompts = mutableListOf<String>(); var n = 0
+        val brain = brainOf({ t ->
+            prompts += t
+            when {
+                "three taps in a row changed nothing" in t -> "done" to args("result" to "nothing to change here")
+                "TestChat" in t.substringAfter("Screen:") -> "tap" to args("i" to at(t, "Venues"))
+                else -> "tap" to args("i" to at(t.substringAfter("Screen:"), if (n++ % 2 == 0) "Venues in Berlin" else "Status: all venues")) // plain words: a tap there does nothing
+            }
+        })
+        val r = mk(brain, maxActions = 8).run(goal())
+        check(r["error"] == null) { "ran out of steps: $r\nlast screen: ${prompts.lastOrNull()}" }
+        check("no visible change yet" in prompts.last()) { prompts.last() }
+    }
+
+    /**
      * The live model ignored the hint (sports-club app, 24 Nov: the Filters sheet tapped unchanged until the step cap). The third same tap on a
      * same-looking screen is not made: the model is told to record what the list shows, go back or finish. Red before: every tap goes through
      * and the run runs out of steps.

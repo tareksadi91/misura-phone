@@ -11,7 +11,14 @@ internal class AnthropicBrain(private val apiKey: String, private val model: Str
     private val state = ProviderTurns("anthropic",model)
     override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
         val body = buildJsonObject {
-            put("model",model); put("system",system); put("max_tokens",16384)
+            put("model",model); put("max_tokens",16384)
+            // Prompt caching (a tester's note, Nov 2026): tools + system are cached at a breakpoint on the system block, so the app loop's steps
+            // (each a fresh one-turn call with the same prompt) read them back. A growing conversation also caches its history (top-level,
+            // automatic); a one-turn call doesn't, or each step would pay the write premium on its unique screen text.
+            // ponytail: the agent's system ends with the current minute and memory, so its cache holds within a task, not across minutes.
+            if (system.isBlank()) put("system",system) else putJsonArray("system") { add(buildJsonObject {
+                put("type","text"); put("text",system); putJsonObject("cache_control") { put("type","ephemeral") } }) }
+            if (turns.size > 1) putJsonObject("cache_control") { put("type","ephemeral") }
             putJsonObject("thinking") { put("type","adaptive") }
             putJsonObject("output_config") { put("effort","high") }
             putJsonArray("tools") { tools.forEach { add(buildJsonObject {

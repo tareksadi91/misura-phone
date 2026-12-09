@@ -36,6 +36,22 @@ class AnthropicBrainTest {
             h.requests.size shouldBe 2
         }
     }
+    /** Tools + system cached at the system block; the history only once the conversation has more than one turn (a tester's note, Nov 2026). */
+    @Test fun promptCaching() = runBlocking<Unit> {
+        TinyHttp { 200 to """{"stop_reason":"end_turn","content":[{"type":"text","text":"ok"}]}""" }.use { h ->
+            val client = AnthropicBrain("k","claude-opus-5-5",baseUrl=h.base)
+            fun turn(role: String, text: String) = Turn(role,Json.parseToJsonElement("""{"role":"$role","parts":[{"text":"$text"}]}""").jsonObject)
+            client.next("the prompt",listOf(turn("user","screen one")),emptyList())
+            val one = Json.parseToJsonElement(h.requests.last().body).jsonObject
+            one["system"]!!.jsonArray.single().jsonObject.let {
+                it["text"] shouldBe JsonPrimitive("the prompt")
+                it["cache_control"]!!.jsonObject["type"] shouldBe JsonPrimitive("ephemeral")
+            }
+            one["cache_control"] shouldBe null // a one-turn step: its unique screen text is not written to the cache
+            client.next("the prompt",listOf(turn("user","hi"),turn("model","hello"),turn("user","more")),emptyList())
+            Json.parseToJsonElement(h.requests.last().body).jsonObject["cache_control"]!!.jsonObject["type"] shouldBe JsonPrimitive("ephemeral")
+        }
+    }
     @Test fun truncatedAndNonobjectInputRejected() = runBlocking<Unit> {
         for ((stop,input,expected) in listOf(Triple("max_tokens","{}","incomplete"),Triple("refusal","{}","refused"),Triple("tool_use","[]","malformed")))
             TinyHttp { 200 to """{"stop_reason":"$stop","content":[{"type":"tool_use","id":"a","name":"x","input":$input}]}""" }.use { h ->

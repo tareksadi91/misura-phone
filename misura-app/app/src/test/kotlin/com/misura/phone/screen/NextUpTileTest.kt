@@ -136,6 +136,10 @@ class NextUpTileTest {
         val button = compose.onNode(androidx.compose.ui.test.hasClickAction()).fetchSemanticsNode()
         val h = with(compose.density) { button.size.height.toDp() }
         assertTrue("button is $h tall", h < 48.dp)
+        val out = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithTag("tile-detail").fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(out)
+        assertEquals(12f * com.misura.phone.cards.K, out.first().layoutInput.style.fontSize.value, 0.01f)
+        assertEquals(M.text2, out.first().layoutInput.style.color)
     }
 
     @Test fun nowSegmentStaysInsideTheStrip() {

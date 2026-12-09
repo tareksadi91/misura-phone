@@ -24,6 +24,7 @@ import com.misura.phone.cards.Looks
 import com.misura.phone.cards.M
 import com.misura.phone.cards.MButton
 import com.misura.phone.cards.T
+import com.misura.phone.cards.s
 import com.misura.phone.cards.u
 
 const val PROGRESS_SEGMENTS = 14
@@ -51,16 +52,20 @@ fun NextUpTile(n: NextUp, mark: (@Composable () -> Unit)?, onOpen: () -> Unit, m
             if (mark != null) Box(Modifier.padding(start = 8.u)) { mark() }
         }
         Text(n.title, style = T.who, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("tile-title"))
-        if (n.progress != null) Text(n.detail, style = T.msg, color = M.text2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("tile-detail"))
+        if (n.progress != null) Text(n.detail, style = detail(), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("tile-detail"))
         Row(Modifier.padding(top = 6.u), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f).padding(end = 10.u)) {
                 if (n.progress != null) Strip(n.progress!!)
-                else Text(n.detail, style = T.msg, color = M.text2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("tile-detail"))
+                else Text(n.detail, style = detail(), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("tile-detail"))
             }
             MButton(n.action, Kind.Forward, compact = true, onClick = onOpen)
         }
     }
 }
+
+/** 9 Dec: the detail is quieter than card body (12, not 14) so the time and the station fit beside the button. */
+@Composable
+private fun detail() = T.line.copy(fontSize = 12.s)
 
 @Composable
 private fun Strip(progress: Float) {

@@ -214,12 +214,28 @@ fun YourGo(modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 14
     }
 }
 
-/** While Misura decides what to do next and no step is running: the working sign alone, at the left edge of your words. */
+/** While Misura decides what to do next and no step is running: the working sign at the left edge of your words. A wait past
+ *  [WAIT_SHOWN_S] says so with the seconds (9 Dec: on a weak connection the screen sat silent for a minute per try). */
 @Composable
-fun Thinking(modifier: Modifier = Modifier) = Box(modifier.fillMaxWidth().testTag(THINKING_TAG).semantics(mergeDescendants = true) { contentDescription = "Misura is working" }) {
-    // Shifted so the centre dot, not the empty space its small dots circle through, sits on the left edge of your words.
-    WorkingDot(Modifier.offset(x = (-7).u), size = 22.u)
+fun Thinking(modifier: Modifier = Modifier) {
+    var waited by remember { mutableStateOf(0) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        var start = -1L
+        while (true) {
+            androidx.compose.animation.core.withInfiniteAnimationFrameMillis { now -> if (start < 0) start = now; waited = ((now - start) / 1000).toInt() }
+            kotlinx.coroutines.delay(1000)
+        }
+    }
+    val words = if (waited >= WAIT_SHOWN_S) "Waiting for the model · $waited s" else null
+    Row(modifier.fillMaxWidth().testTag(THINKING_TAG).semantics(mergeDescendants = true) { contentDescription = words ?: "Misura is working" },
+        verticalAlignment = Alignment.CenterVertically) {
+        // Shifted so the centre dot, not the empty space its small dots circle through, sits on the left edge of your words.
+        WorkingDot(Modifier.offset(x = (-7).u), size = 22.u)
+        if (words != null) Text(words, style = ST.nav, color = M.text2, maxLines = 1, modifier = Modifier.testTag(WAITED_TAG))
+    }
 }
+const val WAIT_SHOWN_S = 15
+const val WAITED_TAG = "thinking-waited"
 
 /**
  * Top of the screen. Root: what you asked on the left. Deeper: "‹ previous" on the left, where you are on the right.

@@ -369,12 +369,12 @@ private fun YouPage(activity: ComponentActivity) {
     }
     val facts = learned
     Group("What Misura learned", note = if (facts.isNullOrEmpty()) "Nothing yet. Tell Misura something about you and it keeps it here." else "Swipe one away to forget it. To correct one, tell Misura.") {
-        facts?.forEach { line ->
+        facts?.forEach { line -> key(line) { // each row keeps its own swipe state: a removed row's collapse never passes to the next (Codex P2)
             com.misura.phone.screen.SwipeTaskLine("Forget", onRemove = {
                 check(withContext(Dispatchers.IO) { forgetNote(prefs, line) }) { "not forgotten" }
                 learned = learned.orEmpty() - line
             }, bleed = 0.dp) { m -> SRow(line.substringAfter(": "), value = line.substringBefore(": ", "").takeIf { it.length == 10 }?.let(::shortDate), modifier = m) }
-        }
+        } }
     }
 }
 

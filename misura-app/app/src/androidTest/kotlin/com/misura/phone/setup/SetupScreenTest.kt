@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -314,11 +315,14 @@ class SetupScreenTest {
             rule.waitUntil(5000) { rule.onAllNodes(hasText("walks to work")).fetchSemanticsNodes().isNotEmpty() }
             rule.onNodeWithText("Synthetic briefing line").assertExists()
             rule.onNodeWithText("likes quiet places").assertExists()
-            val forget = rule.onNodeWithText("walks to work").fetchSemanticsNode().let { n ->
+            // Forget the first line: the one after it must stay on screen (Codex P2, rows without identity).
+            val forget = rule.onNodeWithText("likes quiet places").fetchSemanticsNode().let { n ->
                 generateSequence<SemanticsNode>(n) { it.parent }.firstNotNullOf { it.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.CustomActions)?.firstOrNull { a -> a.label == "Forget" } }
             }
             rule.runOnIdle { forget.action() }
-            rule.waitUntil(5000) { com.misura.phone.brain.notes(brain) == listOf("2026-12-01: likes quiet places") }
+            rule.waitUntil(5000) { com.misura.phone.brain.notes(brain) == listOf("2026-12-02: walks to work") }
+            Thread.sleep(600); rule.waitForIdle()
+            rule.onNodeWithText("walks to work").assertIsDisplayed()
             rule.onNodeWithContentDescription("About you").performTextInput("More. ")
             rule.onNodeWithText("Save").performScrollTo().performClick()
             rule.waitUntil(5000) { brain.privateString(com.misura.phone.debug.ABOUT_KEY)?.contains("More.") == true }

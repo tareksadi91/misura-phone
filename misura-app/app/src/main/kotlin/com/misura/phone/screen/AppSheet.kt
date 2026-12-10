@@ -187,10 +187,17 @@ fun AppSheet(state: AppSheetState, rows: SheetRows, openApp: (String) -> Unit, m
                         }
                     }
                     if (rows.filtered != null) {
-                        if (entries.isEmpty()) item {
+                        // Misura's own settings answer a search like any app ("settings", "misura"; owner, 10 Dec).
+                        val settingsHit = onSettings != null && (sheetMatches("Misura settings", state.typed))
+                        if (entries.isEmpty() && !settingsHit) item {
                             Text("No app called “${state.typed.trim()}”", style = ST.echo.copy(fontSize = 16.sp),
                                 modifier = sheetLight(state).padding(horizontal = 10.dp, vertical = 12.dp))
                         } else appRows(entries)
+                        if (settingsHit) item("misura-settings") {
+                            AppSheetRow(SheetEntry(context.packageName, "Misura settings"),
+                                highlighted = false, held = false, modifier = sheetLight(state),
+                                onOpen = { state.close(); onSettings?.invoke() })
+                        }
                     }
                     else {
                         if (onSettings != null) item("misura-settings") {

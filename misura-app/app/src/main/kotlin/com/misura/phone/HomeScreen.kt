@@ -319,8 +319,11 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
         onPauseOrDispose { load.cancel() }
     }
     fun openFirstApp() {
-        if (!listening && sheet.typed.isNotBlank()) sheetRows(currentApps, sheet.pins, sheet.counts, sheet.typed).entries
-            .firstOrNull()?.let { launchSheetEntry(context, sheet, it, openApp) }
+        if (listening || sheet.typed.isBlank()) return
+        val first = sheetRows(currentApps, sheet.pins, sheet.counts, sheet.typed).entries.firstOrNull()
+        // Enter opens the first row; when Misura settings is the only one, that is it (Codex P2).
+        if (first != null) launchSheetEntry(context, sheet, first, openApp)
+        else if (onOpenSettings != null && com.misura.phone.screen.sheetMatches("Misura settings", sheet.typed)) { sheet.close(); onOpenSettings() }
     }
     LaunchedEffect(plainHome, homeTap, openRequest) { if (sheet.engaged || sheet.searching) sheet.close() }
 

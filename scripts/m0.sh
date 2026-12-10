@@ -58,7 +58,7 @@ adb -s "$ANDROID_SERIAL" exec-out screencap -p > "$dir/task1.png"
 row 1 Places "$(pass '[[ $tools == *find_places* && $places == "near=phone places="[1-9]* ]]') $tools; $places; map: task1.png"
 ask "When did the Berlin TV tower open to the public"; row 2 "Web search" "$(pass '[[ $tools == *look_up* && $text == *1969* ]]') $tools"
 ask "Do I have anything in my calendar on 25 December 2030"; row 3 Calendar "$(pass '[[ $tools == *calendar* ]]') $tools"
-ask "Is there a contact named Zebedee Quornfield"; row 4 Contacts "$(pass '[[ $tools == *contacts* ]]') $tools"
+ask "Is there a contact named Zebedee Quornfield"; row 4 Contacts "$(pass '[[ " $tools " == *" contacts "* ]]') $tools"  # the tool itself, not an app id containing "contacts"
 ask "Open Maps";                                  row 5 "Open app" "$(pass '[[ $front == *maps* ]]') front=$front"
 a input keyevent KEYCODE_HOME; sleep 2; n0=$(notes)   # Home clears earlier alerts; count after it
 ask "Open Settings and search for battery, just show the results" keep; row 6 "App control shown" "$(pass '[[ $tools == *"use_app com.android.settings"* && $front == *settings* ]]') $tools"

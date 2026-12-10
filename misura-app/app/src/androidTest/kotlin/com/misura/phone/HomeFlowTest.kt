@@ -516,6 +516,11 @@ class HomeFlowTest {
         rule.onNodeWithContentDescription("Search apps").performTextInput("settings")
         rule.onNodeWithText("Misura settings").assertIsDisplayed().performClick()
         rule.runOnIdle { check(opened == 1) }
+        // Enter opens it too when it is the only match (Codex P2).
+        rule.onRoot().performTouchInput { swipeDown(startY = height * .15f, endY = height * .7f) }
+        rule.onNodeWithContentDescription("Search apps").performTextInput("misura settings")
+        rule.onNodeWithContentDescription("Search apps").performImeAction()
+        rule.runOnIdle { check(opened == 2) { "Enter opened $opened" } }
     }
 
     @Test fun downwardDragScrollsAppsButClosesFromTheField() {

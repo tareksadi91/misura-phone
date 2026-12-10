@@ -52,7 +52,20 @@ class AppSheetLogicTest {
     @Test fun filterUsesWordPrefixesAndNameStartsComeFirstAcrossSections() {
         val rows = sheetRows(apps, listOf(SheetEntry("google", "Google Chrome")), emptyMap(), " Ch ")
         assertEquals(listOf("Chrome", "Google Chrome"), rows.entries.map { it.name })
-        assertTrue(sheetRows(apps, emptyList(), emptyMap(), "hrom").entries.isEmpty())
+        assertTrue(sheetRows(apps, emptyList(), emptyMap(), "hr").entries.isEmpty()) // inside a name only from three letters
+    }
+
+    /** Owner, 10 Dec: "mail" finds Gmail; name and word starts still come first. */
+    @Test fun threeLettersMatchInsideANameAfterStartsAndWords() {
+        val list = listOf("Gmail" to "gmail", "Mail Box" to "box", "Email Pro" to "pro")
+        assertEquals(listOf("Mail Box", "Email Pro", "Gmail"), sheetRows(list, emptyList(), emptyMap(), "mail").entries.map { it.name })
+        assertEquals(listOf("Chrome", "Google Chrome"), sheetRows(apps, emptyList(), emptyMap(), "hrom").entries.map { it.name })
+    }
+
+    @Test fun misuraSettingsMatchesSettingsAndMisura() {
+        assertTrue(com.misura.phone.screen.sheetMatches("Misura settings", "settings"))
+        assertTrue(com.misura.phone.screen.sheetMatches("Misura settings", " Misura"))
+        assertTrue(!com.misura.phone.screen.sheetMatches("Misura settings", "s"))
     }
 
     @Test fun launchCountsSortDescendingWithAlphabeticalTies() {

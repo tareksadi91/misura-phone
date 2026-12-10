@@ -1280,16 +1280,24 @@ class HiddenChatTest {
         hand.stopped(); gone() shouldBe true
     }
 
-    /** A plain "Go" inside a "Send invite" control, and a wordless control whose "Share" sits off its centre: both ask (Codex review). */
+    /** A plain "Go" inside a "Send invite" control, and a wordless control whose "Post" sits off its centre: both ask (Codex review). */
     @Test fun theControlThatTakesTheTapIsWhatIsJudged(): Unit = runBlocking {
         val inside = parkHand(page("Gate page"), { t -> "tap" to args("i" to at(t, "Go")) })
         prim(inside.run(parkGoal("look at the gate page"))["askUser"] as JsonObject, "line") shouldBe "testapp: tap “Send invite”?"
         statusOnScreen() shouldBe "Status: none"
         inside.stopped(); gone() shouldBe true
         val wordless = parkHand(page("Gate page"), { t -> "tap" to args("i" to nth(t, "", 0)) })
-        prim(wordless.run(parkGoal("look at the gate page again"))["askUser"] as JsonObject, "line") shouldBe "testapp: tap “Share”?"
+        prim(wordless.run(parkGoal("look at the gate page again"))["askUser"] as JsonObject, "line") shouldBe "testapp: tap “Post”?"
         statusOnScreen() shouldBe "Status: none"
         wordless.stopped(); gone() shouldBe true
+    }
+
+    /** Share only opens a sheet (owner, 10 Dec 2026): tapped without a card; what is then sent in the app picked still asks. */
+    @Test fun aShareTapNeedsNoCard(): Unit = runBlocking {
+        val hand = parkHand(page("Gate page"), { t -> "tap" to args("i" to at(t, "Share")) }, finish)
+        val r = hand.run(parkGoal("share the gate page"))
+        (r["askUser"] == null) shouldBe true
+        ("Status: share sheet" in shown.last()) shouldBe true // what the hand saw after its tap: the tap went through
     }
 
     /** Spotify 4 Dec: its play button's node lies outside its parent's box; every tap was refused as "the screen changed". */

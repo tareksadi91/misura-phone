@@ -161,11 +161,8 @@ class ShortcutTool(
         }
     }.getOrNull()
 
-    private fun body(t: Target, snap: Snapshot, prompt: String?): String = buildString {
-        append("Opens ").append(snap.app); snap.detail?.let { append(" · ").append(it) }
-        if (t is Target.Link && t.template == LinkTemplate.SPOTIFY_PAGE) append("\nopen.spotify.com/").append(t.param.replace(':', '/'))
-        prompt?.let { append("\nIf it can't open: Misura does “").append(it).append("”") }
-    }
+    /** One line, where it goes (owner, 10 Dec: no link, no fallback words on the card; the title above names the thing). */
+    private fun body(snap: Snapshot): String = "Opens ${snap.app}" + (snap.detail?.let { " · $it" } ?: "")
 
     /** One clipboard read: its text and when it was set (wall clock, ms). */
     data class Copied(val text: String, val at: Long)
@@ -232,7 +229,7 @@ class ShortcutTool(
                 note(keeper.keep(draft.copy(id = UUID.randomUUID().toString(), createdAt = clock()), null) { snapshot(target) == snap }, title)
             } catch (_: StorageUnavailableException) { STORAGE }
         }
-        return card(r, "Shortcut · ${snap.app}", title, body(target, snap, prompt), "Keep")
+        return card(r, "Shortcut · ${snap.app}", title, body(snap), "Keep")
     }
 
     private suspend fun addWords(title: String, prompt: String, session: String?): JsonObject {

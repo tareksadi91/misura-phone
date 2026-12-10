@@ -1,9 +1,12 @@
 package com.misura.phone.hands
 
-/** Words on a button that mean the tap goes out to someone or costs money. English and German. Deleting stays on the phone and needs no card (owner, 1 Dec 2026). */
+/**
+ * Words on a button that mean the tap goes out to someone or costs money. English and German. Deleting stays on the phone and needs no card (owner, 1 Dec 2026).
+ * "Share"/"teilen" left the list (owner, 10 Dec 2026): a share sheet sends nothing by itself; the send or post inside the app picked still asks.
+ */
 private val COMMIT = setOf(
-    "send", "pay", "buy", "purchase", "order", "book", "submit", "post", "publish", "checkout", "transfer", "call", "share", "unsubscribe", "uninstall",
-    "senden", "absenden", "bezahlen", "zahlen", "kaufen", "bestellen", "buchen", "posten", "veröffentlichen", "überweisen", "anrufen", "teilen",
+    "send", "pay", "buy", "purchase", "order", "book", "submit", "post", "publish", "checkout", "transfer", "call", "unsubscribe", "uninstall",
+    "senden", "absenden", "bezahlen", "zahlen", "kaufen", "bestellen", "buchen", "posten", "veröffentlichen", "überweisen", "anrufen",
 )
 
 /** Deleting stays on the phone: the first delete of a request needs no card, a second one in it asks (owner, 1 Dec 2026). */

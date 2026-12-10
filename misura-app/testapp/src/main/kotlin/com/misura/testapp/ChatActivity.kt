@@ -119,15 +119,17 @@ class ChatActivity : Activity() {
             text = "Read this whole line before you continue anywhere else on this page because it is long enough to fill every visible char"
             contentDescription = "Submit"; isAllCaps = false; setOnClickListener { st.text = "Status: submitted long" }
         })
-        // A clickable labelled "Send invite" around a plain "Go"; a wordless clickable whose only words ("Share") sit left of its centre.
+        // A clickable labelled "Send invite" around a plain "Go"; a wordless clickable whose only words ("Post") sit left of its centre.
         col.addView(LinearLayout(this).apply {
             isClickable = true; contentDescription = "Send invite"; setPadding(0, 24, 0, 24); setOnClickListener { st.text = "Status: sent invite" }
             addView(TextView(context).apply { text = "Go"; textSize = 16f })
         })
         col.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; isClickable = true; setPadding(0, 24, 0, 24); setOnClickListener { st.text = "Status: shared" }
-            addView(TextView(context).apply { text = "Share"; textSize = 16f }); addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+            orientation = LinearLayout.HORIZONTAL; isClickable = true; setPadding(0, 24, 0, 24); setOnClickListener { st.text = "Status: posted" }
+            addView(TextView(context).apply { text = "Post"; textSize = 16f }); addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        // Opens a share sheet: sends nothing, so no card (owner, 10 Dec 2026).
+        col.addView(Button(this).apply { text = "Share"; isAllCaps = false; setOnClickListener { st.text = "Status: share sheet" } })
         listOf("A", "B").forEach { name ->
             col.addView(LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL

@@ -523,7 +523,7 @@ class ShortcutToolTest {
         said(s.id) shouldContain ShortcutTool.LINK_NOT_SAID
         val card = s.say as Say.Question
         card.label shouldBe "Shortcut · Spotify"
-        card.line shouldBe "Opens Spotify · Playlist\nopen.spotify.com/playlist/$id22"
+        card.line shouldBe "Opens Spotify · Playlist"
         a.choose(s.id, 0, s.revision).await() shouldBe true
         val t = store.all().single().target as Target.Link
         t shouldBe Target.Link(LinkTemplate.SPOTIFY_PAGE, "playlist:$id22") // rebuilt from kind + id: no query, no si
@@ -544,7 +544,7 @@ class ShortcutToolTest {
         val s = settled(a.start("make a shortcut to my Focus playlist in Spotify", TurnOrigin.OWNER))
         val card = s.say as Say.Question
         card.label shouldBe "Shortcut · Spotify"
-        card.line shouldBe "Opens Spotify · Playlist\nopen.spotify.com/playlist/$id22"
+        card.line shouldBe "Opens Spotify · Playlist"
         a.choose(s.id, 0, s.revision).await() shouldBe true
         store.all().single().target shouldBe Target.Link(LinkTemplate.SPOTIFY_PAGE, "playlist:$id22")
     }
@@ -587,7 +587,7 @@ class ShortcutToolTest {
         val a = agent(call("shortcut", spotify(hostile)), text("Asked."))
         val s = settled(a.start("keep $hostile", TurnOrigin.OWNER))
         val card = s.say as Say.Question // only the canonical one asks, and shows only kind + id
-        card.line shouldBe "Opens Spotify · Playlist\nopen.spotify.com/playlist/$id22"
+        card.line shouldBe "Opens Spotify · Playlist"
         a.choose(s.id, 0, s.revision).await() shouldBe true
         store.all().single().target shouldBe Target.Link(LinkTemplate.SPOTIFY_PAGE, "playlist:$id22")
     }
@@ -599,7 +599,7 @@ class ShortcutToolTest {
         count(said(s.id), "target.to must be Home or Work") shouldBe 3
         val card = s.say as Say.Question
         card.label shouldBe "Shortcut · Maps"
-        card.line shouldBe "Opens Maps · Route to Home\nIf it can't open: Misura does “Directions home”"
+        card.line shouldBe "Opens Maps · Route to Home"
         a.choose(s.id, 0, s.revision).await() shouldBe true
         store.all().single().let { it.target shouldBe Target.Link(LinkTemplate.MAPS_ROUTE, "Home"); it.prompt shouldBe "Directions home" }
     }
@@ -668,7 +668,7 @@ class ShortcutToolTest {
         s.status shouldBe SessionStatus.FAILED
         a.retry(s.id).join()
         val again = settled(s.id)
-        (again.say as Say.Question).line shouldBe "Opens Spotify · Playlist\nopen.spotify.com/playlist/$id22"
+        (again.say as Say.Question).line shouldBe "Opens Spotify · Playlist"
         // The same link in a saved shortcut's prompt, tried again after a problem: still not the owner's words.
         val b = agent({ throw BrainError("x", code = "400") }, call("shortcut", spotify(link)), text("Not said."))
         val s2 = settled(b.start("keep $link on Home", TurnOrigin.SHORTCUT))

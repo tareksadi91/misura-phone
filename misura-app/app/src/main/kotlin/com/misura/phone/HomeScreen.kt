@@ -617,10 +617,14 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                             if (say !is Say.Approve && !thinking) front?.let { PlaceDetail(it, photos, today = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate()) }
                         }
                         Screen.FullMap, Screen.Root -> when {
-                            t == Screen.FullMap || (!thinking && places.isNotEmpty() && items.isEmpty() && !drafting && (say as? Say.Answer)?.citations.isNullOrEmpty()) ->
+                            t == Screen.FullMap || (!thinking && places.isNotEmpty() && items.isEmpty() && !drafting && (say as? Say.Answer)?.citations.isNullOrEmpty()) -> {
+                                // The same "you" dot as near-me app finds (owner 10 Dec: no dot on the café map); only a search around the phone keeps one.
+                                val pids = places.map { it.id }
+                                val you by remember(o.s.id, pids) { derivedStateOf { now; com.misura.phone.hands.NearYou.at(o.s.id, pids) } }
                                 DecisionScreen(places, o.s.places?.pick, (say as? Say.Answer)?.line, nav.index, { nav = nav.select(it) },
                                     { id -> detailRevision = o.s.revision; nav = nav.open(Screen.Detail(id)) }, photos,
-                                    onMapTap = { if (nav.top != Screen.FullMap) nav = nav.open(Screen.FullMap) }, expanded = t == Screen.FullMap)
+                                    onMapTap = { if (nav.top != Screen.FullMap) nav = nav.open(Screen.FullMap) }, expanded = t == Screen.FullMap, you = you)
+                            }
                             thinking || (places.isEmpty() && items.isEmpty()) || drafting || (say as? Say.Answer)?.citations?.isNotEmpty() == true -> androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
                                 // The thread: earlier exchanges sit above, a scroll away. The one in front fills the screen from the top,
                                 // so a long answer starts where you read and the next words you say start a clean screen.

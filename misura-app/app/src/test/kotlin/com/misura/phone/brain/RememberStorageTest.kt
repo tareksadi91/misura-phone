@@ -56,4 +56,13 @@ class RememberStorageTest {
         assertTrue(result.containsKey("error"))
         assertEquals("2026-10-01: The owner cycles to work", prefs.privateString(NOTES_KEY, cipher))
     }
+
+    /** Settings' forget (10 Dec): takes out exactly the line shown, keeps the rest, never writes the notes back in plain text. */
+    @Test fun forgetNoteTakesOutExactlyThatLine() {
+        prefs.edit().putString(NOTES_KEY, cipher.encrypt("2026-12-01: likes quiet places\n2026-12-02: walks to work\n2026-12-03: walks to work")).commit()
+        assertTrue(forgetNote(prefs, "2026-12-02: walks to work", cipher))
+        assertEquals(listOf("2026-12-01: likes quiet places", "2026-12-03: walks to work"), prefs.privateString(NOTES_KEY, cipher)!!.lines())
+        assertTrue(prefs.getString(NOTES_KEY, null)!!.startsWith(StorageCipher.PREFIX))
+        assertFalse(forgetNote(prefs, "2026-12-02: walks to work", cipher))
+    }
 }

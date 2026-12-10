@@ -63,6 +63,15 @@ class Remember(private val prefs: SharedPreferences, private val today: () -> Lo
 
 fun notes(prefs: SharedPreferences): List<String> = prefs.privateString(NOTES_KEY).orEmpty().lines().filter { it.isNotBlank() }
 
+/** Settings' "forget": takes out exactly this stored line (date included). False when the notes can't be read or the line is gone. */
+fun forgetNote(prefs: SharedPreferences, line: String, cipher: StorageCipher = StorageCipher.shared): Boolean = synchronized(prefs) {
+    val stored = prefs.privateString(NOTES_KEY, cipher) ?: return false
+    val old = stored.lines().filter { it.isNotBlank() }
+    if (line !in old) return false
+    val kept = old.toMutableList().apply { remove(line) }
+    prefs.edit().putString(NOTES_KEY, cipher.encryptStrict(kept.joinToString("\n")) ?: return false).commit()
+}
+
 private fun notesForPrompt(notes: List<String>, notesRoom: Int = NOTES_ROOM): List<String> {
     var room = notesRoom
     return notes.asReversed().takeWhile { room -= it.length + 3; room >= 0 }.asReversed()

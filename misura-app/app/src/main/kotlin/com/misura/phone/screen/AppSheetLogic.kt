@@ -16,8 +16,21 @@ data class SheetRows(val pinned: List<SheetEntry>, val allApps: List<SheetEntry>
     val entries: List<SheetEntry> get() = filtered ?: (pinned + allApps)
 }
 
-private fun wordPrefix(name: String, query: String): Boolean =
-    name.lowercase().let { it.startsWith(query) || it.split(' ').any { word -> word.startsWith(query) } }
+/**
+ * How well [name] matches a lowercase [query]: 0 = the name starts with it, 1 = a word does, 2 = it is inside the name
+ * ("mail" finds Gmail; owner, 10 Dec), from three letters so two letters don't light up half the list; null = no match.
+ */
+internal fun matchRank(name: String, query: String): Int? = name.lowercase().let { n ->
+    when {
+        n.startsWith(query) -> 0
+        n.split(' ').any { it.startsWith(query) } -> 1
+        query.length >= 3 && query in n -> 2
+        else -> null
+    }
+}
+
+/** For entries outside the app list (Misura settings): the same rule, from two letters. */
+fun sheetMatches(name: String, typed: String): Boolean = typed.trim().lowercase().let { q -> q.length >= 2 && matchRank(name, q) != null }
 
 /** Index zero is nearest the field in the reverse list. Filtering begins at two letters. */
 fun sheetRows(apps: List<Pair<String, String>>, pins: List<SheetEntry>, launchCounts: Map<String, Int>, typed: String): SheetRows {
@@ -31,8 +44,8 @@ fun sheetRows(apps: List<Pair<String, String>>, pins: List<SheetEntry>, launchCo
         .map { (name, pkg) -> SheetEntry(pkg, name) }
     val query = typed.trim().lowercase()
     val filtered = if (query.length < 2) null else (pinned + all)
-        .filter { wordPrefix(it.name, query) || wordPrefix(it.shortcutLabel.orEmpty(), query) }
-        .sortedBy { !it.name.lowercase().startsWith(query) && !it.shortcutLabel.orEmpty().lowercase().startsWith(query) }
+        .mapNotNull { e -> listOfNotNull(matchRank(e.name, query), e.shortcutLabel?.let { matchRank(it, query) }).minOrNull()?.let { e to it } }
+        .sortedBy { it.second }.map { it.first }
     return SheetRows(pinned, all, filtered)
 }
 

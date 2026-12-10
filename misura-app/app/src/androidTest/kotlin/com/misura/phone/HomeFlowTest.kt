@@ -506,6 +506,18 @@ class HomeFlowTest {
         rule.onNodeWithContentDescription(ASK_FIELD).assertIsDisplayed()
     }
 
+    /** Owner, 10 Dec: typing "settings" in the app list found nothing; Misura's settings answer a search like an app. */
+    @Test fun searchingSettingsFindsMisuraSettings() {
+        var opened = 0
+        val agent = Agent(store, Script(), listOf(places), System::currentTimeMillis, scope)
+        rule.setContent { HomeScreen(agent, store, photos = null, openRequest = null,
+            apps = listOf("Clock" to "com.clock", "Gmail" to "com.gmail"), onOpenSettings = { opened++ }) }
+        rule.onRoot().performTouchInput { swipeDown(startY = height * .15f, endY = height * .7f) }
+        rule.onNodeWithContentDescription("Search apps").performTextInput("settings")
+        rule.onNodeWithText("Misura settings").assertIsDisplayed().performClick()
+        rule.runOnIdle { check(opened == 1) }
+    }
+
     @Test fun downwardDragScrollsAppsButClosesFromTheField() {
         val agent = Agent(store, Script(), listOf(places), System::currentTimeMillis, scope)
         rule.setContent { HomeScreen(agent, store, photos = null, openRequest = null,

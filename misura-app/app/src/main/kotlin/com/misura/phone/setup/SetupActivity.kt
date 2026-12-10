@@ -12,6 +12,11 @@ import android.provider.Settings
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.font.FontWeight
+import com.misura.phone.store.privateString
+import com.misura.phone.store.putPrivateString
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -116,164 +121,264 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
         catch (_: RuntimeException) { message = "Android could not open this setting." }
     }
 
+    var page by rememberSaveable { mutableStateOf(Page.MAIN) }
+    BackHandler(enabled = page != Page.MAIN) { page = Page.MAIN; message = null }
+    fun connectShizuku() {
+        try {
+            if (!phone.shizukuOn && Shizuku.pingBinder()) Shizuku.requestPermission(ShizukuBridge.PERMISSION_REQUEST)
+            else activity.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")?.let { open(it) }
+                ?: run { message = "Install and start Shizuku with wireless debugging, then return here." }
+        } catch (_: RuntimeException) { message = "Start Shizuku, then try again." }
+    }
+    fun askHome() {
+        val roles = activity.getSystemService(RoleManager::class.java)
+        open(if (roles.isRoleAvailable(RoleManager.ROLE_HOME)) roles.createRequestRoleIntent(RoleManager.ROLE_HOME) else Intent(Settings.ACTION_HOME_SETTINGS))
+    }
+    val headphonesShown = com.misura.phone.BuildConfig.DEBUG
+    // What Misura needs and does not have, in one place: the first thing the main page shows (owner, 10 Dec). Optional access
+    // (location, contacts and calendar) is not "missing"; it lives on the Phone access page.
+    val missing = buildList<Triple<String, String, () -> Unit>> {
+        if (!saved.configured) add(Triple("Model and keys", "Add a model key", { page = Page.MODEL }))
+        if (!phone.notificationOn) add(Triple("Notification access", "Off", { open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }))
+        if (!phone.accessibilityOn) add(Triple("App control", "Off", { open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }))
+        if (!phone.shizukuOn) add(Triple("Shizuku", "Not connected", ::connectShizuku))
+        if (!phone.homeOn) add(Triple("Home app", "Misura isn't Home", ::askHome))
+        if (!phone.voiceAlerts) add(Triple("Voice and alerts", "Microphone or alerts off", { permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)) }))
+        if (headphonesShown && !phone.headphones) add(Triple("Headphones", "Needs Bluetooth", { permissions.launch(com.misura.phone.voice.live.VoiceWork.NEEDED.toTypedArray()) }))
+    }
+    val phoneRequired = 5 + (if (headphonesShown) 1 else 0)
+    val phoneMissing = missing.count { it.first != "Model and keys" }
+
     MisuraSurface {
-        Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState())
-            .padding(M.gutter), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Misura settings", style = ST.said, modifier = Modifier.semantics { heading() })
-            val looks = remember { com.misura.phone.cards.Looks.available() }
-            if (looks.size > 1) Picker("Look", com.misura.phone.cards.Looks.current.label, looks.map { it.label }, !saving) { label ->
-                com.misura.phone.cards.Looks.save(activity, looks.first { it.label == label })
-                activity.recreate()
-            }
-            Picker("Model provider", provider?.label ?: "Unsupported selection", ModelProvider.entries.map { it.label }, !saving) { label ->
-                providerChoice = ModelProvider.entries.first { it.label == label }
-            }
-            Text("Your selected provider handles model requests, including memory checks and app control. Settings changes apply to the next turn.", style = ST.nav)
-            if (provider != null) {
-                Text("Model ID", style = ST.nav)
-                Field(model, { model = it }, "Model ID", singleLine = true)
-            }
-            if (provider != null && provider != ModelProvider.VERTEX) SecretField(apiKey, { apiKey = it }, "${provider.label} API key",
-                if (provider in saved.apiKeys) "Saved; leave blank to keep" else "Enter ${provider.label} API key", !saving)
-            if (provider != null && provider != ModelProvider.VERTEX) Text("Add Google Cloud for direct Maps and Places lookups, which may be faster than opening an app.", style = ST.nav)
-            Text("Service-account JSON", style = ST.nav)
-            SecretField(sa, { sa = it }, "Service-account JSON", if (saved.serviceAccount) "Saved; leave blank to keep" else "Paste service-account JSON", !saving)
-            Text("Vertex project", style = ST.nav)
-            Field(project, { project = it }, "Vertex project", singleLine = true,
-                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii))
-            Text("Leave blank to use the key’s project.", style = ST.nav)
-            Picker("Web search", search?.label ?: "Unsupported selection", SearchProvider.entries.map { it.label }, !saving) { label ->
-                searchChoice = SearchProvider.entries.first { it.label == label }
-            }
-            Text("An optional search service receives the question first. If it fails, your selected model provider can search. If direct search is unavailable, Misura may use your browser. Providers may charge for searches.", style = ST.nav)
-            if (search != null && search != SearchProvider.NATIVE) SecretField(searchKey, { searchKey = it }, "${search.label} key",
-                if (search in saved.searchKeys) "Saved; leave blank to keep" else "Enter ${search.label} key", !saving)
-            // Debug builds only, like the voice itself (debug manifest).
-            if (com.misura.phone.BuildConfig.DEBUG && saved.voices.size > 1) Picker("Voice", saved.voice?.label ?: "choose", saved.voices.map { it.label }, !saving) { label ->
-                val v = saved.voices.first { it.label == label }
-                scope.launch {
-                    try { credentialStatus = withContext(Dispatchers.IO) { settings.saveVoice(v); settings.status() } }
-                    catch (e: IllegalArgumentException) { message = e.message } catch (e: IllegalStateException) { message = e.message }
-                }
-            }
-            if (provider == null || search == null) Text("Choose a supported model provider and search service to save.", style = ST.nav)
-            MButton("Save keys", Kind.Commit, Modifier.fillMaxWidth(), enabled = provider != null && search != null, working = saving) {
-                if (provider == null || search == null) return@MButton
-                val input = CredentialInput(provider, model, apiKey, sa, project, "", search, searchKey)
-                saving = true; message = null
-                scope.launch {
-                    try {
-                        credentialStatus = withContext(Dispatchers.IO) {
-                            settings.saveConfiguration(input)
-                            settings.status()
-                        }
-                        sa = ""
-                        apiKey = ""
-                        searchKey = ""
-                        message = "Keys saved on this phone. Access was not checked."
-                    } catch (e: IllegalArgumentException) { message = e.message }
-                    catch (e: IllegalStateException) { message = e.message }
-                    catch (e: RuntimeException) {
-                        if (e is java.util.concurrent.CancellationException) throw e
-                        message = "Could not save credentials. Try again."
+        when (page) {
+            Page.MAIN -> SettingsPage("Settings", null, null) {
+                if (missing.isNotEmpty()) Group(null) {
+                    missing.forEach { (what, why, fix) ->
+                        SRow(what, sub = why, needsYou = true, onClick = fix, trailing = {
+                            MButton(if (what == "Model and keys") "Set up" else "Allow", Kind.Forward, compact = true, onClick = fix)
+                        })
                     }
-                    finally { saving = false }
                 }
-            }
-            message?.let { Text(it, style = ST.nav, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
-            Text("Phone access", style = ST.said, modifier = Modifier.padding(top = 12.dp))
-            MButton(if (phone.notificationOn) "Notification access · On" else "Allow notification access", Kind.Forward, Modifier.fillMaxWidth()) {
-                open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-            }
-            MButton(if (phone.accessibilityOn) "App control · On" else "Enable app control", Kind.Forward, Modifier.fillMaxWidth()) {
-                open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            }
-            MButton(if (phone.shizukuOn) "Shizuku · On" else "Connect Shizuku", Kind.Forward, Modifier.fillMaxWidth()) {
-                try {
-                    if (!phone.shizukuOn && Shizuku.pingBinder()) Shizuku.requestPermission(ShizukuBridge.PERMISSION_REQUEST)
-                    else activity.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")?.let { open(it) }
-                        ?: run { message = "Install and start Shizuku with wireless debugging, then return here." }
-                } catch (_: RuntimeException) { message = "Start Shizuku, then try again." }
-            }
-            Text("Shizuku needs its own pairing and start. Android may ask you to allow restricted settings for Misura.", style = ST.nav)
-            MButton(if (phone.homeOn) "Home app · On" else "Use Misura as home", Kind.Forward, Modifier.fillMaxWidth()) {
-                val roles = activity.getSystemService(RoleManager::class.java)
-                open(if (roles.isRoleAvailable(RoleManager.ROLE_HOME)) roles.createRequestRoleIntent(RoleManager.ROLE_HOME) else Intent(Settings.ACTION_HOME_SETTINGS))
-            }
-            if (com.misura.phone.BuildConfig.DEBUG) MButton("Allow headphone conversations", Kind.Forward, Modifier.fillMaxWidth()) {
-                permissions.launch(com.misura.phone.voice.live.VoiceWork.NEEDED.toTypedArray())
-            }
-            MButton(if (phone.voiceAlerts) "Voice and alerts · On" else "Allow voice and alerts", Kind.Forward, Modifier.fillMaxWidth()) {
-                permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS))
-            }
-            MButton(if (phone.location) "Location · On" else "Location for places near you", Kind.Secondary, Modifier.fillMaxWidth()) {
-                permissions.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
-            }
-            Text("Optional. Read only when you ask for places near you; approximate is enough. If Android stops asking, allow it in Misura's app settings.", style = ST.nav)
-            MButton("Contacts and calendar", Kind.Secondary, Modifier.fillMaxWidth()) {
-                permissions.launch(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.READ_CALENDAR))
-            }
-            Text("Optional, read-only access.", style = ST.nav)
-            Text("Notifications", style = ST.said, modifier = Modifier.padding(top = 12.dp))
-            Text("All apps are on by default. Turn one off to stop Misura reading its notifications. Saved history stays.", style = ST.nav)
-            if (phone.apps.isEmpty()) Text("Apps appear here when they post a notification.", style = ST.nav)
-            phone.apps.forEach { (pkg, label) ->
-                val allowed = pkg !in phone.blocked
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(allowed, role = Role.Switch) { on ->
-                    try {
-                        access.setBlocked(pkg, !on)
-                        phoneStatus = phoneStatus?.let { current ->
-                            current.copy(blocked = if (on) current.blocked - pkg else current.blocked + pkg)
-                        }
-                        refresh++
+                message?.let { Text(it, style = ST.nav, modifier = Modifier.padding(horizontal = 6.u, vertical = 6.u).semantics { liveRegion = LiveRegionMode.Polite }) }
+                Group("You") {
+                    SRow("About you and what Misura learned", chevron = true, onClick = { page = Page.YOU })
+                }
+                Group("Routines", note = if (phone.routines.isEmpty()) "No routines yet. Ask Misura: “every weekday at 8, tell me if my train is late”." else "Ask Misura to add one. A run can search, look things up and draft messages for your approval; it never operates other apps.") {
+                    phone.routines.forEach { r ->
+                        var open by remember(r.id) { mutableStateOf(false) }
+                        SRow(r.title, sub = com.misura.phone.routine.describe(r.trigger as com.misura.core.routine.Trigger.Time) + " · “" + r.prompt + "”",
+                            onClick = { open = !open }, trailing = if (!open) null else ({
+                                MButton("Remove", Kind.Secondary, compact = true) {
+                                    com.misura.phone.MisuraGraph.scope.launch {
+                                        val ok = runCatching { com.misura.phone.routine.RoutineStore(activity).remove(r.id); com.misura.phone.routine.Routines.reconcile() }.isSuccess
+                                        withContext(Dispatchers.Main) { if (ok) refresh++ else message = "Could not remove the routine." }
+                                    }
+                                }
+                            }))
                     }
-                    catch (_: RuntimeException) { message = "Could not save notification setting." }
-                }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(label, style = ST.step, modifier = Modifier.weight(1f).padding(end = 12.dp))
-                    Switch(allowed, onCheckedChange = null, colors = SwitchDefaults.colors(checkedThumbColor = M.ink, checkedTrackColor = M.orange,
-                        uncheckedThumbColor = M.text2, uncheckedTrackColor = M.surface))
                 }
-            }
-            Text("Apps Misura can use", style = ST.said, modifier = Modifier.padding(top = 12.dp))
-            Text("Misura never operates Shizuku, itself, or the authenticator and password-manager apps on its list. Banking and payment apps on its list are off until you turn one on. An app not on a list is allowed until you block it. Checked when Misura opens, resumes or replies through an app; a link that switches apps mid-task is not caught. You can still open every app yourself.", style = ST.nav)
-            fun saveAccess(pkg: String, allowed: Boolean?) {
-                try { AppAccess.set(pkg, allowed); refresh++ }
-                catch (_: RuntimeException) { message = "Could not save app setting." }
-            }
-            phone.agentApps.forEach { row ->
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(row.allowed, role = Role.Switch) { on ->
-                    // A known bank back on its default (off) is simply forgotten; any other app turned back on drops off the list.
-                    saveAccess(row.pkg, if (on) (if (row.finance) true else null) else (if (row.finance) null else false))
-                }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(row.label, style = ST.step, modifier = Modifier.weight(1f).padding(end = 12.dp))
-                    Switch(row.allowed, onCheckedChange = null, colors = SwitchDefaults.colors(checkedThumbColor = M.ink, checkedTrackColor = M.orange,
-                        uncheckedThumbColor = M.text2, uncheckedTrackColor = M.surface))
-                }
-            }
-            // Two apps with the same name show their package; the pick is taken by position, so it always maps to the row's own package.
-            val names = phone.blockable.map { (pkg, label) -> if (phone.blockable.count { it.second == label } > 1) "$label ($pkg)" else label }
-            if (names.isNotEmpty()) Picker("Block an app", "choose", names, enabled = true, onPickIndex = { i -> phone.blockable.getOrNull(i)?.let { saveAccess(it.first, false) } }) { }
-            Text("Routines", style = ST.said, modifier = Modifier.padding(top = 12.dp))
-            Text("Requests Misura runs by itself at a set time. Ask Misura to add one. A run can search, look things up and draft messages for your approval; it never operates other apps.", style = ST.nav)
-            if (phone.routines.isEmpty()) Text("No routines yet. Try: “every weekday at 8, tell me if my train is late”.", style = ST.nav)
-            phone.routines.forEach { r ->
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(r.title, style = ST.step)
-                        Text(com.misura.phone.routine.describe(r.trigger as com.misura.core.routine.Trigger.Time) + " · “" + r.prompt + "”", style = ST.nav, maxLines = 2)
-                    }
-                    MButton("Remove", Kind.Secondary) {
-                        com.misura.phone.MisuraGraph.scope.launch {
-                            val ok = runCatching { com.misura.phone.routine.RoutineStore(activity).remove(r.id); com.misura.phone.routine.Routines.reconcile() }.isSuccess
-                            withContext(Dispatchers.Main) { if (ok) refresh++ else message = "Could not remove the routine." }
+                Group("Setup") {
+                    SRow("Apps and notifications", chevron = true, onClick = { page = Page.APPS })
+                    SRow("Phone access", value = if (phoneMissing == 0) "All on" else "${phoneRequired - phoneMissing} of $phoneRequired", chevron = true, onClick = { page = Page.PHONE })
+                    SRow("Model and keys", value = provider?.label, chevron = true, onClick = { page = Page.MODEL })
+                    val looks = remember { com.misura.phone.cards.Looks.available() }
+                    if (looks.size > 1) {
+                        var lookOpen by remember { mutableStateOf(false) }
+                        Box {
+                            SRow("Look", value = com.misura.phone.cards.Looks.current.label, chevron = true, onClick = { if (!saving) lookOpen = true })
+                            DropdownMenu(lookOpen, onDismissRequest = { lookOpen = false }) {
+                                looks.forEach { l -> DropdownMenuItem(text = { Text(l.label) }, onClick = {
+                                    lookOpen = false
+                                    com.misura.phone.cards.Looks.save(activity, l)
+                                    activity.recreate()
+                                }) }
+                            }
                         }
                     }
                 }
+                Spacer(Modifier.height(16.u))
+                MButton("Done", Kind.Secondary, Modifier.fillMaxWidth(), enabled = saved.configured && !saving, onClick = onDone)
             }
-            MButton("Done", Kind.Secondary, Modifier.fillMaxWidth(), enabled = saved.configured && !saving, onClick = onDone)
+            Page.YOU -> SettingsPage("You", "Settings", { page = Page.MAIN }) { YouPage(activity) }
+            Page.PHONE -> SettingsPage("Phone access", "Settings", { page = Page.MAIN }) {
+                Group(null) {
+                    SRow("Notification access", value = if (phone.notificationOn) "On" else null, needsYou = !phone.notificationOn, chevron = true,
+                        onClick = { open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) })
+                    SRow("App control", value = if (phone.accessibilityOn) "On" else null, needsYou = !phone.accessibilityOn, chevron = true,
+                        onClick = { open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+                    SRow("Shizuku", value = if (phone.shizukuOn) "On" else "Connect", needsYou = !phone.shizukuOn, onClick = ::connectShizuku)
+                    SRow("Home app", value = if (phone.homeOn) "On" else "Use Misura", needsYou = !phone.homeOn, onClick = ::askHome)
+                    SRow("Voice and alerts", value = if (phone.voiceAlerts) "On" else "Allow", needsYou = !phone.voiceAlerts,
+                        onClick = { permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)) })
+                    if (headphonesShown) SRow("Headphone conversations", value = if (phone.headphones) "On" else "Allow", needsYou = !phone.headphones,
+                        onClick = { permissions.launch(com.misura.phone.voice.live.VoiceWork.NEEDED.toTypedArray()) })
+                }
+                Text("Shizuku needs its own pairing and start. Android may ask you to allow restricted settings for Misura.", style = ST.nav.copy(fontWeight = FontWeight(400)),
+                    modifier = Modifier.padding(horizontal = 6.u).padding(top = 5.u))
+                Group("Optional") {
+                    SRow("Location for places near you", value = if (phone.location) "On" else "Allow",
+                        onClick = { permissions.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)) })
+                    SRow("Contacts and calendar", value = if (phone.contactsCalendar) "On" else "Allow",
+                        onClick = { permissions.launch(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.READ_CALENDAR)) })
+                }
+                Text("Read only when you ask; approximate location is enough. If Android stops asking, allow it in Misura's app settings.", style = ST.nav.copy(fontWeight = FontWeight(400)),
+                    modifier = Modifier.padding(horizontal = 6.u).padding(top = 5.u))
+                message?.let { Text(it, style = ST.nav, modifier = Modifier.padding(6.u).semantics { liveRegion = LiveRegionMode.Polite }) }
+            }
+            Page.APPS -> SettingsPage("Apps and notifications", "Settings", { page = Page.MAIN }) {
+                fun saveAccess(pkg: String, allowed: Boolean?) {
+                    try { AppAccess.set(pkg, allowed); refresh++ }
+                    catch (_: RuntimeException) { message = "Could not save app setting." }
+                }
+                val names = phone.blockable.map { (pkg, label) -> if (phone.blockable.count { it.second == label } > 1) "$label ($pkg)" else label }
+                Group("Apps Misura can use", note = "Misura never operates Shizuku, itself, or the authenticator and password-manager apps on its list. Banking and payment apps on its list are off until you turn one on. An app not on a list is allowed until you block it.") {
+                    phone.agentApps.forEach { row ->
+                        SwitchRow(row.label, row.allowed) { on ->
+                            // A known bank back on its default (off) is simply forgotten; any other app turned back on drops off the list.
+                            saveAccess(row.pkg, if (on) (if (row.finance) true else null) else (if (row.finance) null else false))
+                        }
+                    }
+                    if (names.isNotEmpty()) {
+                        var blockOpen by remember { mutableStateOf(false) }
+                        Box {
+                            SRow("Block an app", value = "choose", chevron = true, onClick = { blockOpen = true })
+                            // Two apps with the same name show their package; the pick is taken by position, so it always maps to the row's own package.
+                            DropdownMenu(blockOpen, onDismissRequest = { blockOpen = false }) {
+                                names.forEachIndexed { i, n -> DropdownMenuItem(text = { Text(n) }, onClick = {
+                                    blockOpen = false
+                                    phone.blockable.getOrNull(i)?.let { saveAccess(it.first, false) }
+                                }) }
+                            }
+                        }
+                    }
+                }
+                Group("Notifications", note = if (phone.apps.isEmpty()) "Apps appear here when they post a notification." else "All apps are on by default. Turn one off to stop Misura reading its notifications. Saved history stays.") {
+                    phone.apps.forEach { (pkg, label) ->
+                        SwitchRow(label, pkg !in phone.blocked) { on ->
+                            try {
+                                access.setBlocked(pkg, !on)
+                                phoneStatus = phoneStatus?.let { current -> current.copy(blocked = if (on) current.blocked - pkg else current.blocked + pkg) }
+                                refresh++
+                            } catch (_: RuntimeException) { message = "Could not save notification setting." }
+                        }
+                    }
+                }
+                message?.let { Text(it, style = ST.nav, modifier = Modifier.padding(6.u).semantics { liveRegion = LiveRegionMode.Polite }) }
+            }
+            Page.MODEL -> SettingsPage("Model and keys", "Settings", { page = Page.MAIN }) {
+                Column(Modifier.padding(horizontal = M.gutter - M.m), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Picker("Model provider", provider?.label ?: "Unsupported selection", ModelProvider.entries.map { it.label }, !saving) { label ->
+                        providerChoice = ModelProvider.entries.first { it.label == label }
+                    }
+                    Text("Your selected provider handles model requests, including memory checks and app control. Settings changes apply to the next turn.", style = ST.nav)
+                    if (provider != null) {
+                        Text("Model ID", style = ST.nav)
+                        Field(model, { model = it }, "Model ID", singleLine = true)
+                    }
+                    if (provider != null && provider != ModelProvider.VERTEX) SecretField(apiKey, { apiKey = it }, "${provider.label} API key",
+                        if (provider in saved.apiKeys) "Saved; leave blank to keep" else "Enter ${provider.label} API key", !saving)
+                    if (provider != null && provider != ModelProvider.VERTEX) Text("Add Google Cloud for direct Maps and Places lookups, which may be faster than opening an app.", style = ST.nav)
+                    Text("Service-account JSON", style = ST.nav)
+                    SecretField(sa, { sa = it }, "Service-account JSON", if (saved.serviceAccount) "Saved; leave blank to keep" else "Paste service-account JSON", !saving)
+                    Text("Vertex project", style = ST.nav)
+                    Field(project, { project = it }, "Vertex project", singleLine = true,
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii))
+                    Text("Leave blank to use the key’s project.", style = ST.nav)
+                    Picker("Web search", search?.label ?: "Unsupported selection", SearchProvider.entries.map { it.label }, !saving) { label ->
+                        searchChoice = SearchProvider.entries.first { it.label == label }
+                    }
+                    Text("An optional search service receives the question first. If it fails, your selected model provider can search. If direct search is unavailable, Misura may use your browser. Providers may charge for searches.", style = ST.nav)
+                    if (search != null && search != SearchProvider.NATIVE) SecretField(searchKey, { searchKey = it }, "${search.label} key",
+                        if (search in saved.searchKeys) "Saved; leave blank to keep" else "Enter ${search.label} key", !saving)
+                    // Debug builds only, like the voice itself (debug manifest).
+                    if (com.misura.phone.BuildConfig.DEBUG && saved.voices.size > 1) Picker("Voice", saved.voice?.label ?: "choose", saved.voices.map { it.label }, !saving) { label ->
+                        val v = saved.voices.first { it.label == label }
+                        scope.launch {
+                            try { credentialStatus = withContext(Dispatchers.IO) { settings.saveVoice(v); settings.status() } }
+                            catch (e: IllegalArgumentException) { message = e.message } catch (e: IllegalStateException) { message = e.message }
+                        }
+                    }
+                    if (provider == null || search == null) Text("Choose a supported model provider and search service to save.", style = ST.nav)
+                    MButton("Save keys", Kind.Commit, Modifier.fillMaxWidth(), enabled = provider != null && search != null, working = saving) {
+                        if (provider == null || search == null) return@MButton
+                        val input = CredentialInput(provider, model, apiKey, sa, project, "", search, searchKey)
+                        saving = true; message = null
+                        scope.launch {
+                            try {
+                                credentialStatus = withContext(Dispatchers.IO) {
+                                    settings.saveConfiguration(input)
+                                    settings.status()
+                                }
+                                sa = ""
+                                apiKey = ""
+                                searchKey = ""
+                                message = "Keys saved on this phone. Access was not checked."
+                            } catch (e: IllegalArgumentException) { message = e.message }
+                            catch (e: IllegalStateException) { message = e.message }
+                            catch (e: RuntimeException) {
+                                if (e is java.util.concurrent.CancellationException) throw e
+                                message = "Could not save credentials. Try again."
+                            }
+                            finally { saving = false }
+                        }
+                    }
+                    message?.let { Text(it, style = ST.nav, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+                }
+            }
         }
     }
 }
+
+private enum class Page { MAIN, YOU, PHONE, APPS, MODEL }
+
+@Composable
+private fun SwitchRow(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    SRow(label, modifier = Modifier.toggleable(on, role = Role.Switch, onValueChange = onChange), trailing = {
+        Switch(on, onCheckedChange = null, colors = SwitchDefaults.colors(checkedThumbColor = M.ink, checkedTrackColor = M.orange,
+            uncheckedThumbColor = M.text2, uncheckedTrackColor = M.sunk))
+    })
+}
+
+/** "About you" (the briefing Misura reads on every call) and the facts it learned (read-only here: swipe to forget, correct by talking). */
+@Composable
+private fun YouPage(activity: ComponentActivity) {
+    val prefs = remember(activity) { activity.getSharedPreferences("brain", Context.MODE_PRIVATE) }
+    var about by remember { mutableStateOf<String?>(null) }
+    var learned by remember { mutableStateOf<List<String>?>(null) }
+    var note by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(prefs) {
+        // Both are encrypted; read off the main thread like the keys.
+        val (a, l) = withContext(Dispatchers.IO) { prefs.privateString(com.misura.phone.debug.ABOUT_KEY).orEmpty() to notes(prefs) }
+        about = a; learned = l
+    }
+    val text = about
+    Group("About you", note = note ?: "Misura reads this with every request.") {
+        if (text == null) SRow("Loading…")
+        else Field(text, { about = it }, "About you", modifier = Modifier.fillMaxWidth().heightIn(min = 90.u, max = 170.u)) // a long briefing scrolls inside, the learned list stays in view
+    }
+    MButton("Save", Kind.Forward, Modifier.fillMaxWidth().padding(top = 8.u), enabled = text != null && !saving, working = saving) {
+        val value = text ?: return@MButton
+        saving = true
+        scope.launch {
+            note = try { withContext(Dispatchers.IO) { prefs.putPrivateString(com.misura.phone.debug.ABOUT_KEY, value.trim()) }; "Saved. Misura uses it from the next request." }
+                catch (e: RuntimeException) { if (e is java.util.concurrent.CancellationException) throw e; "Could not save. Try again." }
+            saving = false
+        }
+    }
+    val facts = learned
+    Group("What Misura learned", note = if (facts.isNullOrEmpty()) "Nothing yet. Tell Misura something about you and it keeps it here." else "Swipe one away to forget it. To correct one, tell Misura.") {
+        facts?.forEach { line ->
+            com.misura.phone.screen.SwipeTaskLine("Forget", onRemove = {
+                check(withContext(Dispatchers.IO) { forgetNote(prefs, line) }) { "not forgotten" }
+                learned = learned.orEmpty() - line
+            }, bleed = 0.dp) { m -> SRow(line.substringAfter(": "), value = line.substringBefore(": ", "").takeIf { it.length == 10 }?.let(::shortDate), modifier = m) }
+        }
+    }
+}
+
+private fun shortDate(iso: String) = runCatching { java.time.LocalDate.parse(iso).format(java.time.format.DateTimeFormatter.ofPattern("d MMM")) }.getOrDefault(iso)
 
 private data class CredentialStatus(
     val provider: ModelProvider?, val search: SearchProvider?, val models: Map<ModelProvider, String>,
@@ -295,6 +400,7 @@ private data class PhoneStatus(
     /** Installed known banks plus apps the owner blocked; [blockable] = other launcher apps, (package, label). */
     val agentApps: List<AgentAppRow> = emptyList(), val blockable: List<Pair<String, String>> = emptyList(),
     val routines: List<com.misura.core.routine.Routine> = emptyList(),
+    val headphones: Boolean = false, val contactsCalendar: Boolean = false,
 )
 
 private data class AgentAppRow(val pkg: String, val label: String, val allowed: Boolean, val finance: Boolean)
@@ -325,6 +431,7 @@ private fun readPhoneStatus(activity: ComponentActivity, access: NotificationAcc
         granted(Manifest.permission.RECORD_AUDIO) && granted(Manifest.permission.POST_NOTIFICATIONS),
         granted(Manifest.permission.ACCESS_COARSE_LOCATION) || granted(Manifest.permission.ACCESS_FINE_LOCATION), apps, blocked, agentApps, blockable,
         com.misura.phone.routine.RoutineStore(activity).all().map { it.routine }.sortedBy { it.title.lowercase() },
+        com.misura.phone.voice.live.VoiceWork.NEEDED.all(::granted), granted(Manifest.permission.READ_CONTACTS) && granted(Manifest.permission.READ_CALENDAR),
     )
 }
 

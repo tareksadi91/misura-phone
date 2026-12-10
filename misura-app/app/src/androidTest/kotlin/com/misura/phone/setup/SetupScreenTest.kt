@@ -16,6 +16,9 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
@@ -65,6 +68,7 @@ class SetupScreenTest {
             rule.setContent { SetupScreen(rule.activity, settings) {} }
             rule.waitUntil(5_000) { rule.onAllNodes(androidx.compose.ui.test.hasText("Train check")).fetchSemanticsNodes().isNotEmpty() }
             rule.onNodeWithText("weekdays at 08:00 · “Is my train late?”").performScrollTo().assertExists()
+            rule.onNodeWithText("Train check").performScrollTo().performClick()
             rule.onNodeWithText("Remove").performScrollTo().performClick()
             rule.waitUntil(5_000) { store.all().isEmpty() }
         } finally { prefs.edit().clear().commit() }
@@ -101,11 +105,12 @@ class SetupScreenTest {
         threads.clear()
 
         rule.setContent { SetupScreen(rule.activity, settings) {} }
+        awaitMain()
+        rule.onNodeWithText("Done").performScrollTo().assertIsEnabled()
         awaitForm()
         assertTrue("The encrypted fixture must actually be read", threads.isNotEmpty())
         assertFalse("Initial composition read a key on main", threads.contains(Looper.getMainLooper().thread))
         rule.onAllNodesWithText("Saved; leave blank to keep").assertCountEquals(2)
-        rule.onNodeWithText("Done").performScrollTo().assertIsEnabled()
         val loadedReads = threads.size
         val started = SystemClock.uptimeMillis()
         rule.waitUntil(3000) { SystemClock.uptimeMillis() - started >= 1200 }
@@ -130,8 +135,20 @@ class SetupScreenTest {
         assertFalse("Saving/status refresh read a key on main", threads.contains(Looper.getMainLooper().thread))
     }
 
+    private fun awaitMain() {
+        rule.waitUntil(5000) { rule.onAllNodes(hasText("Setup", ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    /** Settings opens on its main page; the keys live on "Model and keys" (10 Dec clean-up). */
     private fun awaitForm() {
+        awaitMain()
+        rule.onAllNodesWithText("Model and keys").onFirst().performScrollTo().performClick()
         rule.waitUntil(5000) { rule.onAllNodes(hasText("Save keys")).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun openPage(row: String) {
+        awaitMain()
+        rule.onNodeWithText(row).performScrollTo().performClick()
     }
 
     @Test fun restoringScreenDoesNotRestoreUnsavedSecrets() {
@@ -154,7 +171,8 @@ class SetupScreenTest {
             assertFalse(state.contains("unsaved-synthetic"))
         }
         restoration.emulateSavedInstanceStateRestore()
-        awaitForm()
+        // The open page is restored (the keys page), never the unsaved secrets.
+        rule.waitUntil(5000) { rule.onAllNodes(hasText("Save keys")).fetchSemanticsNodes().isNotEmpty() }
         primary.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
         search.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
         assertEquals("saved-exa", prefs.privateString(EXA_KEY))
@@ -263,9 +281,50 @@ class SetupScreenTest {
             rule.waitUntil(5000) { MisuraListener.instance?.activeNotifications?.none { it.packageName == pkg } != false }
             access.setBlocked(pkg, true)
             rule.setContent { SetupScreen(rule.activity, settings) {} }
-            awaitForm()
+            openPage("Apps and notifications")
             rule.onNodeWithText("TestChat").performScrollTo().performClick()
             rule.runOnIdle { assertTrue(access.allows(pkg)) }
         } finally { access.setBlocked(pkg, !allowed) }
+    }
+
+    /** Owner, 10 Dec: after a wipe Bluetooth access was silently missing and headphone conversations ended without a word.
+     *  What Misura needs and lacks is the first thing settings shows, with its fix in the row. */
+    @Test fun missingAccessComesFirstWithItsFix() {
+        val bt = android.Manifest.permission.BLUETOOTH_CONNECT
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().uiAutomation
+            .executeShellCommand("pm revoke ${rule.activity.packageName} $bt").use { android.os.ParcelFileDescriptor.AutoCloseInputStream(it).readBytes() }
+        rule.setContent { SetupScreen(rule.activity, settings) {} }
+        awaitMain()
+        rule.onNodeWithText("Headphones").assertExists()
+        rule.onNodeWithText("Needs Bluetooth").assertExists()
+        val headphonesTop = rule.onNodeWithText("Headphones").fetchSemanticsNode().boundsInRoot.top
+        val youTop = rule.onNodeWithText("You").fetchSemanticsNode().boundsInRoot.top
+        assertTrue("missing access sits above the owner's own things", headphonesTop < youTop)
+    }
+
+    /** Owner, 10 Dec: "about you" and what Misura learned are visible in settings; about is editable, a learned line can be forgotten there. */
+    @Test fun youPageShowsAboutAndLearnedAndForgets() {
+        val brain = rule.activity.getSharedPreferences("brain", Context.MODE_PRIVATE)
+        val oldAbout = brain.getString(com.misura.phone.debug.ABOUT_KEY, null); val oldNotes = brain.getString(com.misura.phone.brain.NOTES_KEY, null)
+        try {
+            brain.putPrivateString(com.misura.phone.debug.ABOUT_KEY, "Synthetic briefing line")
+            brain.putPrivateString(com.misura.phone.brain.NOTES_KEY, "2026-12-01: likes quiet places\n2026-12-02: walks to work")
+            rule.setContent { SetupScreen(rule.activity, settings) {} }
+            openPage("About you and what Misura learned")
+            rule.waitUntil(5000) { rule.onAllNodes(hasText("walks to work")).fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithText("Synthetic briefing line").assertExists()
+            rule.onNodeWithText("likes quiet places").assertExists()
+            val forget = rule.onNodeWithText("walks to work").fetchSemanticsNode().let { n ->
+                generateSequence<SemanticsNode>(n) { it.parent }.firstNotNullOf { it.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.CustomActions)?.firstOrNull { a -> a.label == "Forget" } }
+            }
+            rule.runOnIdle { forget.action() }
+            rule.waitUntil(5000) { com.misura.phone.brain.notes(brain) == listOf("2026-12-01: likes quiet places") }
+            rule.onNodeWithContentDescription("About you").performTextInput("More. ")
+            rule.onNodeWithText("Save").performScrollTo().performClick()
+            rule.waitUntil(5000) { brain.privateString(com.misura.phone.debug.ABOUT_KEY)?.contains("More.") == true }
+        } finally {
+            brain.edit().apply { if (oldAbout == null) remove(com.misura.phone.debug.ABOUT_KEY) else putString(com.misura.phone.debug.ABOUT_KEY, oldAbout) }
+                .apply { if (oldNotes == null) remove(com.misura.phone.brain.NOTES_KEY) else putString(com.misura.phone.brain.NOTES_KEY, oldNotes) }.commit()
+        }
     }
 }

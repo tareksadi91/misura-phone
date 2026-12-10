@@ -117,7 +117,7 @@ class VisualUpliftTest {
         shot("earlier")
         for (name in listOf("working", "approval", "approval-rtl", "long-approval", "question", "recovery", "done", "place", "map", "item", "docked", "listening", "settings")) {
             rule.runOnIdle { screen = name }
-            if (name == "settings") rule.waitUntil(5_000) { rule.onAllNodes(hasText("Save keys")).fetchSemanticsNodes().isNotEmpty() }
+            if (name == "settings") rule.waitUntil(5_000) { rule.onAllNodes(hasText("Setup", ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
             if (name == "map") Thread.sleep(2_500) // Native map surface and tile callbacks are outside Compose's idle clock.
             shot(name)
         }

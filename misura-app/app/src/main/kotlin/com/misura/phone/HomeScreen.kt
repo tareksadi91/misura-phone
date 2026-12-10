@@ -1095,12 +1095,7 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
             (if (headlineFits) heightOf("What should we do?", ST.home) + 24.u else 0.dp)
         maxHeight - header - tail - tile >= 16.u
     }
-    // Six shortcuts (10 Dec): the next-up tile goes before the 4th to 6th shortcut, never before the first three (the old limit,
-    // so a Home that fitted the tile with three still does). The line holding an inline failure is kept; the newest others go first.
-    var keep = fitShortcuts.size
-    while (keep > SHORTCUTS_BEFORE_TILE && !tileFits(keep) && tileFits(SHORTCUTS_BEFORE_TILE)) keep--
-    val shownShortcuts = if (keep == fitShortcuts.size) fitShortcuts
-        else fitShortcuts.filter { it === noted }.let { kept -> fitShortcuts.filter { it !== noted }.take(keep - kept.size) + kept }
+    val shownShortcuts = shortcutsBesideTile(fitShortcuts, noted, ::tileFits)
     val tileShown = tileFits(shownShortcuts.size)
     Column(Modifier.fillMaxSize().padding(horizontal = M.gutter - M.m)) {
         if (showClock) Text(time, style = ST.clock, modifier = Modifier.padding(top = 24.u))
@@ -1212,4 +1207,18 @@ private fun firstText(turns: List<Turn>) = com.misura.core.agent.firstText(turns
 private fun lastText(turns: List<Turn>) = turns.lastOrNull { it.role == "user" && texts(it).let { t -> t.isNotEmpty() && com.misura.core.agent.PICK_NOTE !in t && com.misura.core.agent.SENT_NOTE !in t } }?.let { texts(it).first() }
 
 /** How many kept shortcuts always come before the next-up tile; the ones after give way to it. */
-private const val SHORTCUTS_BEFORE_TILE = 3
+internal const val SHORTCUTS_BEFORE_TILE = 3
+
+/**
+ * Six shortcuts (10 Dec): the next-up tile goes before the 4th to 6th shortcut, never before the first three (the old limit, so a
+ * Home that fitted the tile with three still does). [noted] (the line holding an inline failure) always stays and is protected like
+ * the first three; the newest others go first; the order never changes (Codex P2). [tileFits] = would the tile fit with n lines.
+ */
+internal fun <T> shortcutsBesideTile(fit: List<T>, noted: T?, tileFits: (Int) -> Boolean): List<T> {
+    val notedAt = if (noted == null) -1 else fit.indexOf(noted)
+    val floor = SHORTCUTS_BEFORE_TILE + if (notedAt >= SHORTCUTS_BEFORE_TILE) 1 else 0
+    if (fit.size <= floor || tileFits(fit.size) || !tileFits(floor)) return fit
+    var keep = fit.size
+    while (keep > floor && !tileFits(keep)) keep--
+    return if (notedAt < keep) fit.take(keep) else fit.take(keep - 1) + fit[notedAt]
+}

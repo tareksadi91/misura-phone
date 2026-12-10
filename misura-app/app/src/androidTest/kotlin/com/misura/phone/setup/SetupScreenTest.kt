@@ -126,7 +126,7 @@ class SetupScreenTest {
         androidx.test.espresso.Espresso.closeSoftKeyboard()
         assertEquals("Polling and editing must use loaded flags", loadedReads, threads.size)
         rule.onNodeWithText("Save keys").performScrollTo().performClick()
-        rule.waitUntil(5000) { rule.onAllNodes(hasText("Keys saved on this phone. Access was not checked.")).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(5000) { rule.onAllNodes(hasText("Saved. Not tested yet.")).fetchSemanticsNodes().isNotEmpty() }
         rule.onAllNodesWithText("Saved; leave blank to keep").assertCountEquals(2)
         rule.onNodeWithContentDescription("Tavily key")
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
@@ -191,7 +191,6 @@ class SetupScreenTest {
         choose("Model provider · Vertex", "Gemini")
         rule.onNodeWithContentDescription("Gemini API key").performScrollTo().performTextInput("discard-me")
         choose("Model provider · Gemini", "OpenAI")
-        rule.onNodeWithText("Your selected provider handles model requests, including memory checks and app control. Settings changes apply to the next turn.").assertExists()
         val primary = rule.onNodeWithContentDescription("OpenAI API key")
         primary.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
             .performScrollTo().performTextInput("synthetic-primary")
@@ -204,7 +203,7 @@ class SetupScreenTest {
         androidx.test.espresso.Espresso.closeSoftKeyboard()
         rule.onNodeWithText("Save keys").performScrollTo().performClick()
         rule.waitUntil(5000) { settings.configured() }
-        rule.onNodeWithText("Keys saved on this phone. Access was not checked.").assertExists()
+        rule.onNodeWithText("Saved. Not tested yet.").assertExists()
         primary.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
         search.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
         assertFalse(settings.route().googleAvailable)
@@ -303,6 +302,16 @@ class SetupScreenTest {
         assertTrue("missing access sits above the owner's own things", headphonesTop < youTop)
     }
 
+    /** Owner, 10 Dec: Save buttons light up only after an edit. */
+    @Test fun saveButtonsWaitForAnEdit() {
+        rule.setContent { SetupScreen(rule.activity, settings) {} }
+        awaitForm()
+        val save = rule.onNodeWithText("Save keys")
+        save.performScrollTo().assertIsNotEnabled()
+        rule.onNodeWithContentDescription("Vertex project").performScrollTo().performTextInput("x")
+        save.performScrollTo().assertIsEnabled()
+    }
+
     /** Owner, 10 Dec: "about you" and what Misura learned are visible in settings; about is editable, a learned line can be forgotten there. */
     @Test fun youPageShowsAboutAndLearnedAndForgets() {
         val brain = rule.activity.getSharedPreferences("brain", Context.MODE_PRIVATE)
@@ -323,6 +332,7 @@ class SetupScreenTest {
             rule.waitUntil(5000) { com.misura.phone.brain.notes(brain) == listOf("2026-12-02: walks to work") }
             Thread.sleep(600); rule.waitForIdle()
             rule.onNodeWithText("walks to work").assertIsDisplayed()
+            rule.onNodeWithText("Save").performScrollTo().assertIsNotEnabled()
             rule.onNodeWithContentDescription("About you").performTextInput("More. ")
             rule.onNodeWithText("Save").performScrollTo().performClick()
             rule.waitUntil(5000) { brain.privateString(com.misura.phone.debug.ABOUT_KEY)?.contains("More.") == true }

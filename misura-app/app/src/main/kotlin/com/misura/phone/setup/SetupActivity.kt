@@ -163,7 +163,7 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                 Group("You") {
                     SRow("About you and what Misura learned", chevron = true, onClick = { page = Page.YOU })
                 }
-                Group("Routines", note = if (phone.routines.isEmpty()) "No routines yet. Ask Misura: “every weekday at 8, tell me if my train is late”." else "Ask Misura to add one. A run can search, look things up and draft messages for your approval; it never operates other apps.") {
+                Group("Routines", note = if (phone.routines.isEmpty()) "None yet. Ask Misura to add one." else null) {
                     phone.routines.forEach { r ->
                         var open by remember(r.id) { mutableStateOf(false) }
                         SRow(r.title, sub = com.misura.phone.routine.describe(r.trigger as com.misura.core.routine.Trigger.Time) + " · “" + r.prompt + "”",
@@ -213,7 +213,7 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                     if (headphonesShown) SRow("Headphone conversations", value = if (phone.headphones) "On" else "Allow", needsYou = !phone.headphones,
                         onClick = { permissions.launch(com.misura.phone.voice.live.VoiceWork.NEEDED.toTypedArray()) })
                 }
-                Text("Shizuku needs its own pairing and start. Android may ask you to allow restricted settings for Misura.", style = ST.nav.copy(fontWeight = FontWeight(400)),
+                Text("Shizuku needs its own pairing and start.", style = ST.nav.copy(fontWeight = FontWeight(400)),
                     modifier = Modifier.padding(horizontal = 6.u).padding(top = 5.u))
                 Group("Optional") {
                     SRow("Location for places near you", value = if (phone.location) "On" else "Allow",
@@ -221,7 +221,7 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                     SRow("Contacts and calendar", value = if (phone.contactsCalendar) "On" else "Allow",
                         onClick = { permissions.launch(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.READ_CALENDAR)) })
                 }
-                Text("Read only when you ask; approximate location is enough. If Android stops asking, allow it in Misura's app settings.", style = ST.nav.copy(fontWeight = FontWeight(400)),
+                Text("Read only when you ask.", style = ST.nav.copy(fontWeight = FontWeight(400)),
                     modifier = Modifier.padding(horizontal = 6.u).padding(top = 5.u))
                 message?.let { Text(it, style = ST.nav, modifier = Modifier.padding(6.u).semantics { liveRegion = LiveRegionMode.Polite }) }
             }
@@ -231,7 +231,7 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                     catch (_: RuntimeException) { message = "Could not save app setting." }
                 }
                 val names = phone.blockable.map { (pkg, label) -> if (phone.blockable.count { it.second == label } > 1) "$label ($pkg)" else label }
-                Group("Apps Misura can use", note = "Misura never operates Shizuku, itself, or the authenticator and password-manager apps on its list. Banking and payment apps on its list are off until you turn one on. An app not on a list is allowed until you block it.") {
+                Group("Apps Misura can use", note = "Banking and payment apps start off. Password managers are never used.") {
                     phone.agentApps.forEach { row ->
                         SwitchRow(row.label, row.allowed) { on ->
                             // A known bank back on its default (off) is simply forgotten; any other app turned back on drops off the list.
@@ -252,7 +252,7 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                         }
                     }
                 }
-                Group("Notifications", note = if (phone.apps.isEmpty()) "Apps appear here when they post a notification." else "All apps are on by default. Turn one off to stop Misura reading its notifications. Saved history stays.") {
+                Group("Notifications", note = if (phone.apps.isEmpty()) "Apps show up here once they notify." else "Turn one off to stop Misura reading it.") {
                     phone.apps.forEach { (pkg, label) ->
                         SwitchRow(label, pkg !in phone.blocked) { on ->
                             try {
@@ -270,14 +270,13 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                     Picker("Model provider", provider?.label ?: "Unsupported selection", ModelProvider.entries.map { it.label }, !saving) { label ->
                         providerChoice = ModelProvider.entries.first { it.label == label }
                     }
-                    Text("Your selected provider handles model requests, including memory checks and app control. Settings changes apply to the next turn.", style = ST.nav)
                     if (provider != null) {
                         Text("Model ID", style = ST.nav)
                         Field(model, { model = it }, "Model ID", singleLine = true)
                     }
                     if (provider != null && provider != ModelProvider.VERTEX) SecretField(apiKey, { apiKey = it }, "${provider.label} API key",
                         if (provider in saved.apiKeys) "Saved; leave blank to keep" else "Enter ${provider.label} API key", !saving)
-                    if (provider != null && provider != ModelProvider.VERTEX) Text("Add Google Cloud for direct Maps and Places lookups, which may be faster than opening an app.", style = ST.nav)
+                    if (provider != null && provider != ModelProvider.VERTEX) Text("Optional: a Google Cloud key makes place lookups faster.", style = ST.nav)
                     Text("Service-account JSON", style = ST.nav)
                     SecretField(sa, { sa = it }, "Service-account JSON", if (saved.serviceAccount) "Saved; leave blank to keep" else "Paste service-account JSON", !saving)
                     Text("Vertex project", style = ST.nav)
@@ -287,7 +286,7 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                     Picker("Web search", search?.label ?: "Unsupported selection", SearchProvider.entries.map { it.label }, !saving) { label ->
                         searchChoice = SearchProvider.entries.first { it.label == label }
                     }
-                    Text("An optional search service receives the question first. If it fails, your selected model provider can search. If direct search is unavailable, Misura may use your browser. Providers may charge for searches.", style = ST.nav)
+                    Text("Optional. Providers may charge per search.", style = ST.nav)
                     if (search != null && search != SearchProvider.NATIVE) SecretField(searchKey, { searchKey = it }, "${search.label} key",
                         if (search in saved.searchKeys) "Saved; leave blank to keep" else "Enter ${search.label} key", !saving)
                     // Debug builds only, like the voice itself (debug manifest).
@@ -298,8 +297,11 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                             catch (e: IllegalArgumentException) { message = e.message } catch (e: IllegalStateException) { message = e.message }
                         }
                     }
-                    if (provider == null || search == null) Text("Choose a supported model provider and search service to save.", style = ST.nav)
-                    MButton("Save keys", Kind.Commit, Modifier.fillMaxWidth(), enabled = provider != null && search != null, working = saving) {
+                    if (provider == null || search == null) Text("Pick a supported provider and search service.", style = ST.nav)
+                    // Save lights up only once something on this page changed (owner, 10 Dec); typed secrets always count as a change.
+                    val edited = provider != saved.provider || search != saved.search || model != provider?.let { saved.models[it] }.orEmpty() ||
+                        project != saved.project || apiKey.isNotEmpty() || sa.isNotEmpty() || searchKey.isNotEmpty()
+                    MButton("Save keys", Kind.Commit, Modifier.fillMaxWidth(), enabled = provider != null && search != null && edited, working = saving) {
                         if (provider == null || search == null) return@MButton
                         val input = CredentialInput(provider, model, apiKey, sa, project, "", search, searchKey)
                         saving = true; message = null
@@ -312,7 +314,7 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                                 sa = ""
                                 apiKey = ""
                                 searchKey = ""
-                                message = "Keys saved on this phone. Access was not checked."
+                                message = "Saved. Not tested yet."
                             } catch (e: IllegalArgumentException) { message = e.message }
                             catch (e: IllegalStateException) { message = e.message }
                             catch (e: RuntimeException) {
@@ -344,6 +346,7 @@ private fun SwitchRow(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
 private fun YouPage(activity: ComponentActivity) {
     val prefs = remember(activity) { activity.getSharedPreferences("brain", Context.MODE_PRIVATE) }
     var about by remember { mutableStateOf<String?>(null) }
+    var stored by remember { mutableStateOf<String?>(null) }
     var learned by remember { mutableStateOf<List<String>?>(null) }
     var note by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
@@ -351,24 +354,24 @@ private fun YouPage(activity: ComponentActivity) {
     LaunchedEffect(prefs) {
         // Both are encrypted; read off the main thread like the keys.
         val (a, l) = withContext(Dispatchers.IO) { prefs.privateString(com.misura.phone.debug.ABOUT_KEY).orEmpty() to notes(prefs) }
-        about = a; learned = l
+        about = a; stored = a; learned = l
     }
     val text = about
     Group("About you", note = note ?: "Misura reads this with every request.") {
         if (text == null) SRow("Loading…")
-        else Field(text, { about = it }, "About you", modifier = Modifier.fillMaxWidth().heightIn(min = 90.u, max = 170.u)) // a long briefing scrolls inside, the learned list stays in view
+        else Field(text, { about = it; note = null }, "About you", modifier = Modifier.fillMaxWidth().heightIn(min = 90.u, max = 170.u)) // a long briefing scrolls inside, the learned list stays in view
     }
-    MButton("Save", Kind.Forward, Modifier.fillMaxWidth().padding(top = 8.u), enabled = text != null && !saving, working = saving) {
+    MButton("Save", Kind.Forward, Modifier.fillMaxWidth().padding(top = 8.u), enabled = text != null && text.trim() != stored?.trim() && !saving, working = saving) {
         val value = text ?: return@MButton
         saving = true
         scope.launch {
-            note = try { withContext(Dispatchers.IO) { prefs.putPrivateString(com.misura.phone.debug.ABOUT_KEY, value.trim()) }; "Saved. Misura uses it from the next request." }
+            note = try { withContext(Dispatchers.IO) { prefs.putPrivateString(com.misura.phone.debug.ABOUT_KEY, value.trim()) }; stored = value.trim(); "Saved." }
                 catch (e: RuntimeException) { if (e is java.util.concurrent.CancellationException) throw e; "Could not save. Try again." }
             saving = false
         }
     }
     val facts = learned
-    Group("What Misura learned", note = if (facts.isNullOrEmpty()) "Nothing yet. Tell Misura something about you and it keeps it here." else "Swipe one away to forget it. To correct one, tell Misura.") {
+    Group("What Misura learned", note = if (facts.isNullOrEmpty()) "Nothing yet." else "Swipe to forget. Tell Misura to correct one.") {
         facts?.forEach { line -> key(line) { // each row keeps its own swipe state: a removed row's collapse never passes to the next (Codex P2)
             com.misura.phone.screen.SwipeTaskLine("Forget", onRemove = {
                 check(withContext(Dispatchers.IO) { forgetNote(prefs, line) }) { "not forgotten" }

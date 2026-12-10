@@ -10,6 +10,8 @@ import com.misura.core.agent.shownSteps
 import com.misura.core.routine.RoutineGate
 import com.misura.core.shortcut.LinkTemplate
 import com.misura.core.shortcut.callHost
+import com.misura.core.shortcut.copiedDuring
+import com.misura.core.shortcut.parseCopiedLink
 import com.misura.core.shortcut.SettingsPage
 import com.misura.core.shortcut.Shortcut
 import com.misura.core.shortcut.Target
@@ -52,6 +54,8 @@ internal fun controllerSteps(sessions: SessionStore, task: suspend (String) -> T
  *   The Keep tap rebuilds the snapshot inside the keeper's lock and saves only if it is unchanged.
  * - Words only: allowed after a run in this conversation worked (by the app's own record of its steps, never the model's word).
  * A Spotify link counts only when it is in the owner's own words of this session ([ownerWords]); code rebuilds it from kind + id.
+ * Or it was copied (kind copied): code reads the clipboard ([copied]) and keeps it only if the clip was set while a finished hand step in
+ * that link's app ran in this session, then rebuilds it the same way. The model never passes the link.
  */
 class ShortcutTool(
     private val store: ShortcutStore,
@@ -63,6 +67,8 @@ class ShortcutTool(
     private val ownerWords: suspend (sessionId: String) -> List<String>,
     /** Launcher labels as (label, package), so two apps with the same name are told apart as on a message card. */
     private val installedApps: () -> List<Pair<String, String>> = { emptyList() },
+    /** What is on the clipboard now (production: the shell service via Shizuku); null = empty or unreadable. */
+    private val copied: suspend () -> Copied? = { null },
     private val gate: RoutineGate = RoutineGate(prefix = "sc"),
     private val clock: () -> Long = System::currentTimeMillis,
 ) : Tool {
@@ -73,7 +79,9 @@ class ShortcutTool(
             "Then action=add with title (a few words shown on Home, at most ${Shortcut.MAX_TITLE} characters) and at most one target object: " +
             "{kind:shortcut, package, id} for one of the app's own shortcuts (prefer this when one fits), {kind:app, package} to open the app, " +
             "{kind:settings, page} with a page from targets (APP_DETAILS also needs subject = the app's package), {kind:route, to: Home or Work} for directions, " +
-            "or {kind:spotify, link} with an open.spotify.com playlist, album or artist link exactly as the user wrote it in this conversation (never one you found or made up). " +
+            "or {kind:spotify, link} with an open.spotify.com playlist, album or artist link exactly as the user wrote it in this conversation (never one you found or made up), " +
+            "or {kind:copied} for a page you reached with use_app in this conversation where that same use_app call also tapped the page's Share then Copy link " +
+            "(code reads what was copied; Spotify playlists, albums and artists today). For a page inside an app with no own shortcut, try copied before saving words only. " +
             "A target needs no earlier run. prompt is optional with a target (what Misura does if it can't open) and required without one: " +
             "the request exactly as it should run again, self-contained, at most ${Shortcut.MAX_PROMPT} characters. " +
             "Without a target, if the task has not run in this conversation yet, do it first with your other tools (exactly as if the user had asked for it), then call add; never send the user away to do it themselves. " +
@@ -153,11 +161,11 @@ class ShortcutTool(
         }
     }.getOrNull()
 
-    private fun body(t: Target, snap: Snapshot, prompt: String?): String = buildString {
-        append("Opens ").append(snap.app); snap.detail?.let { append(" · ").append(it) }
-        if (t is Target.Link && t.template == LinkTemplate.SPOTIFY_PAGE) append("\nopen.spotify.com/").append(t.param.replace(':', '/'))
-        prompt?.let { append("\nIf it can't open: Misura does “").append(it).append("”") }
-    }
+    /** One line, where it goes (owner, 10 Dec: no link, no fallback words on the card; the title above names the thing). */
+    private fun body(snap: Snapshot): String = "Opens ${snap.app}" + (snap.detail?.let { " · $it" } ?: "")
+
+    /** One clipboard read: its text and when it was set (wall clock, ms). */
+    data class Copied(val text: String, val at: Long)
 
     private class Bad(override val message: String) : Exception(message)
 
@@ -165,7 +173,7 @@ class ShortcutTool(
     private suspend fun parseTarget(el: kotlinx.serialization.json.JsonElement, session: String?): Target {
         val o = el as? JsonObject ?: throw Bad("target must be one object")
         val kind = o.s("kind") ?: throw Bad("target.kind required")
-        val allowed = KIND_FIELDS[kind] ?: throw Bad("target.kind must be app, shortcut, settings, route or spotify")
+        val allowed = KIND_FIELDS[kind] ?: throw Bad("target.kind must be app, shortcut, settings, route, spotify or copied")
         o.keys.firstOrNull { it !in allowed }?.let { throw Bad("target field $it is not allowed for kind $kind") }
         o.forEach { (k, v) -> if ((v as? JsonPrimitive)?.isString != true) throw Bad("target.$k must be a string") }
         fun f(k: String) = o.s(k) ?: throw Bad("target.$k required")
@@ -183,6 +191,14 @@ class ShortcutTool(
                 } else if (subject != null) throw Bad("only APP_DETAILS takes a subject") else Target.Settings(page)
             }
             "route" -> f("to").let { to -> if (to == "Home" || to == "Work") Target.Link(LinkTemplate.MAPS_ROUTE, to) else throw Bad("target.to must be Home or Work") }
+            "copied" -> {
+                val clip = runCatching { copied() }.getOrNull() ?: throw Bad(NOTHING_COPIED)
+                val link = parseCopiedLink(clip.text) ?: throw Bad(NOT_A_COPIED_LINK)
+                // Copied while the hand worked in that app in this conversation: never a clip from before, another app or another conversation.
+                val ran = session?.let { id -> runCatching { steps(id) }.getOrNull() }.orEmpty()
+                if (!copiedDuring(ran, link.pkg!!, clip.at)) throw Bad(NOT_COPIED_HERE)
+                link // rebuilt from kind + id like a typed link
+            }
             else -> { // spotify
                 val link = f("link")
                 val parsed = parseSpotifyLink(link) ?: throw Bad("not an open.spotify.com playlist, album or artist link")
@@ -213,7 +229,7 @@ class ShortcutTool(
                 note(keeper.keep(draft.copy(id = UUID.randomUUID().toString(), createdAt = clock()), null) { snapshot(target) == snap }, title)
             } catch (_: StorageUnavailableException) { STORAGE }
         }
-        return card(r, "Shortcut · ${snap.app}", title, body(target, snap, prompt), "Keep")
+        return card(r, "Shortcut · ${snap.app}", title, body(snap), "Keep")
     }
 
     private suspend fun addWords(title: String, prompt: String, session: String?): JsonObject {
@@ -266,14 +282,17 @@ class ShortcutTool(
         const val FULL = "Home is full: remove one first"
         const val REFUSED = "do the task first; only a run that worked can be kept"
         const val CANT_OPEN = "that can't be opened right now (call targets for what this app offers)"
-        const val LINK_NOT_SAID = "that link is not in the user's own messages in this conversation; ask the user to paste it"
+        const val LINK_NOT_SAID = "that link is not in the user's own messages in this conversation; copy it in the app instead (use_app: open the page, Share, Copy link; then kind copied)"
+        const val NOTHING_COPIED = "nothing was copied (use_app: open the page, tap Share, then Copy link)"
+        const val NOT_A_COPIED_LINK = "what was copied is not a link Misura can open directly (Spotify playlist, album or artist); save words only instead"
+        const val NOT_COPIED_HERE = "that link was not copied during a use_app run in its app in this conversation; open the page with use_app and copy its link there"
         const val CHANGED = "Not kept: the app changed it, ask again"
         /** Same words Home uses when a save fails (HomeScreen send tap). */
         const val STORAGE = "Not done: Misura couldn't save progress."
         private val TARGET_FIELDS = listOf("kind", "package", "id", "page", "subject", "to", "link")
         private val KIND_FIELDS = mapOf(
             "app" to setOf("kind", "package"), "shortcut" to setOf("kind", "package", "id"), "settings" to setOf("kind", "page", "subject"),
-            "route" to setOf("kind", "to"), "spotify" to setOf("kind", "link"),
+            "route" to setOf("kind", "to"), "spotify" to setOf("kind", "link"), "copied" to setOf("kind"),
         )
         /** Fixed English page names for the card (never app or model text). */
         private val PAGE_NAMES = mapOf(

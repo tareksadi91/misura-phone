@@ -99,6 +99,31 @@ class ShellService(private val context: Context) : IShellService.Stub() {
         return runBounded(argv, 15_000)
     }
 
+    /**
+     * The shell user holds READ_CLIPBOARD_IN_BACKGROUND, so it may read the clipboard while Misura is not in front (checked on Android 17, 10 Dec).
+     * The hidden method's parameters change between Android versions (17: pkg, attributionTag, userId, deviceId): fill them by type.
+     * Called once per shortcut capture, never polled.
+     */
+    @SuppressLint("PrivateApi")
+    override fun readClip(): String? {
+        val binder = Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java).invoke(null, "clipboard") as IBinder
+        val cb = Class.forName("android.content.IClipboard\$Stub").getMethod("asInterface", IBinder::class.java).invoke(null, binder)!!
+        val m = cb.javaClass.methods.first { it.name == "getPrimaryClip" }
+        val user = android.os.UserHandle::class.java.getMethod("getIdentifier").invoke(android.os.Process.myUserHandle()) as Int
+        var strings = 0; var ints = 0
+        val args = m.parameterTypes.map<Class<*>, Any?> { t ->
+            when (t) {
+                String::class.java -> if (strings++ == 0) SHELL_PKG else null // package, then attribution tag
+                Int::class.javaPrimitiveType -> if (ints++ == 0) user else 0  // user, then device (0 = default)
+                else -> null
+            }
+        }
+        val clip = m.invoke(cb, *args.toTypedArray()) as? android.content.ClipData ?: return null
+        if (clip.itemCount == 0) return null
+        val text = clip.getItemAt(0).text?.toString() ?: return null
+        return "${clip.description.timestamp}\n$text"
+    }
+
     /** Keyboard never shows for the hidden display (typing goes through accessibility). */
     @SuppressLint("PrivateApi")
     private fun hideIme(displayId: Int) {

@@ -90,11 +90,15 @@ class ShortcutToolTest {
         BrainReply.Calls(buildJsonObject { put("role", "model"); put("parts", buildJsonArray { add(buildJsonObject { putJsonObject("functionCall") { put("name", name); put("args", a) } }) }) },
             listOf(ToolCall(null, name, a)))
     }
-    /** Stands in for use_app: a step in the app the call names; "fail" makes it an error (a FAILED step). */
+    /** The clipboard the tool reads (production: the shell service). The hand sets it when its call carries "copy" (Share → Copy link). */
+    @Volatile private var clip: ShortcutTool.Copied? = null
+    /** Stands in for use_app: a step in the app the call names; "fail" makes it an error (a FAILED step); "copy" puts that text on the clipboard now. */
     private val hand = object : Tool {
         override val spec = ToolSpec("use_app", "operate an app", JsonObject(emptyMap()))
-        override suspend fun run(args: JsonObject): JsonObject =
-            if ((args["fail"] as? JsonPrimitive)?.content == "true") buildJsonObject { put("error", "couldn't book") } else buildJsonObject { put("ok", true) }
+        override suspend fun run(args: JsonObject): JsonObject {
+            (args["copy"] as? JsonPrimitive)?.content?.let { clip = ShortcutTool.Copied(it, System.currentTimeMillis()) }
+            return if ((args["fail"] as? JsonPrimitive)?.content == "true") buildJsonObject { put("error", "couldn't book") } else buildJsonObject { put("ok", true) }
+        }
         override fun label(args: JsonObject) = "Using an app"
         override fun summary(result: JsonObject): String? = null
         override fun appFor(args: JsonObject) = (args["app"] as? JsonPrimitive)?.content
@@ -171,7 +175,8 @@ class ShortcutToolTest {
         ctx.getSharedPreferences("shortcuts", android.content.Context.MODE_PRIVATE).edit().clear().commit()
         ctx.getSharedPreferences("routines", android.content.Context.MODE_PRIVATE).edit().clear().commit()
         store = ShortcutStore(ctx); routines = RoutineStore(ctx)
-        tool = ShortcutTool(store, ShortcutKeeper(store, null), controllerSteps(sessions, tasks::load) { false }, labels, targets, ownerWords)
+        clip = null
+        tool = ShortcutTool(store, ShortcutKeeper(store, null), controllerSteps(sessions, tasks::load) { false }, labels, targets, ownerWords, copied = { clip })
         routineTool = RoutineTool(routines)
         otherTaps.clear()
         gates = CardGates(GateOwner({ id, _ -> otherTaps += id }, {}), GateOwner(routineTool::answered, routineTool::stopped, routineTool::outcome),
@@ -476,7 +481,7 @@ class ShortcutToolTest {
             it shouldContain "target must be one object"
             it shouldContain "target field package is not allowed for kind route"
             it shouldContain "target field link is not allowed for kind route"
-            it shouldContain "target.kind must be app, shortcut, settings, route or spotify"
+            it shouldContain "target.kind must be app, shortcut, settings, route, spotify or copied"
         }
     }
 
@@ -518,13 +523,46 @@ class ShortcutToolTest {
         said(s.id) shouldContain ShortcutTool.LINK_NOT_SAID
         val card = s.say as Say.Question
         card.label shouldBe "Shortcut · Spotify"
-        card.line shouldBe "Opens Spotify · Playlist\nopen.spotify.com/playlist/$id22"
+        card.line shouldBe "Opens Spotify · Playlist"
         a.choose(s.id, 0, s.revision).await() shouldBe true
         val t = store.all().single().target as Target.Link
         t shouldBe Target.Link(LinkTemplate.SPOTIFY_PAGE, "playlist:$id22") // rebuilt from kind + id: no query, no si
         val i = launcher.linkIntent(t)!!
         i.`package` shouldBe SPOTIFY
         i.dataString shouldBe "spotify:playlist:$id22"
+    }
+
+    private val copiedTarget = """{"action":"add","title":"Focus","target":{"kind":"copied"}}"""
+    private fun copyIn(app: String, text: String, fail: Boolean = false): () -> BrainReply {
+        val failed = if (fail) "true" else "false"
+        return call("use_app", """{"app":"$app","goal":"open my Focus playlist, Share, Copy link","copy":"$text","fail":"$failed"}""")
+    }
+
+    /** The hand copies the page's link in Spotify; the model only says kind copied: code reads the clip and rebuilds it from kind + id. */
+    @Test fun copiedLinkAfterARunInItsAppAsksAndKeeps() = runBlocking<Unit> {
+        val a = agent(copyIn(SPOTIFY, "$link?si=a1b2c3&pi=x"), call("shortcut", copiedTarget), text("Asked."))
+        val s = settled(a.start("make a shortcut to my Focus playlist in Spotify", TurnOrigin.OWNER))
+        val card = s.say as Say.Question
+        card.label shouldBe "Shortcut · Spotify"
+        card.line shouldBe "Opens Spotify · Playlist"
+        a.choose(s.id, 0, s.revision).await() shouldBe true
+        store.all().single().target shouldBe Target.Link(LinkTemplate.SPOTIFY_PAGE, "playlist:$id22")
+    }
+
+    /** A clip from before the run, from a run in another app, from a failed run, not a link Misura opens, or nothing at all: no card. */
+    @Test fun copiedLinkRefusedUnlessCopiedDuringItsRun() = runBlocking<Unit> {
+        clip = ShortcutTool.Copied(link, System.currentTimeMillis() - 60_000) // on the clipboard before anything ran
+        val s1 = agent(call("use_app", """{"app":"$SPOTIFY","goal":"open my Focus playlist"}"""), call("shortcut", copiedTarget), text("No.")).start("shortcut my Focus playlist", TurnOrigin.OWNER)
+        noCard(s1); said(s1) shouldContain ShortcutTool.NOT_COPIED_HERE
+        val s2 = agent(copyIn("com.example.club", link), call("shortcut", copiedTarget), text("No.")).start("shortcut that", TurnOrigin.OWNER)
+        noCard(s2); said(s2) shouldContain ShortcutTool.NOT_COPIED_HERE
+        val s3 = agent(copyIn(SPOTIFY, link, fail = true), call("shortcut", copiedTarget), text("No.")).start("shortcut my Focus playlist", TurnOrigin.OWNER)
+        noCard(s3); said(s3) shouldContain ShortcutTool.NOT_COPIED_HERE
+        val s4 = agent(copyIn(SPOTIFY, "https://open.spotify.com.evil.example/playlist/$id22"), call("shortcut", copiedTarget), text("No.")).start("shortcut my Focus playlist", TurnOrigin.OWNER)
+        noCard(s4); said(s4) shouldContain ShortcutTool.NOT_A_COPIED_LINK
+        clip = null
+        val s5 = agent(call("use_app", """{"app":"$SPOTIFY","goal":"open my Focus playlist"}"""), call("shortcut", copiedTarget), text("No.")).start("shortcut my Focus playlist", TurnOrigin.OWNER)
+        noCard(s5); said(s5) shouldContain ShortcutTool.NOTHING_COPIED
     }
 
     @Test fun spotifyParserAdversarial() = runBlocking<Unit> {
@@ -549,7 +587,7 @@ class ShortcutToolTest {
         val a = agent(call("shortcut", spotify(hostile)), text("Asked."))
         val s = settled(a.start("keep $hostile", TurnOrigin.OWNER))
         val card = s.say as Say.Question // only the canonical one asks, and shows only kind + id
-        card.line shouldBe "Opens Spotify · Playlist\nopen.spotify.com/playlist/$id22"
+        card.line shouldBe "Opens Spotify · Playlist"
         a.choose(s.id, 0, s.revision).await() shouldBe true
         store.all().single().target shouldBe Target.Link(LinkTemplate.SPOTIFY_PAGE, "playlist:$id22")
     }
@@ -561,7 +599,7 @@ class ShortcutToolTest {
         count(said(s.id), "target.to must be Home or Work") shouldBe 3
         val card = s.say as Say.Question
         card.label shouldBe "Shortcut · Maps"
-        card.line shouldBe "Opens Maps · Route to Home\nIf it can't open: Misura does “Directions home”"
+        card.line shouldBe "Opens Maps · Route to Home"
         a.choose(s.id, 0, s.revision).await() shouldBe true
         store.all().single().let { it.target shouldBe Target.Link(LinkTemplate.MAPS_ROUTE, "Home"); it.prompt shouldBe "Directions home" }
     }
@@ -630,7 +668,7 @@ class ShortcutToolTest {
         s.status shouldBe SessionStatus.FAILED
         a.retry(s.id).join()
         val again = settled(s.id)
-        (again.say as Say.Question).line shouldBe "Opens Spotify · Playlist\nopen.spotify.com/playlist/$id22"
+        (again.say as Say.Question).line shouldBe "Opens Spotify · Playlist"
         // The same link in a saved shortcut's prompt, tried again after a problem: still not the owner's words.
         val b = agent({ throw BrainError("x", code = "400") }, call("shortcut", spotify(link)), text("Not said."))
         val s2 = settled(b.start("keep $link on Home", TurnOrigin.SHORTCUT))

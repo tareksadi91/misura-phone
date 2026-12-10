@@ -27,7 +27,13 @@ object PhoneLocation {
     internal val held = WarmFix()
 
     /** A fresh fix: the one held if still fresh (no new request), else one read (and held). Location off or not allowed: none, held or not. */
-    suspend fun now(ctx: Context): Pair<Double, Double>? = if (!allowed(ctx)) null else held.get { read(ctx, balanced = false) }
+    suspend fun now(ctx: Context): Pair<Double, Double>? {
+        if (!allowed(ctx)) { why(if (permitted(ctx)) "location off" else "not allowed"); return null }
+        return held.get { read(ctx, balanced = false) }
+    }
+
+    /** Diagnostics (10 Dec walk: "no location" twice, logs gone): why a near-me read came back empty. Reason codes only, never coordinates. */
+    private fun why(reason: String) = android.util.Log.i("MisuraLoc", "no fix: $reason")
 
     /**
      * A Misura screen came to the front (owner 26 Nov: location simply there when a near-me request comes, like Google Maps): when location
@@ -38,17 +44,20 @@ object PhoneLocation {
         scope.launch { runCatching { held.get { read(ctx, balanced = true) } } }
     }
 
-    private fun allowed(ctx: Context): Boolean {
+    private fun permitted(ctx: Context): Boolean {
         fun ok(p: String) = ctx.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
-        return (ok(Manifest.permission.ACCESS_COARSE_LOCATION) || ok(Manifest.permission.ACCESS_FINE_LOCATION)) && ctx.getSystemService(LocationManager::class.java)?.isLocationEnabled == true
+        return ok(Manifest.permission.ACCESS_COARSE_LOCATION) || ok(Manifest.permission.ACCESS_FINE_LOCATION)
     }
+
+    private fun allowed(ctx: Context): Boolean = permitted(ctx) && ctx.getSystemService(LocationManager::class.java)?.isLocationEnabled == true
 
     /** One fix and its time (elapsedRealtimeNanos), or null. [balanced] = the background warm-up's lower-power request. */
     private suspend fun read(ctx: Context, balanced: Boolean): Pair<Pair<Double, Double>, Long>? {
         if (!allowed(ctx)) return null
         val lm = ctx.getSystemService(LocationManager::class.java) ?: return null
         val providers = lm.getProviders(true)
-        if (providers.isEmpty()) return null
+        if (providers.isEmpty()) { if (!balanced) why("no provider"); return null }
+        val t0 = SystemClock.elapsedRealtime()
         val fix = try {
             // A fresh cached fix from any provider first (no wait); else ask the best provider once, within WAIT_MS.
             providers.mapNotNull { lm.getLastKnownLocation(it) }.filter { fresh(age(it)) }.maxByOrNull { it.elapsedRealtimeNanos }
@@ -63,6 +72,11 @@ object PhoneLocation {
                     }
                 }
         } catch (_: SecurityException) { null } // permission withdrawn mid-read
+        if (!balanced) when {
+            fix == null -> why("none within ${SystemClock.elapsedRealtime() - t0} ms (providers ${providers.joinToString()})")
+            !fresh(age(fix)) -> why("fix too old (${age(fix) / 60_000_000_000L} min)")
+            else -> android.util.Log.i("MisuraLoc", "fix in ${SystemClock.elapsedRealtime() - t0} ms (${fix.provider}, age ${age(fix) / 1_000_000_000L} s)")
+        }
         return fix?.takeIf { fresh(age(it)) }?.let { (it.latitude to it.longitude) to it.elapsedRealtimeNanos }
     }
 

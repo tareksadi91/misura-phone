@@ -45,6 +45,15 @@ IDENTIFIER_WORD_LIMIT = 8
 # Reviewed complete source lines, including DEBUG guards for content-bearing logs.
 # New/changed logging needs review; this is a finite sink check, not Kotlin dataflow analysis.
 REVIEWED_LOG_LINES = {
+    # 10 Dec diagnostics: reason codes and counts only, no coordinates, no query text.
+    "misura-app/app/src/main/kotlin/com/misura/phone/brain/FindPlaces.kt": {
+        "adebfc0244b85a2b4924abdeee166050bd77777496a4ef99fb3d4c6af5c47387",
+    },
+    # 10 Dec diagnostics: reason codes and counts only, no coordinates, no query text.
+    "misura-app/app/src/main/kotlin/com/misura/phone/brain/PhoneLocation.kt": {
+        "5726a0ff9cbd4f306b213c7420af01ddc2603f66e8acb45128777217f79a2993",
+        "6da11d66eccf5afde618fdd02ff05b797ceb614970ab3ca2645d625d0477d3d5",
+    },
     # Pin changes of the shortcut keeper: fixed sentences and an exception class name, no shortcut or app names (27 Nov).
     "misura-app/app/src/main/kotlin/com/misura/phone/shortcut/ShortcutKeeper.kt": {
         "493d68c23518890b991ba4082eda7ab894791c735707732635ebcf867c86640e",

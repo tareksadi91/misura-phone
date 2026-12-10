@@ -76,6 +76,8 @@ class FindPlaces(
         // has to re-run this ~30 s search just to get ids it can show.
         coroutineScope { places.filter { it.placeId == null }.map { p -> async { runCatching { resolve(token, project, p, near, at) } } }.awaitAll() }
         coroutineScope { places.filter { it.placeId != null }.map { p -> async { runCatching { details(token, project, p, day) } } }.awaitAll() }
+        // The "you" dot on the places map: only a search around the phone keeps a fix; a named place or no fix drops it (NearYou).
+        kotlin.coroutines.coroutineContext[com.misura.core.agent.RunningFor]?.session?.let { runCatching { com.misura.phone.hands.NearYou.keep(it, at, places.mapNotNull { p -> p.placeId }) } } // a dot never fails a search
         return buildJsonObject {
             put("query", query)
             // Coordinates go to Google only; the model just learns which kind of place was searched around.

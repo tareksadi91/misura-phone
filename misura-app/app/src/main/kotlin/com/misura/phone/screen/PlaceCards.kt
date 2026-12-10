@@ -85,14 +85,14 @@ const val MOSAIC_TAG = "mosaic"
 @Composable
 fun DecisionScreen(
     places: List<PlaceFact>, pick: String?, line: String?, index: Int, onIndex: (Int) -> Unit, onOpen: (String) -> Unit,
-    photos: PhotoLoader?, onMapTap: () -> Unit = {}, modifier: Modifier = Modifier, expanded: Boolean = false,
+    photos: PhotoLoader?, onMapTap: () -> Unit = {}, modifier: Modifier = Modifier, expanded: Boolean = false, you: Pair<Double, Double>? = null,
 ) {
     BoxWithConstraints(modifier.fillMaxSize()) {
         val cardMax = (maxHeight - 120.dp - M.p).coerceAtLeast(maxHeight / 2)
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(M.p)) {
             if (places.any { it.lat != null && it.lng != null })
                 PlaceMap(places, places.getOrNull(index)?.id, onMapTap, { id -> places.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let(onIndex) },
-                    Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(if (expanded) 0.dp else LocalRadii.current.card)))
+                    Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(if (expanded) 0.dp else LocalRadii.current.card)), you = you)
             else Spacer(Modifier.weight(1f))
             // Misura's line is the pick's reason, on its card (design-system §4), not screen text over the map.
             if (!expanded) PlaceCarousel(places.map { if (it.id == pick && line != null) it.copy(why = line) else it }, pick, index, onIndex, onOpen, photos, Modifier.heightIn(max = cardMax))

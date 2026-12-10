@@ -222,4 +222,19 @@ class FindPlacesTest {
             result.s("searchedNear")!! shouldContain "unknown"
         }
     }
+
+    /** Owner 10 Dec: the café map had no "you" dot. A search around the phone keeps the fix for its session's map; a named place drops it. */
+    @Test fun aSearchAroundThePhoneKeepsTheYouDotANamedOneDropsIt() = runBlocking<Unit> {
+        val clock = com.misura.phone.hands.NearYou.clock
+        com.misura.phone.hands.NearYou.clock = { 1L }
+        try {
+            TinyHttp { r -> if (r.path.contains("generateContent")) three else details(48.14, 11.58) }.use { http ->
+                val ids = kotlinx.coroutines.withContext(com.misura.core.agent.RunningFor("s-you")) { tool(http) { munich }.run(args("query" to "cafes")) }
+                    .places().map { it.s("placeId")!! }
+                com.misura.phone.hands.NearYou.at("s-you", ids) shouldBe munich
+                kotlinx.coroutines.withContext(com.misura.core.agent.RunningFor("s-you")) { tool(http) { munich }.run(args("query" to "cafes", "near" to "Kreuzberg")) }
+                com.misura.phone.hands.NearYou.at("s-you", ids) shouldBe null
+            }
+        } finally { com.misura.phone.hands.NearYou.clock = clock }
+    }
 }

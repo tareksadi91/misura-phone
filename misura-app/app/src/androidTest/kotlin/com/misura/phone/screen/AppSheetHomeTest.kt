@@ -120,7 +120,10 @@ class AppSheetHomeTest {
     private val full get() = hasText("Home is full. Replace one:")
     private fun kept(title: String, target: Target, id: String = "id-$title") =
         check(store.keep(Shortcut(id, title, null, null, target, createdAt = 1), null) == KeepResult.Kept)
-    private fun fill() { kept("One", Target.AppShortcut("com.x", "1")); kept("Two", Target.AppShortcut("com.y", "2")); kept("Three", Target.AppShortcut("com.z", "3")) }
+    private val extra = listOf("Four", "Five", "Six")
+    /** Home full: six kept (10 Dec; was three). */
+    private fun fill() { kept("One", Target.AppShortcut("com.x", "1")); kept("Two", Target.AppShortcut("com.y", "2")); kept("Three", Target.AppShortcut("com.z", "3"))
+        extra.forEachIndexed { i, t -> kept(t, Target.AppShortcut("com.e$i", "e$i")) } }
 
     // Phone, 4 Dec: short fast flicks fell back closed (80 px in 60 ms: 0 of 4 opened). The platform VelocityTracker reads a
     // finger as stopped when two samples are over 40 ms apart, so a flick of a few sparse samples measured 0 or even negative.
@@ -196,14 +199,14 @@ class AppSheetHomeTest {
         waitFor(hasContentDescription("Add Book a class to Home"))
     }
 
-    @Test fun fullShowsThreeAndReplacesPicked() {
+    @Test fun fullShowsAllSixAndReplacesPicked() {
         fill(); show(); openMenu()
         click(add)
         waitFor(full)
-        listOf("One", "Two", "Three", "Cancel").forEach { count(notHomeLine(it)) shouldBe 1 }
+        (listOf("One", "Two", "Three") + extra + "Cancel").forEach { count(notHomeLine(it)) shouldBe 1 }
         click(notHomeLine("Two"))
         rule.waitUntil(8_000) { store.all().any { it.target == Target.AppShortcut(pkg, "a") } }
-        store.all().map { it.title }.toSet() shouldBe setOf("One", "Three", "Club · Check in")
+        store.all().map { it.title }.toSet() shouldBe setOf("One", "Three", "Club · Check in") + extra
         waitFor(remove)
         count(full) shouldBe 0
     }
@@ -212,12 +215,12 @@ class AppSheetHomeTest {
         fill(); show(); openMenu()
         click(add); waitFor(full)
         store.remove("id-Two") // another route removed the line the picker still shows
-        kept("Four", Target.AppShortcut("com.w", "4"))
+        kept("Seven", Target.AppShortcut("com.w", "7"))
         click(notHomeLine("Two"))
-        rule.waitUntil(8_000) { count(notHomeLine("Four")) > 0 }
+        rule.waitUntil(8_000) { count(notHomeLine("Seven")) > 0 }
         waitFor(full)
         count(notHomeLine("Two")) shouldBe 0
-        store.all().map { it.title }.toSet() shouldBe setOf("One", "Three", "Four")
+        store.all().map { it.title }.toSet() shouldBe setOf("One", "Three", "Seven") + extra
     }
 
     @Test fun staleReplacementWithRoomWritesNothing() {
@@ -227,7 +230,7 @@ class AppSheetHomeTest {
         click(notHomeLine("Two"))
         waitFor(add) // the fresh menu offers + Home again; the user taps
         count(full) shouldBe 0
-        store.all().map { it.title } shouldBe listOf("One", "Three") // nothing was written on its own
+        store.all().map { it.title } shouldBe listOf("One", "Three") + extra // nothing was written on its own
         pins.of(pkg) shouldBe emptySet()
     }
 
@@ -255,7 +258,7 @@ class AppSheetHomeTest {
         click(hasText("Cancel"))
         waitFor(add)
         count(full) shouldBe 0
-        store.all().map { it.title } shouldBe listOf("One", "Two", "Three")
+        store.all().map { it.title } shouldBe listOf("One", "Two", "Three") + extra
     }
 
     @Test fun splitRowHasTwoAccessibleActions() {

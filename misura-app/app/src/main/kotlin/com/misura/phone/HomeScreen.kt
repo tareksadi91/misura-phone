@@ -1076,13 +1076,13 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
     val failed = failedAll.take(fit.failed)
     val showRunning = fit.running
     // The line that shows the failure stays on screen: it takes the last shortcut place when the fit would have dropped it.
-    val shownShortcuts = if (noted == null || noteShown) shortcuts.take(fit.shortcuts).let { l -> if (noteShown && noted !in l) l.dropLast(1) + noted!! else l }
+    val fitShortcuts = if (noted == null || noteShown) shortcuts.take(fit.shortcuts).let { l -> if (noteShown && noted !in l) l.dropLast(1) + noted!! else l }
         else shortcuts.filter { it !== noted }.take(fit.shortcuts)
     val hidden = allOpen - yours.size - failed.size - if (showRunning) running.size else 0
     val headlineFits = open.isEmpty() && shortcuts.isEmpty() && maxHeight - header - earlierReserve >= heightOf("What should we do?", ST.home) + 24.u + cueHeight
     // The next-up tile gives way first: it shows only when what is left under the date still holds it plus 16 u, and it never moves the clock,
     // the date or a line (none of the fit above reads it).
-    val tileShown = nextUp != null && onEarlier != null && run {
+    fun tileFits(shortcutLines: Int) = nextUp != null && onEarlier != null && run {
         val n = nextUp
         val button = heightOf(n.action, com.misura.phone.cards.T.btn, 1) + com.misura.phone.screen.TILE_BUTTON_PAD
         val label = maxOf(16.u, heightOf(n.label, com.misura.phone.cards.T.src, 1))
@@ -1090,11 +1090,18 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
         val detail = heightOf(n.detail, com.misura.phone.screen.detail(), 1)
         val body = if (n.progress != null) detail + 6.u + button + 12.u else 6.u + maxOf(detail, button) + 8.u
         val tile = 12.u + 24.u + label + title + body
-        val lines = rowHeight * (yours.size + failed.size + (if (showRunning) 1 else 0) + shownShortcuts.size) + (if (noteShown) heightOf(note!!.second, ST.step) else 0.dp)
+        val lines = rowHeight * (yours.size + failed.size + (if (showRunning) 1 else 0) + shortcutLines) + (if (noteShown) heightOf(note!!.second, ST.step) else 0.dp)
         val tail = earlierReserve + lines + (if (open.isEmpty() && shortcuts.isEmpty()) cueHeight else 0.dp) +
             (if (headlineFits) heightOf("What should we do?", ST.home) + 24.u else 0.dp)
         maxHeight - header - tail - tile >= 16.u
     }
+    // Six shortcuts (10 Dec): the next-up tile goes before the 4th to 6th shortcut, never before the first three (the old limit,
+    // so a Home that fitted the tile with three still does). The line holding an inline failure is kept; the newest others go first.
+    var keep = fitShortcuts.size
+    while (keep > SHORTCUTS_BEFORE_TILE && !tileFits(keep) && tileFits(SHORTCUTS_BEFORE_TILE)) keep--
+    val shownShortcuts = if (keep == fitShortcuts.size) fitShortcuts
+        else fitShortcuts.filter { it === noted }.let { kept -> fitShortcuts.filter { it !== noted }.take(keep - kept.size) + kept }
+    val tileShown = tileFits(shownShortcuts.size)
     Column(Modifier.fillMaxSize().padding(horizontal = M.gutter - M.m)) {
         if (showClock) Text(time, style = ST.clock, modifier = Modifier.padding(top = 24.u))
         if (showDate) Text(date, style = ST.day)
@@ -1203,3 +1210,6 @@ private fun texts(t: Turn) = (t.content["parts"] as? JsonArray).orEmpty().mapNot
 private fun firstText(turns: List<Turn>) = com.misura.core.agent.firstText(turns)
 /** The last thing you said. A tap on a card's choice isn't speech, so the echo stays on your own words. */
 private fun lastText(turns: List<Turn>) = turns.lastOrNull { it.role == "user" && texts(it).let { t -> t.isNotEmpty() && com.misura.core.agent.PICK_NOTE !in t && com.misura.core.agent.SENT_NOTE !in t } }?.let { texts(it).first() }
+
+/** How many kept shortcuts always come before the next-up tile; the ones after give way to it. */
+private const val SHORTCUTS_BEFORE_TILE = 3

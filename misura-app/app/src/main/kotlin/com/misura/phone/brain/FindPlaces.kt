@@ -70,6 +70,8 @@ class FindPlaces(
         val at = if (near == null) here() else null
         val day = (args["day"] as? JsonPrimitive)?.content ?: LocalDate.now().dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
         val places = grounded(token, project, query, near, at, day)
+        // Diagnostics (10 Dec walk): where the search ran and how many places came back. No query text, no coordinates.
+        runCatching { android.util.Log.i("MisuraPlaces", "search near=${if (near != null) "named" else if (at != null) "phone" else "unknown"} places=${places.size}") } // plain-JVM tests have no Log
         // Grounding names that matched no source get their id from a quick text search (~1 s), so the model never
         // has to re-run this ~30 s search just to get ids it can show.
         coroutineScope { places.filter { it.placeId == null }.map { p -> async { runCatching { resolve(token, project, p, near, at) } } }.awaitAll() }

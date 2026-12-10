@@ -160,7 +160,10 @@ object MisuraGraph {
         // shortcut's or routine's prompt, a debug ask, a card tap or a tool result stored as "user").
         val shortcutTool = com.misura.phone.shortcut.ShortcutTool(shortcuts, shortcutKeeper,
             com.misura.phone.shortcut.controllerSteps(sessions, tasks::load, controller::isChecking), appLabel,
-            targets = shortcutLauncher, ownerWords = { id -> com.misura.core.agent.ownerUtterances(sessions.turns(id)) }, installedApps = { apps })
+            targets = shortcutLauncher, ownerWords = { id -> com.misura.core.agent.ownerUtterances(sessions.turns(id)) }, installedApps = { apps },
+            // One read per capture, through the shell user (Shizuku): "<set at>\n<text>".
+            copied = { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.misura.phone.hidden.ShizukuBridge.bind(app).readClip() }
+                ?.let { c -> c.substringBefore('\n').toLongOrNull()?.let { com.misura.phone.shortcut.ShortcutTool.Copied(c.substringAfter('\n'), it) } } })
         val gates = cardGates(calendar, routineTool, shortcutTool, useApp)
         // Debug builds only: the owner's notes and reference files, one shared notebook (its lock must be the only one).
         notebook = references?.let { com.misura.phone.brain.Notebook(brainPrefs, System::currentTimeMillis) }

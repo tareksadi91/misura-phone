@@ -12,4 +12,6 @@ interface IShellService {
     String exec(in String[] argv) = 3;
     // JPEG of that region of the display's latest frame, scaled down so its width is at most maxWidth; null when there is no frame or the region is empty.
     byte[] grab(int displayId, int left, int top, int right, int bottom, int maxWidth) = 4;
+    // The clipboard's first item as "<time it was set, ms since epoch>\n<text>"; null when empty. Android shows its "pasted" notice on every read.
+    String readClip() = 5;
 }

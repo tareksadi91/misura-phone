@@ -49,6 +49,16 @@ fun LinkTemplate.uri(param: String): String? = when (this) {
 fun parseSpotifyLink(text: String): Target.Link? =
     SPOTIFY_LINK.matchEntire(text)?.let { Target.Link(LinkTemplate.SPOTIFY_PAGE, "${it.groupValues[1]}:${it.groupValues[2]}") }
 
+/**
+ * A link the hand copied with an app's Share → Copy link, read by code from the clipboard, as a reviewed template; null for anything else.
+ * One table for every template a copied link can become: Spotify pages today; a new kind of link = a new parser here, never a raw URL.
+ */
+fun parseCopiedLink(text: String): Target.Link? = parseSpotifyLink(text.trim())
+
+/** True when a finished step in [app] was running at [at] (the clip's time, wall clock): the copy happened inside that run, not before or elsewhere. */
+fun copiedDuring(steps: List<Step>, app: String, at: Long): Boolean =
+    steps.any { s -> s.state == StepState.DONE && s.app == app && s.endedAt != null && at in s.startedAt..s.endedAt }
+
 /** Where a tap goes directly. All code-resolved, never model-authored strings. */
 @Serializable
 sealed interface Target {

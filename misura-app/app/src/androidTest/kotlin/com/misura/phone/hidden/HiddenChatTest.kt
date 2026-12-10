@@ -703,6 +703,18 @@ class HiddenChatTest {
         prim(useApp(flaky(2)).run(goal()), "error")!!.lineSequence().first() shouldBe "Misura can't reach the model (network)"
     }
 
+    /** 9 Dec: a model call with no reply in time is not retried and ends the run through gaveUp (what it recorded goes back), never a throw. */
+    @Test fun aModelTimeoutEndsTheRunOnceThroughTheErrorPath(): Unit = runBlocking {
+        val slow = object : com.misura.core.agent.Brain {
+            var n = 0
+            override suspend fun next(system: String, turns: List<com.misura.core.agent.Turn>, tools: List<com.misura.core.agent.ToolSpec>): com.misura.core.agent.BrainReply {
+                n++; throw com.misura.core.agent.BrainError("timeout", code = "timeout")
+            }
+        }
+        prim(useApp(slow).run(goal()), "error")!!.lineSequence().first() shouldBe "The model didn't reply in time"
+        slow.n shouldBe 1
+    }
+
     /** show = true: the task moves from the hidden display to the main screen before the hidden display is released. */
     @Test fun showLeavesTheAppOnTheMainScreen(): Unit = runBlocking {
         try {

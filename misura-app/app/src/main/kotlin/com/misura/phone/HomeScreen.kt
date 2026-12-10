@@ -999,7 +999,7 @@ private fun Working(o: Open, steps: List<com.misura.core.agent.Step>, now: Long,
     if (o.echo.isNotEmpty()) Echo(o.echo)
     Steps(steps, now, onOpen = onOpen)
     // Between steps the model is deciding what to do next: without this line the screen sat blank for seconds.
-    if (thinking && steps.none { it.state == com.misura.core.agent.StepState.RUNNING }) com.misura.phone.screen.Thinking()
+    if (thinking && steps.none { it.state == com.misura.core.agent.StepState.RUNNING }) com.misura.phone.screen.Thinking(since = o.turn to o.echo)
 }
 
 const val EARLIER = "Earlier ›"

@@ -47,7 +47,7 @@ class OpenAiBrainTest {
             }
         }
         TinyHttp { null }.use { h ->
-            shouldThrow<BrainError> { OpenAiBrain("k","m",100,h.base).next("s",listOf(turn),emptyList()) }.code shouldBe "network"
+            shouldThrow<BrainError> { OpenAiBrain("k","m",100,h.base).next("s",listOf(turn),emptyList()) }.code shouldBe "timeout" // 9 Dec: no reply in time is its own failure, not a retried network blip
             shouldThrow<TimeoutCancellationException> { withTimeout(100) { OpenAiBrain("k","m",5000,h.base).next("s",listOf(turn),emptyList()) } }
         }
     }

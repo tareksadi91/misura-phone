@@ -743,21 +743,12 @@ class UseApp(
                 if (late()) return gaveUp("took too long")
                 val t1 = System.nanoTime()
                 val turns = listOf(Turn("user", buildJsonObject { put("role", "user"); put("parts", buildJsonArray { add(buildJsonObject { put("text", user) }) }) }))
-                var reply: BrainReply? = if (queued != null) BrainReply.Calls(buildJsonObject {}, listOf(queued)) else null; var blip: BrainError? = null
+                var reply: BrainReply? = if (queued != null) BrainReply.Calls(buildJsonObject {}, listOf(queued)) else null
                 // The nudges count model calls, not rounds: queued steps take rounds without one (Codex audit P3).
                 if (queued == null) modelRounds++
-                if (queued == null)
-                // A network blip is tried once more after 1.5 s; sign-in and 4xx errors are not blips.
-                for (attempt in 0..1) {
-                    try {
-                        reply = withTimeoutOrNull((deadline - System.nanoTime()) / 1_000_000 + SAFETY_MS / 2) { brain.next(PROMPT, turns, actionsFor(stuck) + listOfNotNull(AREA.takeIf { near != null })) }
-                        blip = null; break
-                    } catch (e: BrainError) {
-                        if (!e.blip) throw e
-                        blip = e; if (attempt == 0) delay(1500)
-                    }
-                }
-                blip?.let { return gaveUp("Misura can't reach the model (${it.code})") }
+                // A network blip is tried once more after 1.5 s; no reply in time ends the run; sign-in and 4xx errors are not blips ([askHand]).
+                if (queued == null) askHand { withTimeoutOrNull((deadline - System.nanoTime()) / 1_000_000 + SAFETY_MS / 2) { brain.next(PROMPT, turns, actionsFor(stuck) + listOfNotNull(AREA.takeIf { near != null })) } }
+                    .let { (r, why) -> why?.let { return gaveUp(it) }; reply = r }
                 if (reply == null) return gaveUp("took too long")
                 val calls = (reply as? BrainReply.Calls)?.calls.orEmpty()
                 // The model call can run past the budget: a reply that arrives late acts on nothing. Recording things only reads, so those stay.
@@ -1189,3 +1180,14 @@ internal fun meters(d: String): Double? = DISTANCE.find(d)?.let { m ->
     when (m.groupValues[2]) { "km" -> n * 1000; "mi" -> n * 1609.344; else -> n }
 }
 
+/** One hand model call ([UseApp]): a network blip is tried once more after 1.5 s; no reply in time (code "timeout") is not repeated.
+ *  Returns the reply (null = the run's own deadline passed) or the step line the run ends with, so what it recorded goes back. Sign-in
+ *  and other 4xx errors throw, as before. Outside work(): that method is at the JVM size limit. */
+internal suspend fun askHand(call: suspend () -> BrainReply?): Pair<BrainReply?, String?> {
+    for (attempt in 0..1) try { return call() to null } catch (e: BrainError) {
+        if (e.code == "timeout") return null to "The model didn't reply in time"
+        if (!e.blip) throw e
+        if (attempt == 0) delay(1500) else return null to "Misura can't reach the model (${e.code})"
+    }
+    error("unreachable")
+}

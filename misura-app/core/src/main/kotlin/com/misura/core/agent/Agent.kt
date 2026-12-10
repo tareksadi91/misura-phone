@@ -16,6 +16,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -487,6 +488,8 @@ class Agent(
             store.load(id)?.let { s -> store.save(s.copy(steps = s.steps.closeRunning("stopped", clock()))) }
             runCatching { onStopped() }
             onStep("session $id turn interrupted")
+        } catch (e: NoReply) {
+            fail(id, "The model didn't reply in ${e.seconds} s.${status()}")
         } catch (e: BrainError) {
             val reason = when {
                 e.code == "project" -> "no Cloud project set"
@@ -515,6 +518,10 @@ class Agent(
             }
         }
     }
+
+    /** A main model call that got no reply ([BrainError] code "timeout": its own deadline or the socket's) fails with the seconds it waited. */
+    private suspend fun <T> noReplyAfter(asked: Long, call: suspend () -> T): T =
+        try { call() } catch (e: BrainError) { if (e.code == "timeout") throw NoReply(((clock() - asked) / 1000).toInt()) else throw e }
 
     /** Words a running step took ([followUp]): the owner's own, so [TurnOrigin.OWNER], under the turn's own limit. Their background comes last, never first. */
     private suspend fun appendSteering(id: String, words: List<String>, content: JsonObject) {
@@ -627,7 +634,8 @@ class Agent(
             val finish = if (finishing) "\nNo work calls remain. In one reply, use at most two display calls to show verified results and ask for missing details, or explain what remains. Check recorded outcomes; never claim an unconfirmed action succeeded." else ""
             val history = store.turns(id)
             val memory = runCatching { context(ownerUtterances(history).takeLast(3).joinToString(" ")) }.getOrDefault("").let { if (it.isBlank()) "" else "\n" + it.trim() }
-            val reply = retryBlips { withTimeout(callTimeoutMs) { brain.next(phone + systemPrompt(about(), disabled) + memory + finish + now, splitMixed(history).map(::withoutPhotos), specs.filter { it.name !in disabled && (!finishing || it.name in FINAL_VIEWS) }) } }
+            val asked = clock()
+            val reply = noReplyAfter(asked) { retryBlips { withTimeoutOrNull(callTimeoutMs) { brain.next(phone + systemPrompt(about(), disabled) + memory + finish + now, splitMixed(history).map(::withoutPhotos), specs.filter { it.name !in disabled && (!finishing || it.name in FINAL_VIEWS) }) } ?: throw BrainError("timeout", code = "timeout") } }
             reply.usage?.let { onStep("session $id model call: ${it.line()}") } // numbers only
             if (reply is BrainReply.Calls) savePending(id, PendingCalls())
             if (reply is BrainReply.Text && sourcedThisTurn) {

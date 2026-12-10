@@ -63,7 +63,7 @@ class VertexBrainTest {
 
     @Test fun theReadTimeoutFollowsTheConstructor() = runBlocking<Unit> {
         TinyHttp { Thread.sleep(1200); ok("""{"role":"model","parts":[{"text":"x"}]}""") }.use { http ->
-            shouldThrow<BrainError> { VertexBrain({ "t" }, { "test-project" }, baseUrl = http.base, readTimeoutMs = 400).next("S", listOf(turn), tools) }.code shouldBe "network"
+            shouldThrow<BrainError> { VertexBrain({ "t" }, { "test-project" }, baseUrl = http.base, readTimeoutMs = 400).next("S", listOf(turn), tools) }.code shouldBe "timeout"
             VertexBrain({ "t" }, { "test-project" }, baseUrl = http.base, readTimeoutMs = 5_000).next("S", listOf(turn), tools).shouldBeInstanceOf<BrainReply.Text>()
         }
     }

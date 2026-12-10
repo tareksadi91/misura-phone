@@ -102,7 +102,7 @@ class LookUpTest {
                     result.field("status") shouldBe "needs_browser"
                     http.requests.size shouldBe 0
                 } else {
-                    val answer = result.sourcedAnswer()!!
+                    val answer = result.sourcedAnswer() ?: error("provider=$provider available=$available external=$external result=$result requests=${http.requests.map { it.path }}")
                     answer.provider shouldBe if (external) "Exa" else provider.label
                     val req = http.requests.single()
                     req.body shouldContain "Fixture question?"

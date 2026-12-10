@@ -131,6 +131,7 @@ internal suspend fun nativePost(url: String, headers: Map<String,String>, body: 
     val start = System.nanoTime()
     val payload = body.toString()
     val (code, text) = try { http("POST",url,headers + ("Content-Type" to "application/json"),payload,timeout) }
+        catch (_: java.net.SocketTimeoutException) { bad("timeout") } // no reply in time: not a blip, never repeated (Model.kt)
         catch (_: IOException) { bad("network") }
     if (code !in 200..299) throw BrainError("HTTP $code",auth = code in setOf(401,403),code = code.toString())
     return try { parse(Json.parseToJsonElement(text).objectValue(),payload.toByteArray().size,(System.nanoTime()-start)/1_000_000) }

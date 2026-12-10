@@ -103,8 +103,9 @@ data class Shortcut(
     val app: String? get() = if (target != null) target.pkg else suppliedApp
 
     companion object {
-        const val MAX = 3
-        const val LINE_BUDGET = 4
+        /** Six kept shortcuts and six lines above Earlier, tasks first (owner, 10 Dec; was 3 and 4). */
+        const val MAX = 6
+        const val LINE_BUDGET = 6
         const val MAX_TITLE = 60
         const val MAX_PROMPT = 500
     }

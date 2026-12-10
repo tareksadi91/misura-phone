@@ -38,24 +38,30 @@ class ShortcutRulesTest {
     }
 
     @Test fun budgetCapsTasksToo() {
-        homeFit(3, 2, 1, 3, 9) shouldBe HomeFit(3, 1, false, 0)
+        homeFit(4, 2, 1, 6, 9) shouldBe HomeFit(4, 2, false, 0)
+    }
+
+    /** Six shortcuts, and a task still takes a line first. */
+    @Test fun sixShortcutsWhenNoTasks() {
+        homeFit(0, 0, 0, 6, 9) shouldBe HomeFit(0, 0, false, 6)
+        homeFit(0, 0, 0, 7, 9) shouldBe HomeFit(0, 0, false, 6)
     }
 
     @Test fun shortcutsFillRemainder() {
-        homeFit(1, 0, 0, 3, 9) shouldBe HomeFit(1, 0, false, 3)
+        homeFit(1, 0, 0, 6, 9) shouldBe HomeFit(1, 0, false, 5)
     }
 
     @Test fun measuredSlotsWin() {
-        homeFit(0, 0, 0, 3, 2) shouldBe HomeFit(0, 0, false, 2)
+        homeFit(0, 0, 0, 6, 2) shouldBe HomeFit(0, 0, false, 2)
     }
 
     @Test fun runningTakesOneLine() {
-        homeFit(1, 0, 3, 3, 9) shouldBe HomeFit(1, 0, true, 2)
+        homeFit(1, 0, 3, 6, 9) shouldBe HomeFit(1, 0, true, 4)
     }
 
     @Test fun isFullAtMax() {
-        isFull(listOf(sc("a", 1), sc("b", 2))) shouldBe false
-        isFull(listOf(sc("a", 1), sc("b", 2), sc("c", 3))) shouldBe true
+        isFull((1..5).map { sc("$it", it.toLong()) }) shouldBe false
+        isFull((1..6).map { sc("$it", it.toLong()) }) shouldBe true
     }
 
     private val club = "com.example.club"

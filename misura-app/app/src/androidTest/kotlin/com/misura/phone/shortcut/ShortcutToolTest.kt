@@ -256,12 +256,12 @@ class ShortcutToolTest {
     }
 
     @Test fun addWhenFullIsRefusedWithoutACard() = runBlocking<Unit> {
-        store.keep(sc("a", 30), null); store.keep(sc("b", 10), null); store.keep(sc("c", 20), null)
+        repeat(Shortcut.MAX) { store.keep(sc("k$it", 10L + it), null) }
         val a = agent(worked, call("shortcut", add), text("Home is full."))
         val s = settled(a.start("keep it as a shortcut", TurnOrigin.OWNER))
         (s.say is Say.Question) shouldBe false
         said(s.id) shouldContain "Home is full: remove one first"
-        store.all().map { it.id } shouldBe listOf("a", "b", "c")
+        store.all().map { it.id } shouldBe (0 until Shortcut.MAX).map { "k$it" }
     }
 
     @Test fun longPromptRefusedNotTruncated() = runBlocking<Unit> {
@@ -587,12 +587,12 @@ class ShortcutToolTest {
     }
 
     @Test fun fullRefusesWithoutCard() = runBlocking<Unit> {
-        store.keep(sc("a", 30), null); store.keep(sc("b", 10), null); store.keep(sc("c", 20), null)
+        repeat(Shortcut.MAX) { store.keep(sc("k$it", 10L + it), null) }
         val a = agent(call("shortcut", target("""{"kind":"route","to":"Home"}""")), text("Home is full."))
         val s = settled(a.start("a shortcut for directions home", TurnOrigin.OWNER))
         (s.say is Say.Question) shouldBe false
         said(s.id) shouldContain ShortcutTool.FULL
-        store.all().map { it.id } shouldBe listOf("a", "b", "c")
+        store.all().map { it.id } shouldBe (0 until Shortcut.MAX).map { "k$it" }
     }
 
     /** A kept direct target is not a run that worked: words-only still needs one. */

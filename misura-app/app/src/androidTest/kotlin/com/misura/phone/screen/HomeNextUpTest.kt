@@ -297,6 +297,36 @@ class HomeNextUpTest {
         check(shown > 0 && hidden > 0) { "tile shown at $shown heights and hidden at $hidden: the sweep proves nothing" }
     }
 
+    /** Six shortcuts (owner, 10 Dec): the tile goes before the 4th to 6th shortcut, never before the first three. */
+    @Test fun tileBeatsShortcutsFourToSixButNotTheFirstThree() {
+        listOf("One", "Two", "Three", "Four", "Five", "Six").forEach { keep(it) }
+        val lines = hasContentDescription(", shortcut", substring = true)
+        var h by mutableStateOf(800.dp)
+        var real by mutableStateOf(true)
+        val o = Opens { true }
+        val none = NextUpCalendar(object : ContextWrapper(ctx) {
+            override fun checkSelfPermission(permission: String) = PackageManager.PERMISSION_DENIED
+        })
+        val live = NextUpCalendar(ctx)
+        addEvent("Train to Hamburg Hbf", 60)
+        rule.setContent {
+            Box(Modifier.fillMaxWidth().height(h)) { HomeScreen(agent(), sessions, null, null, shortcutStore = store, openTarget = o.open,
+                nextUpCalendar = if (real) live else none, installedApps = { setOf(db_pkg) }, openEvent = {}, nextUpHidden = NextUpHidden(ctx)) }
+        }
+        waitFor(lines, 1)
+        var traded = 0
+        for (d in (900 downTo 400 step 25).map { it.dp }) {
+            real = false; h = d; settle()
+            val without = count(lines)
+            real = true; settle()
+            val with = count(lines)
+            check(with >= minOf(3, without)) { "the tile took one of the first three shortcuts at $d ($with of $without)" }
+            if (count(tileTitle) > 0 && with < without) traded++
+            if (count(tileTitle) == 0) check(with == without) { "no tile, yet shortcuts went at $d" }
+        }
+        check(traded > 0) { "no height where the tile took the place of a 4th-6th shortcut: the sweep proves nothing" }
+    }
+
     @Test fun permissionRevokedNoTile() {
         addEvent("Train to Hamburg Hbf", 60)
         NextUpCalendar(ctx).events(System.currentTimeMillis()).size shouldBe 1 // the event is really there and readable

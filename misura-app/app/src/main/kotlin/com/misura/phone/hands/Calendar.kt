@@ -5,6 +5,7 @@ import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
+import android.provider.CalendarContract.Attendees
 import android.provider.CalendarContract.Calendars
 import android.provider.CalendarContract.Events
 import android.provider.CalendarContract.Instances
@@ -39,8 +40,8 @@ import kotlin.coroutines.coroutineContext
 /** Android's synced calendar store. No app launch, account credentials, or permission prompt. */
 class Calendar(private val ctx: Context, private val gate: CalendarGate = CalendarGate()) : Tool {
     override val spec = ToolSpec("calendar",
-        "Use the phone's visible calendars. action=events lists up to 30 expanded instances; free returns gaps of at least minutes (default 30), within dayStart/dayEnd (HH:mm, default 08:00/20:00). from/to are ISO local date-times, default today midnight to the next midnight. action=create needs title, start and end (or minutes); start/end are ISO local date-times. Optional location, description, calendar (display name). It always asks on a card first; after Add, repeat exactly the same args to insert once. No creates on Don't.",
-        schema("action" to "string", "from" to "string", "to" to "string", "minutes" to "integer",
+        "Use the phone's visible calendars. action=events lists up to 30 expanded instances, each with its id, description (cut when long: descriptionClipped) and attendees (names, email when unnamed); action=event with id gives one event in full. free returns gaps of at least minutes (default 30), within dayStart/dayEnd (HH:mm, default 08:00/20:00). from/to are ISO local date-times, default today midnight to the next midnight. action=create needs title, start and end (or minutes); start/end are ISO local date-times. Optional location, description, calendar (display name). It always asks on a card first; after Add, repeat exactly the same args to insert once. No creates on Don't.",
+        schema("action" to "string", "id" to "integer", "from" to "string", "to" to "string", "minutes" to "integer",
             "dayStart" to "string", "dayEnd" to "string", "title" to "string", "start" to "string", "end" to "string",
             "location" to "string", "description" to "string", "calendar" to "string", required = listOf("action")))
 
@@ -86,8 +87,9 @@ class Calendar(private val ctx: Context, private val gate: CalendarGate = Calend
                         }
                     }
                 }
+                "event" -> event(requireNotNull((args["id"] as? JsonPrimitive)?.content?.toLongOrNull()) { "event needs id (from action=events)" }, zone)
                 "create" -> create(args, zone)
-                else -> error("action must be events, free or create")
+                else -> error("action must be events, event, free or create")
             }
         } catch (e: SecurityException) {
             permissionError()
@@ -102,13 +104,13 @@ class Calendar(private val ctx: Context, private val gate: CalendarGate = Calend
         }
     }
 
-    private data class Instance(val id: Long, val title: String, val start: Instant, val end: Instant, val allDay: Boolean, val location: String, val calendar: String)
+    private data class Instance(val id: Long, val title: String, val start: Instant, val end: Instant, val allDay: Boolean, val location: String, val calendar: String, val description: String = "")
 
     private fun instances(from: Instant, to: Instant, busyOnly: Boolean = false, limit: Int? = null): List<Instance> {
         val uri = Instances.CONTENT_URI.buildUpon().also {
             ContentUris.appendId(it, from.toEpochMilli()); ContentUris.appendId(it, to.toEpochMilli())
         }.build()
-        val columns = arrayOf(Instances.EVENT_ID, Instances.TITLE, Instances.BEGIN, Instances.END, Instances.ALL_DAY, Instances.EVENT_LOCATION, Instances.CALENDAR_DISPLAY_NAME)
+        val columns = arrayOf(Instances.EVENT_ID, Instances.TITLE, Instances.BEGIN, Instances.END, Instances.ALL_DAY, Instances.EVENT_LOCATION, Instances.CALENDAR_DISPLAY_NAME, Instances.DESCRIPTION)
         val selection = "${Instances.VISIBLE}=1 AND ${Instances.BEGIN}<? AND ${Instances.END}>?" +
             if (busyOnly) " AND ${Instances.ALL_DAY}=0 AND ${Instances.AVAILABILITY}=${Events.AVAILABILITY_BUSY}" else ""
         return buildList {
@@ -117,22 +119,59 @@ class Calendar(private val ctx: Context, private val gate: CalendarGate = Calend
             cursor.use { c ->
                 while ((limit == null || size < limit) && c.moveToNext()) {
                     add(Instance(c.getLong(0), c.getString(1).orEmpty(), Instant.ofEpochMilli(c.getLong(2)), Instant.ofEpochMilli(c.getLong(3)),
-                        c.getInt(4) != 0, c.getString(5).orEmpty(), c.getString(6).orEmpty()))
+                        c.getInt(4) != 0, c.getString(5).orEmpty(), c.getString(6).orEmpty(), c.getString(7).orEmpty()))
                 }
             }
         }
     }
 
+    /** Who is invited, by event: the name, or the address when there is none (Walk 11 Dec: without them Misura went looking in apps). */
+    private fun attendees(ids: Collection<Long>): Map<Long, List<String>> {
+        if (ids.isEmpty()) return emptyMap()
+        val out = LinkedHashMap<Long, MutableList<String>>()
+        checkNotNull(ctx.contentResolver.query(Attendees.CONTENT_URI, arrayOf(Attendees.EVENT_ID, Attendees.ATTENDEE_NAME, Attendees.ATTENDEE_EMAIL),
+            "${Attendees.EVENT_ID} IN (${ids.joinToString(",") { "?" }})", ids.map { it.toString() }.toTypedArray(), null)).use { c ->
+            while (c.moveToNext()) (c.getString(1)?.trim()?.takeIf { it.isNotEmpty() } ?: c.getString(2)?.trim()?.takeIf { it.isNotEmpty() })
+                ?.let { out.getOrPut(c.getLong(0)) { mutableListOf() } += it }
+        }
+        return out
+    }
+
+    private fun kotlinx.serialization.json.JsonObjectBuilder.details(e: Instance, zone: ZoneId, who: List<String>, cut: Int?, people: Int?) {
+        put("id", e.id); put("title", e.title)
+        val eventZone = if (e.allDay) ZoneOffset.UTC else zone
+        put("start", stamp(e.start, eventZone)); put("end", stamp(e.end, eventZone))
+        put("allDay", e.allDay); put("location", e.location); put("calendar", e.calendar)
+        if (e.description.isNotBlank()) {
+            val clipped = cut != null && e.description.length > cut
+            put("description", if (clipped) e.description.take(cut!!).trimEnd() + "…" else e.description)
+            if (clipped) put("descriptionClipped", true)
+        }
+        if (who.isNotEmpty()) {
+            put("attendees", buildJsonArray { who.take(people ?: who.size).forEach { add(JsonPrimitive(it)) } })
+            if (people != null && who.size > people) put("moreAttendees", who.size - people)
+        }
+    }
+
     private fun events(from: Instant, to: Instant, zone: ZoneId): JsonObject {
         val found = instances(from, to, limit = 30)
+        val who = attendees(found.map { it.id }.toSet())
         return buildJsonObject {
-            put("events", buildJsonArray { found.forEach { e -> add(buildJsonObject {
-                put("id", e.id); put("title", e.title)
-                val eventZone = if (e.allDay) ZoneOffset.UTC else zone
-                put("start", stamp(e.start, eventZone)); put("end", stamp(e.end, eventZone))
-                put("allDay", e.allDay); put("location", e.location); put("calendar", e.calendar)
-            }) } })
+            put("events", buildJsonArray { found.forEach { e -> add(buildJsonObject { details(e, zone, who[e.id].orEmpty(), cut = 300, people = 10) }) } })
             put("summary", "${found.size} ${if (found.size == 1) "event" else "events"}${if (found.size == 30) " (up to 30 shown)" else ""}")
+        }
+    }
+
+    /** One event in full by its id: the whole description and every attendee. */
+    private fun event(id: Long, zone: ZoneId): JsonObject {
+        val e = checkNotNull(ctx.contentResolver.query(Events.CONTENT_URI, arrayOf(Events._ID, Events.TITLE, Events.DTSTART, Events.DTEND, Events.ALL_DAY,
+            Events.EVENT_LOCATION, Events.CALENDAR_DISPLAY_NAME, Events.DESCRIPTION), "${Events._ID}=? AND ${Events.DELETED}=0", arrayOf(id.toString()), null)).use { c ->
+            if (!c.moveToFirst()) null else Instance(c.getLong(0), c.getString(1).orEmpty(), Instant.ofEpochMilli(c.getLong(2)),
+                Instant.ofEpochMilli(if (c.isNull(3)) c.getLong(2) else c.getLong(3)), c.getInt(4) != 0, c.getString(5).orEmpty(), c.getString(6).orEmpty(), c.getString(7).orEmpty())
+        } ?: return error("no event with id $id")
+        return buildJsonObject {
+            put("event", buildJsonObject { details(e, zone, attendees(listOf(id))[id].orEmpty(), cut = 4_000, people = null) })
+            put("summary", "“${e.title}”")
         }
     }
 

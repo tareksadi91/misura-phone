@@ -32,4 +32,11 @@ class CapabilityPromptTest {
         prompt.contains("Never invent place IDs") shouldBe true
         prompt.endsWith("Fixture briefing") shouldBe true
     }
+
+    /** Walk, 11 Dec: a question about a meeting went through the calendar and mail apps. A tool that has the answer comes first. */
+    @Test fun aDirectToolComesBeforeDrivingAnApp() {
+        val prompt = systemPrompt("Fixture briefing")
+        assert("A tool that has what is asked comes first; use_app is only for what no tool can do." in prompt)
+        assert("description and attendees" in prompt)
+    }
 }

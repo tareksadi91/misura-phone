@@ -8,6 +8,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.unit.dp
 import com.misura.core.agent.Photo
 import com.misura.core.agent.PlaceFact
@@ -41,5 +42,15 @@ class DecisionFitTest {
         // The full card (≈366 dp at K) does not fit in 300 dp: its photo must shrink so the card's text stays whole.
         val photo = photoHeight(300)
         assert(photo < 150f) { "photo stayed $photo dp in a 300 dp screen" }
+    }
+
+    /** Codex re-check: with less room than the card's text alone (keyboard + large text), its title must stay inside the screen. */
+    @Test fun aTooShortScreenKeepsTheTitleInside() {
+        rule.setContent { MisuraSurface { Box(Modifier.width(411.dp).height(120.dp)) {
+            DecisionScreen(places, "a", null, 0, {}, {}, photos = { _, _ -> null })
+        } } }
+        rule.waitForIdle()
+        val top = rule.onAllNodesWithText("Café a", useUnmergedTree = true).fetchSemanticsNodes().first().boundsInRoot.top
+        assert(top >= 0f) { "title drawn at $top px, above the screen" }
     }
 }

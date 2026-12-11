@@ -53,6 +53,21 @@ fun rememberAppMark(pkg: String, size: Dp = 16.u): ImageBitmap? {
     return mark
 }
 
+/** The app's name for spoken text beside its mark (the mark itself is silent); null while loading or when the app is gone. */
+@Composable
+fun rememberAppName(pkg: String): String? {
+    val ctx = LocalContext.current.applicationContext
+    val name by produceState<String?>(null, ctx, pkg) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { com.misura.phone.hands.safeAppLabel(ctx.packageManager.getApplicationLabel(ctx.packageManager.getApplicationInfo(pkg, 0)).toString()) }.getOrNull()?.takeIf { it.isNotBlank() }
+        }
+    }
+    return name
+}
+
+/** What TalkBack says for a kept shortcut: the title, then the app the mark shows (unless the title already names it). */
+fun shortcutSays(title: String, app: String?): String = if (app == null || title.contains(app, ignoreCase = true)) title else "$title, $app"
+
 fun appMark(ctx: Context, pkg: String, px: Int): ImageBitmap? {
     val key = "$pkg:$px"
     appMarks.get(key)?.let { return it.bitmap }

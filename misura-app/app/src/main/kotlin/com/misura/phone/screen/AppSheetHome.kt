@@ -83,7 +83,7 @@ internal class HomeMenuState(private val home: SheetHome, private val scope: Cor
         val target = Target.AppShortcut(pkg, s.id)
         // The shortcut is still published, enabled and called what the menu showed.
         val validate = { home.targets.published(pkg).any { it.id == s.id && it.enabled && it.label == s.label } }
-        attempt(Pending(draft("$appName · ${s.label}", target), validate), null)
+        attempt(Pending(draft(s.label, target), validate), null) // the label only: the app mark in front of the Home line names the app
     }
 
     fun addApp() {
@@ -152,7 +152,8 @@ internal fun ColumnScope.HomePicker(menu: HomeMenuState) {
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp).semantics { heading(); liveRegion = LiveRegionMode.Polite })
     menu.kept.forEach { s ->
         val mark = s.app?.let { rememberAppMark(it, 16.dp) }
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) { menu.pick(s) }.padding(horizontal = 16.dp, vertical = 10.dp),
+        val says = shortcutSays(s.title, s.app?.let { rememberAppName(it) })
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) { menu.pick(s) }.semantics(mergeDescendants = true) { contentDescription = says }.padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
                 if (mark != null) Image(mark, contentDescription = null, colorFilter = ColorFilter.tint(M.text2), modifier = Modifier.size(16.dp))

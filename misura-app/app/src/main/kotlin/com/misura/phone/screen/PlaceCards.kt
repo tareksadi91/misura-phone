@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.mutableStateOf
@@ -110,7 +111,14 @@ fun DecisionScreen(
                 Spacer(Modifier.weight(1f))
                 // Misura's line is the pick's reason, on its card (design-system §4), not screen text over the map.
                 PlaceCarousel(places.map { if (it.id == pick && line != null) it.copy(why = line) else it }, pick, index, onIndex, onOpen, photos,
-                    Modifier.heightIn(max = room).onSizeChanged { px -> with(density) { cards = px.height.toDp().value - (fit?.photo ?: photoFull) + photoFull } },
+                    // Measured at its own height, never the room's: a squeezed first frame (a card already docked) would otherwise be
+                    // taken for the cards' full height (Codex review). Taller than the room only when even no photo fits; then it is clipped.
+                    Modifier.layout { m, c ->
+                        // ponytail: 4× the room stands in for "unbounded" (a scrolling card can't be measured at infinity).
+                        val pl = m.measure(c.copy(minHeight = 0, maxHeight = c.maxHeight * 4))
+                        val h = minOf(pl.height, c.maxHeight)
+                        layout(pl.width, h) { pl.place(0, h - pl.height) }
+                    }.onSizeChanged { px -> with(density) { cards = px.height.toDp().value - (fit?.photo ?: photoFull) + photoFull } },
                     photo = fit?.let { it.photo.dp to it.photoAlpha })
             }
         }

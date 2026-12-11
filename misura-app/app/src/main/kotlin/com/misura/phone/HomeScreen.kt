@@ -560,6 +560,8 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             val target: Looking? = targetId?.takeIf { targetSession == openId }?.let { o?.facts?.get(it)?.looking() ?: o?.items?.get(it)?.looking() }
             val lookingFront = front?.looking() ?: items.getOrNull(nav.index)?.looking()
             val say = o?.s?.say?.let { if (o.stale && it is Say.Answer && it.citations.isEmpty()) Say.Answer("Older answer. Ask again for current details.") else it }
+            // What Misura last answered: the answer itself, or, while a card waits, the answer it gave beside the card (Codex review).
+            val answer = (say as? Say.Answer) ?: o?.s?.approvalAnswer?.takeIf { say is Say.Approve }
 
             if (notebook != null && notesOn) com.misura.phone.screen.NotesPane(nav, { next -> navEpoch.incrementAndGet(); keyboard?.hide(); focus.clearFocus(); focused = false; nav = next },
                 { navEpoch.incrementAndGet(); keyboard?.hide(); focus.clearFocus(); focused = false; nav = Nav() }, notebook, notesQuery, now, referenceStatus,
@@ -606,7 +608,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                     val turnSteps = (o.thread.lastOrNull()?.let { it.turn..it.last } ?: o.turn..o.turn).let { r -> o.steps.filter { it.turn in r } }
                     // What the task found (places, things) stays in front while a card docks under it; a card's own screen (your words,
                     // the steps with their will line) shows only when nothing was found (11 Dec). One rule with the atmosphere ([foundInFront]).
-                    val found = foundInFront(thinking, places.isNotEmpty() || items.isNotEmpty(), (say as? Say.Answer)?.citations?.isNotEmpty() == true)
+                    val found = foundInFront(thinking, places.isNotEmpty() || items.isNotEmpty(), answer?.citations?.isNotEmpty() == true)
                     val drafting = say is Say.Approve && !finished && !found
                     // A done card leaves the dock; what it did is said above what was found.
                     val done = (say as? Say.Approve)?.takeIf { finished }?.let { "✓ " + com.misura.core.agent.sentLine(it) + "." }
@@ -621,7 +623,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                         is Screen.Detail -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(M.p)) {
                             if (say is Say.Approve && !finished && front == null && !thinking) Drafted(o, say, turnSteps, now, openHistory)
                             else if (thinking) Working(o, turnSteps, now, openHistory, thinking = true)
-                            else (say as? Say.Answer)?.takeIf { o.s.revision > detailRevision }?.let { AnswerText(it.line, Modifier.padding(horizontal = M.gutter - M.m), it) }
+                            else answer?.takeIf { o.s.revision > detailRevision }?.let { AnswerText(it.line, Modifier.padding(horizontal = M.gutter - M.m), it) }
                             // While Misura works on it, the place steps aside: the "Working on" chip names it, and the steps no longer push
                             // the card down a step at a time (owner, 26 Nov). It comes back with the answer.
                             if (!thinking) front?.let { PlaceDetail(it, photos, today = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate()) }
@@ -632,7 +634,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                                 // The same "you" dot as near-me app finds (owner 10 Dec: no dot on the café map); only a search around the phone keeps one.
                                 val pids = places.map { it.id }
                                 val you by remember(o.s.id, pids) { derivedStateOf { now; com.misura.phone.hands.NearYou.at(o.s.id, pids) } }
-                                DecisionScreen(places, o.s.places?.pick, ((say as? Say.Answer) ?: o.s.approvalAnswer)?.line ?: o.s.places?.line, nav.index, { nav = nav.select(it) },
+                                DecisionScreen(places, o.s.places?.pick, answer?.line ?: o.s.places?.line, nav.index, { nav = nav.select(it) },
                                     { id -> detailRevision = o.s.revision; nav = nav.open(Screen.Detail(id)) }, photos,
                                     onMapTap = { if (nav.top != Screen.FullMap) nav = nav.open(Screen.FullMap) }, Modifier.weight(1f), expanded = t == Screen.FullMap, you = you)
                             }
@@ -665,7 +667,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                                 // derived, so the map only hears of it when the dot itself changes, not on every tick.
                                 val ids = items.map { it.id }
                                 val you by remember(o.s.id, ids) { derivedStateOf { now; com.misura.phone.hands.NearYou.at(o.s.id, ids) } }
-                                ItemScreen(items, o.s.items?.pick, ((say as? Say.Answer) ?: o.s.approvalAnswer)?.line, nav.index, { nav = nav.select(it) }, onOpenItem ?: { item: ItemFact -> agent.openItem(o.s.id, item); Unit }, Modifier.weight(1f), stale = o.stale, you = you)
+                                ItemScreen(items, o.s.items?.pick, answer?.line, nav.index, { nav = nav.select(it) }, onOpenItem ?: { item: ItemFact -> agent.openItem(o.s.id, item); Unit }, Modifier.weight(1f), stale = o.stale, you = you)
                             }
                         }
                     }
@@ -845,7 +847,7 @@ private fun atmosphereOf(plainHome: Boolean, earlier: Boolean, requestKeyboard: 
     val say = o.s.say
     val places = o.s.places?.placeIds?.mapNotNull { o.facts[it] }.orEmpty()
     val items = o.s.items?.itemIds?.mapNotNull { o.items[it] }.orEmpty()
-    val cited = (say as? Say.Answer)?.citations?.isNotEmpty() == true
+    val cited = ((say as? Say.Answer) ?: o.s.approvalAnswer.takeIf { say is Say.Approve })?.citations?.isNotEmpty() == true
     val bottomCard = !thinking && when (say) {
         is Say.Question, is Say.Problem -> true
         is Say.Approve -> say.all.mapNotNull { o.tasks[it] }.let { ts -> ts.size == say.all.size && ts.all { it.payload != null } && !ts.all { it.state in SENT } }

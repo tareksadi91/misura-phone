@@ -87,6 +87,7 @@ class HomePlacesAndCardTest {
         val brain = object : Brain {
             override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply = when {
                 SENT_GO in turns.last().content.toString() -> calls("answer" to buildJsonObject { put("quiet", true) })
+                "is it open" in turns.last().content.toString() -> BrainReply.Text(buildJsonObject { put("role", "model"); putJsonArray("parts") { addJsonObject { put("text", "Open till 18:00.") } } }, "Open till 18:00.")
                 step++ == 0 -> calls(FIND_PLACES to buildJsonObject { put("query", "cafés") })
                 else -> calls("show_places" to buildJsonObject { putJsonArray("placeIds") { add("cafe"); add("bar") }; put("line", "Test Café is closest") },
                     DRAFT_MESSAGE to buildJsonObject { put("to", "Recipient"); put("text", "hi") })
@@ -108,6 +109,12 @@ class HomePlacesAndCardTest {
             waitFor("Send")
             assert(carousel()) { "the cafés stay in front while the message waits" }
             waitFor("Test Café is closest")
+            // Codex review: a question about a café while the message waits keeps the card; its answer shows in the café's detail.
+            rule.onNodeWithText("Test Café").performClick()
+            runBlocking { agent.followUp(id, "is it open") .join() }
+            waitFor("Open till 18:00.")
+            waitFor("Send")
+            rule.onNodeWithText("‹ 2 places").performClick()
             rule.onNodeWithText("Send").performClick()
             // Sent: the card leaves, the cafés stay, a sent line above them.
             waitFor("✓ Sent to Recipient.")

@@ -50,7 +50,7 @@ adb shell cmd package set-home-activity com.misura.phone/.HomeActivity
 ./gradlew :core:test :app:testDebugUnitTest :app:connectedDebugAndroidTest
 ```
 
-Before the connected suite, enable notification access and Misura accessibility, start Shizuku, and grant Misura access on the emulator, as in [README.md](README.md#run-it-yourself). Hidden-screen tests require Shizuku; reply tests require `:testapp`. `emulator-5554` is the expected example serial: check `adb devices`, and use the actual emulator serial if different. Keep the real phone out of the test target.
+Before the connected suite, enable notification access and Misura accessibility, start Shizuku, and grant Misura access on the emulator, as in [README.md](README.md#run-it-yourself). Hidden-screen tests require Shizuku; reply and hand tests require `:testapp`, which `connectedDebugAndroidTest` now installs itself (an old copy fails hand tests). `emulator-5554` is the expected example serial: check `adb devices`, and use the actual emulator serial if different. Keep the real phone out of the test target.
 
 Notification capture starts allow-all after Android grants listener access. Reply/experiment fixtures clear any block on `com.misura.testapp`; no package opt-in is needed. Manual tests can block/unblock exact packages using the README command. Use synthetic content even in debug: probes are metadata-only, but other debug logs and exports may contain full content. Never publish ignored build directories or workspace archives.
 

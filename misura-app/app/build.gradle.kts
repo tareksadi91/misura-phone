@@ -71,3 +71,6 @@ dependencies {
     debugImplementation(libs.navigation.sdk) // pocket navigation: debug builds only, like the voice conversation
     coreLibraryDesugaring(libs.desugar.nio)
 }
+
+// The hand's emulator tests drive :testapp's screens; an old copy on the device failed six of them (11 Dec). Install the current one first.
+tasks.matching { it.name == "connectedDebugAndroidTest" }.configureEach { dependsOn(":testapp:installDebug") }

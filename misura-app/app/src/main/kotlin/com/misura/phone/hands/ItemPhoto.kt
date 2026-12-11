@@ -181,6 +181,13 @@ private fun tileWords(root: UiNode, tile: IntArray): List<String> {
     return shown
 }
 
+/** The fresh screen still has a node at [bounds] showing exactly [words] (the pointed element as the model saw it). If the list moved while
+ *  the model thought, its old words must not vouch for whatever sits there now (Codex review, 11 Dec). */
+fun stillShows(root: UiNode, bounds: IntArray, words: String): Boolean {
+    fun walk(n: UiNode): Boolean = (n.bounds.contentEquals(bounds) && n.label() == words) || n.children.any(::walk)
+    return words.isNotBlank() && walk(root)
+}
+
 /** [also] = the words of the element the model pointed at: it is the thing even when its label sits outside the tile (Kleinanzeigen, 11 Dec). */
 fun onTile(root: UiNode, tile: IntArray, what: String, also: String = ""): Boolean {
     val want = norm(what); val all = norm((tileWords(root, tile) + also).joinToString(" "))

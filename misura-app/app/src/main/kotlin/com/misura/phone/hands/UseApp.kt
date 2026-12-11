@@ -574,8 +574,9 @@ class UseApp(
                 var tt = System.nanoTime()
                 val (tile, photo) = (photoOf(root, e.bounds, W, H) ?: return "not recorded: element ${e.index} is not part of one thing; pass an element inside it").also { lap("photoOf", tt) }
                 tt = System.nanoTime()
-                val onT = onTile(root, tile, title, e.words) && (price == null || onTile(root, tile, price, e.words)); lap("onTile", tt)
-                if (!onT) return "not recorded: use the title and price exactly as shown on screen for element ${e.index}. That thing shows: ${tileText(root, tile, e.words)}"
+                val also = if (stillShows(root, e.bounds, e.words)) e.words else ""
+                val onT = onTile(root, tile, title, also) && (price == null || onTile(root, tile, price, also)); lap("onTile", tt)
+                if (!onT) return "not recorded: use the title and price exactly as shown on screen for element ${e.index}. That thing shows: ${tileText(root, tile, also)}"
                 if (photo == null && photoCutOff(root, e.bounds, W, H)) return CUT_OFF
                 // Two different listings can share title and price, so the same thing is title + price + detail. Seen again, the
                 // earlier one stays as it is (and so does its photo file) and the model is told (Codex P2).

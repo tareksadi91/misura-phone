@@ -203,4 +203,12 @@ class ItemPhotoTest {
         onTile(r, t, "6 €", also = label) shouldBe false                       // still whole numbers only
         onTile(r, t, "Red boots", also = label) shouldBe false                 // still only what it shows
     }
+
+    /** Codex review: the pointed element's words come from the screen the model saw. If the list moved meanwhile, they must not vouch for what is there now. */
+    @Test fun aPointedNodesWordsCountOnlyIfTheFreshScreenStillShowsThem() {
+        val at = b(0, 779, 1133, 870)
+        stillShows(root(n(at, desc = "Blue lamp. Preis 12 €")), at, "Blue lamp. Preis 12 €") shouldBe true
+        stillShows(root(n(at, desc = "Red lamp. Preis 30 €")), at, "Blue lamp. Preis 12 €") shouldBe false   // the list moved
+        stillShows(root(n(b(0, 900, 1133, 990), desc = "Blue lamp. Preis 12 €")), at, "Blue lamp. Preis 12 €") shouldBe false
+    }
 }

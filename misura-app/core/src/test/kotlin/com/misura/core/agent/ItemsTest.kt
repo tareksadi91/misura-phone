@@ -102,7 +102,7 @@ class ItemsTest {
         val id = agent.start("x", TurnOrigin.OWNER); advanceUntilIdle()
         store.load(id)!!.status shouldBe SessionStatus.FAILED
         store.load(id)!!.say.shouldBeInstanceOf<Say.Problem>()
-        store.load(id)!!.items shouldBe null
+        store.load(id)!!.items shouldBe Items(listOf("i1", "i2")) // what use_app found stays, never the rejected id (11 Dec)
     }
     @Test fun settingItemsClearsPlacesAndTheOtherWayRound() = runTest {
         val places = FakeTool(ToolSpec("find_places", "x", JsonObject(emptyMap()))) { twoPlaces }
@@ -114,6 +114,50 @@ class ItemsTest {
         store.load(id)!!.let { it.items shouldBe Items(listOf("i1", "i2"), "i1"); it.places shouldBe null }
         agent.followUp(id, "back to food"); advanceUntilIdle()
         store.load(id)!!.let { it.places shouldBe Places(listOf("A"), "A"); it.items shouldBe null }
+    }
+    /**
+     * Owner, 11 Dec (shopping rerun): found things are never lost at a turn's end. Three listings from one app, one from another, then a
+     * third app stops at a gate: all four stay with the question, and after a no and a plain answer they are still there, with no show_items.
+     * Red before: only a show_items call put things on the session, so the question and the answer ended the turn with none.
+     */
+    @Test fun foundThingsStayWhenTheTurnEndsWithoutShowingThem() = runTest {
+        val three = j("""{"items":[{"id":"k1","title":"Ear (3) white"},{"id":"k2","title":"Ear (3) black"},{"id":"k3","title":"Ear (3) case"}],"itemsFrom":{"app":"Kleinanzeigen","pkg":"k"}}""")
+        val one = j("""{"items":[{"id":"v1","title":"Nothing Ear (3)"}],"itemsFrom":{"app":"Vinted","pkg":"v"}}""")
+        val gate = j("""{"stopped":"before tap: the user is being asked. Nothing was done.","askUser":{"id":"g1","line":"Amazon: tap “Buy New”?","choices":["Buy New","Don't"]}}""")
+        val results = ArrayDeque(listOf(three, one, gate, j("""{"result":"left it"}""")))
+        val (store, agent) = run(ScriptedBrain(call("use_app"), call("use_app"), call("use_app"), call("answer", j("""{"line":"Left it."}"""))),
+            FakeTool(useApp) { results.removeFirst() })
+        val id = agent.start("check Kleinanzeigen, Vinted and Amazon for Nothing Ear (3)", TurnOrigin.OWNER); advanceUntilIdle()
+        store.load(id)!!.let { it.items shouldBe Items(listOf("k1", "k2", "k3", "v1")); it.say.shouldBeInstanceOf<Say.Question>() }
+        agent.followUp(id, "Don't"); advanceUntilIdle()
+        store.load(id)!!.let { it.items shouldBe Items(listOf("k1", "k2", "k3", "v1")); it.say shouldBe Say.Answer("Left it.") }
+    }
+    /**
+     * Codex review: an earlier request's finds never join a later one that carries on through a card. Boots were shown; the next request
+     * stops at a question, the owner taps a choice, and the run then finds a scarf: only the scarf. Red before: the tap carried the boots on.
+     */
+    @Test fun aCardTapCarriesOnOnlyThisRequestsFinds() = runTest {
+        val other = j("""{"items":[{"id":"o1","title":"Red scarf"}],"itemsFrom":{"app":"Vinted","pkg":"v"}}""")
+        val gate = j("""{"stopped":"before tap: the user is being asked. Nothing was done.","askUser":{"id":"g1","line":"Vinted: tap “Filter”?","choices":["Filter","Don't"]}}""")
+        val results = ArrayDeque(listOf(j(found), gate, other))
+        val (store, agent) = run(ScriptedBrain(call("use_app"), showI1(), call("use_app"), call("use_app"), call("answer", j("""{"line":"One scarf."}"""))),
+            FakeTool(useApp) { results.removeFirst() })
+        val id = agent.start("boots on vinted", TurnOrigin.OWNER); advanceUntilIdle()
+        agent.followUp(id, "now scarves"); advanceUntilIdle()
+        store.load(id)!!.say.shouldBeInstanceOf<Say.Question>()
+        agent.choose(id, 0, store.load(id)!!.revision).await(); advanceUntilIdle()
+        store.load(id)!!.items shouldBe Items(listOf("o1"))
+    }
+    /** A new request's finds replace the last request's; show_items still decides what shows when the model calls it. */
+    @Test fun aNewRequestsFindsReplaceTheLastOnesAndShowItemsStillWins() = runTest {
+        val other = j("""{"items":[{"id":"o1","title":"Red scarf"}],"itemsFrom":{"app":"Vinted","pkg":"v"}}""")
+        val results = ArrayDeque(listOf(j(found), other))
+        val (store, agent) = run(ScriptedBrain(call("use_app"), call("show_items", j("""{"itemIds":["i2"]}""")), call("use_app"), call("answer", j("""{"line":"One scarf."}"""))),
+            FakeTool(useApp) { results.removeFirst() })
+        val id = agent.start("boots on vinted", TurnOrigin.OWNER); advanceUntilIdle()
+        store.load(id)!!.items shouldBe Items(listOf("i2"))
+        agent.followUp(id, "and scarves"); advanceUntilIdle()
+        store.load(id)!!.items shouldBe Items(listOf("o1"))
     }
     @Test fun theShowItemsLineCountsInTheThread() = runTest {
         val (store, agent) = run(ScriptedBrain(call("use_app"), showI1("This jacket")), FakeTool(useApp) { j(found) })

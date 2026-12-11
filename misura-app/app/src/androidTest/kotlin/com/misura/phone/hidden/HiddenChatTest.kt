@@ -1378,6 +1378,17 @@ class HiddenChatTest {
         hand.parkedSession shouldBe null
     }
 
+    /** Found things are never lost (owner, 11 Dec): a run that recorded a thing and then stops at a gate brings that thing with its question. Red before: the question went back alone. */
+    @Test fun aRunThatStopsAtAGateBringsWhatItRecorded(): Unit = runBlocking {
+        val hand = parkHand(page("Shop"), { t -> "item" to args("i" to at(t, "Blue lamp"), "title" to "Blue lamp", "price" to "12 €") },
+            { _ -> "key" to args("name" to "back") }, page("Gate page"), { t -> "tap" to args("i" to nth(t, "Pay", 0)) })
+        val r = hand.run(parkGoal("find a lamp, then pay item a"))
+        r["askUser"].shouldNotBeNull()
+        (r["items"] as kotlinx.serialization.json.JsonArray).map { prim(it as JsonObject, "title") } shouldBe listOf("Blue lamp")
+        statusOnScreen() shouldBe "Status: none"
+        hand.stopped(); gone() shouldBe true
+    }
+
     /** The list puts another item under the approved Pay while the screen waits: the yes does not cover it (Codex review). */
     @Test fun aYesDoesNotCoverAnotherItemMovedUnderTheSameButton(): Unit = runBlocking {
         val del = { t: String -> "tap" to args("i" to nth(t, "Pay", 0)) }

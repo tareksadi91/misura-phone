@@ -114,14 +114,20 @@ class PreparedSendTest {
         override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply { calls++; saw += system to turns.last().content.toString(); return q.removeFirst()() }
     }
     /** The hand model: open FriendB's chat, type the words, tap Send naming the chat. Counts its rounds. */
-    private inner class Hand(val text: String, val types: Boolean = true, val title: String = "FriendB") : Brain {
+    private inner class Hand(val text: String, val types: Boolean = true, val title: String = "FriendB", val shopFirst: Boolean = false) : Brain {
         var rounds = 0
         /** On the screen shown last (the turn can also carry earlier screens). */
         private fun at(t: String, words: String) = Regex("""\[(\d+)] \w+ \\"${Regex.escape(words)}\\"""").findAll(t).last().groupValues[1].toInt()
         override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
             val t = turns.last().content.toString()
+            // [shopFirst]: first record a thing in the shop, then go back to the chats (found things are never lost, 11 Dec).
+            if (shopFirst && rounds < 3) { val (n, a) = when (rounds++) {
+                0 -> "tap" to buildJsonObject { put("i", at(t, "Shop")) }
+                1 -> "item" to buildJsonObject { put("i", at(t, "Blue lamp")); put("title", "Blue lamp"); put("price", "12 €") }
+                else -> "key" to buildJsonObject { put("name", "back") }
+            }; return BrainReply.Calls(buildJsonObject {}, listOf(ToolCall(null, n, a))) }
             // Without typing, the Send tap comes straight after opening the chat.
-            val (name, args) = when (rounds++.let { if (!types && it >= 1) it + 1 else it }) {
+            val (name, args) = when ((rounds++ - if (shopFirst) 3 else 0).let { if (!types && it >= 1) it + 1 else it }) {
                 0 -> "tap" to buildJsonObject { put("i", at(t, title)) }
                 1 -> "type" to buildJsonObject { put("i", Regex("""\[(\d+)] field""").find(t)!!.groupValues[1].toInt()); put("text", text) }
                 2 -> "tap" to buildJsonObject { put("i", at(t, "Send")); put("to", at(t, title)) }
@@ -327,6 +333,14 @@ class PreparedSendTest {
         ask("tell FriendB left words"); rule.waitUntil(30_000) { r.message()?.state == TaskState.NEEDS_APPROVAL }; waitText("Send")
         Thread.sleep(7_000) // the screen ran out and closed
         chatNow("left words") shouldBe (0 to "")
+    }
+
+    /** Found things are never lost (Codex review, 11 Dec): a run that records a listing and then stops at a prepared message brings the listing to the session with the card. Red before: the prepared card went back alone. */
+    @Test fun aRunThatRecordsAThingThenPreparesAMessageKeepsTheThing() {
+        val r = Rig(Script(useAppCall("find a lamp, then send lamp words to FriendB")), Hand("lamp words", shopFirst = true))
+        r.home()
+        ask("find a lamp and tell FriendB lamp words"); rule.waitUntil(60_000) { r.message()?.state == TaskState.NEEDS_APPROVAL }
+        runBlocking { r.store.recent(5).first().items?.itemIds?.size } shouldBe 1
     }
 
     /** The owner opens the app (production: ScreenReader.userOpened → appOpened): the waiting words are taken out, and the old card's Send sends nothing. */

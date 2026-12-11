@@ -70,7 +70,7 @@ fun homeLine(s: Session, asked: String, stale: Boolean = false, sent: Set<String
     val state = when {
         s.status == SessionStatus.THINKING -> "Working"
         s.status == SessionStatus.FAILED -> "Failed"
-        s.say is Say.Approve && sent.containsAll(s.say.all) -> if (sent.size > 1) "${sent.size} messages sent" else "Sent to ${s.say.name}"
+        s.say is Say.Approve && sent.containsAll(s.say.all) -> sentLine(s.say, sent.size)
         s.say is Say.Approve -> if (s.say.also.isEmpty()) "Message to ${s.say.name}" else "${s.say.all.size} messages"
         s.places != null -> s.places.placeIds.size.let { if (it == 1) "1 place" else "$it places" }
         s.items != null -> s.items.itemIds.size.let { if (it == 1) "1 item" else "$it items" }
@@ -110,8 +110,8 @@ fun onHome(s: Session, now: Long, kind: HomeKind = homeKind(s)): Boolean {
 /** Exactly halfway still springs back; velocity never dismisses a short swipe. */
 fun pastDismissThreshold(left: Float, width: Float): Boolean = width > 0 && left > width / 2
 
-/**
- * A message card holds the task screen while it waits or while Misura carries on after its send. Once finished (every message
- * sent, nothing more to do) it lets go: what it covered, such as the places shown in the same reply, is in front again (11 Dec).
- */
-fun cardHoldsScreen(say: Say?, sent: (String) -> Boolean): Boolean = say is Say.Approve && (say.more || !say.all.all(sent))
+/** A message card is done once every message on it went out and Misura has nothing more to do after it (11 Dec). */
+fun cardDone(say: Say?, sent: (String) -> Boolean): Boolean = say is Say.Approve && !say.more && say.all.all(sent)
+
+/** What a done card says, on Home's row and above what the task found: "Sent to <name>" or "<n> messages sent" ([count] = how many went out). */
+fun sentLine(a: Say.Approve, count: Int = a.all.size): String = if (count > 1) "$count messages sent" else "Sent to ${a.name}"

@@ -878,6 +878,8 @@ class UseApp(
                         else put("line", "$app${if (out.who.isNotEmpty()) " · ${out.who.take(40)}" else ""}: $what?" +
                             // A delete names the thing on its row, so a yes is for that one item.
                             (if (deleteWord(label) != null) item?.let { " · ${it.take(40)}" } ?: "" else "") +
+                            // What the tap does, in code's words (owner, 11 Dec).
+                            (effectOf(label)?.let { " $it" } ?: "") +
                             if (out.text.isNotEmpty()) "\n${out.text}" else "")
                         put("choices", buildJsonArray { add(JsonPrimitive(short.take(20))); add(JsonPrimitive("Don't")) })
                     })

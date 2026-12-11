@@ -576,6 +576,8 @@ class UseApp(
                 tt = System.nanoTime()
                 val also = if (stillShows(root, e.bounds, e.words)) e.words else ""
                 val onT = onTile(root, tile, title, also) && (price == null || onTile(root, tile, price, also)); lap("onTile", tt)
+                // Geometry only (numbers, never words): where the thing was pointed at and the tile it was checked against (trace, 11 Dec).
+                if (!onT) log("use_app item refused target=${e.bounds.joinToString(",")} tile=${tile.joinToString(",")} pointed=${also.isNotEmpty()}")
                 if (!onT) return "not recorded: use the title and price exactly as shown on screen for element ${e.index}. That thing shows: ${tileText(root, tile, also)}"
                 if (photo == null && photoCutOff(root, e.bounds, W, H)) return CUT_OFF
                 // Two different listings can share title and price, so the same thing is title + price + detail. Seen again, the

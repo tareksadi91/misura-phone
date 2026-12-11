@@ -154,6 +154,8 @@ class Agent(
     private val onSettled: (Session) -> Unit = {},
     /** Every message on a finished card (nothing more to do) is confirmed sent. For alerts only; may come more than once for the same card. */
     private val onAllSent: (Session) -> Unit = {},
+    /** Where this agent's trace goes (debug builds; [TraceEvent], metadata only). A failing sink never changes a turn. */
+    trace: TraceSink = TraceSink.NONE,
     /**
      * The owner's matching notes and reference excerpts for this model call, from the owner's last 3 utterances in the session (several lines:
      * "what about that approach?" has no project name, the lines before it do). Goes into the system text of that call only: never stored
@@ -251,6 +253,7 @@ class Agent(
         if (q != null && synchronized(steering) { val t = q.tool
                 (t != null && q.deny == deny && q.voice == voice && queues.values.none { it !== q && it.tool === t } && t.steer(text)).also { if (it) { q.said += text; if (context != null) q.saidContext = context } } }) {
             onStep("session $sessionId user words (${text.length} chars) taken by the running step")
+            trace.record(TraceEvent.TurnIn(sessionId, clock(), -1, "OWNER", voice, text.length, steering = true))
             return CompletableDeferred(Unit)
         }
         q?.turn?.cancel()
@@ -458,6 +461,8 @@ class Agent(
         }
     }
 
+    private val trace = TraceSink.safe(trace)
+
     private class TooManySteps : Exception()
 
     private suspend fun turn(id: String, content: JsonObject, origin: TurnOrigin?, limit: Set<String> = emptySet(), direct: (suspend (String, Int) -> Unit)? = null, voice: Boolean = false) {
@@ -471,6 +476,7 @@ class Agent(
         val chars = (content["parts"] as? JsonArray).orEmpty().sumOf { ((it as? JsonObject)?.get("text") as? JsonPrimitive)?.content?.length ?: 0 }
         val turnNo = turnNumber(store.turns(id))
         onStep("session $id user turn ($chars chars)") // never the text itself: logs end up in bug reports
+        trace.record(TraceEvent.TurnIn(id, clock(), turnNo, origin?.name ?: "none", via, chars))
         // Further down a list, earlier messages did go out: a problem here must not say otherwise (Codex P2).
         suspend fun status(): String {
             val pending = store.load(id)?.pendingCalls
@@ -781,6 +787,7 @@ class Agent(
                         // Every ending's line goes through here (answer, ask, show_* and code's hand-over lines): after a change that did not
                         // happen it says so, whatever the model wrote; the card's places, items or choices stay (Codex re-check P1).
                         val shown = if (ended && !dropped) notSaved()?.also { line -> replaceLine(id, line) } else null
+                        results.forEachIndexed { i, (c, r) -> trace.record(TraceEvent.Call(id, clock(), turnNo, i, if (specs.any { it.name == c.name }) c.name else "unknown", r.keys.toList())) }
                         val responses = results.map { (c, r) -> response(c, when {
                             dropped && c.name in VIEWS && r.containsKey("ok") -> error("not shown: the user said something new while you worked, see their words below")
                             // The thread on screen and the model read what was shown, not the line the model wrote.
@@ -876,6 +883,7 @@ class Agent(
     }
     private suspend fun idle(id: String) {
         val s = store.load(id)!!.copy(status = SessionStatus.IDLE); store.save(s)
+        trace.record(TraceEvent.TurnEnd(id, clock(), "idle", s.say.traceKind()))
         runCatching { onSettled(s) } // after persistence; an alert failing never fails the turn
     }
     /** A model step whose calls never got answers (the turn failed midway) gets error answers, so the next turn's history is valid. */
@@ -955,6 +963,7 @@ class Agent(
         store.save(failed)
         runCatching { onStopped() }
         onStep("session $id failed: $line")
+        trace.record(TraceEvent.TurnEnd(id, clock(), "failed", failed.say.traceKind()))
         runCatching { onProblem(failed, line) }
         runCatching { onSettled(failed) }
     }

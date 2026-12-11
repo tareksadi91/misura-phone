@@ -35,6 +35,8 @@ object MisuraGraph {
     lateinit var tasks: RoomTaskStore; private set
     lateinit var inbox: RoomInboxStore; private set
     lateinit var sessions: RoomSessionStore; private set
+    /** The run trace, debug builds only (read by DebugReceiver `cmd trace`). */
+    var traceStore: com.misura.phone.store.TraceStore? = null; private set
     lateinit var controller: Controller; private set
     lateinit var router: Router; private set
     lateinit var agent: Agent; private set
@@ -120,7 +122,10 @@ object MisuraGraph {
         val hidden = ShizukuHiddenScreen(app)
         hands += HiddenChatHand(hidden, ScreenReader, HiddenInput, "testchat", "com.misura.testapp", TestChatScript(hidden, ScreenReader), app.getSharedPreferences("hidden_baselines", Context.MODE_PRIVATE), onOpening = { parkedApp(it) })
         // A message the general hand typed and stopped before Send: pressed by this hand on that same screen (foundation step 2).
-        val useApp = com.misura.phone.hands.UseApp(hidden, ConfiguredHandBrain, { apps }, log = { if (BuildConfig.DEBUG || BuildConfig.DIAGNOSTICS) android.util.Log.i("MisuraAgent", it) }, filesDir = app.filesDir, scope = scope,
+        // The run trace (debug builds, SYSTEM.md 11 Dec): the agent's turn and call events plus the hand's reviewed, word-free step lines, sealed on disk for 7 days.
+        val trace = if (BuildConfig.DIAGNOSTICS) com.misura.phone.store.TraceStore(java.io.File(app.filesDir, "trace"), com.misura.phone.store.StorageCipher.shared, scope).also { traceStore = it } else null
+        val useApp = com.misura.phone.hands.UseApp(hidden, ConfiguredHandBrain, { apps }, log = { line -> if (BuildConfig.DEBUG || BuildConfig.DIAGNOSTICS) android.util.Log.i("MisuraAgent", line)
+            if (line.startsWith("use_app ")) trace?.record(com.misura.core.agent.TraceEvent.Hand(null, System.currentTimeMillis(), line)) }, filesDir = app.filesDir, scope = scope,
             // One location read per near run (a fresh warm fix when Misura was opened, else one read): its city, the pins and the map's dot.
             here = { com.misura.phone.brain.PhoneLocation.now(app) }, whereNow = { at -> at?.let { com.misura.phone.brain.PhoneLocation.city(app, it) } },
             // Item 7: map pins for near-me finds through the turn's own Google route (as find_places); no Google access = no lookup.
@@ -177,7 +182,7 @@ object MisuraGraph {
         val lights = if (BuildConfig.DEBUG) glyphLights(app, scope) else null
         // The Agent's saves pass the lights on their way: a session working or not (the lights' "working").
         val agentSessions = lights?.let { sessions.watchedBy(it) } ?: sessions
-        agent = Agent(agentSessions, ConfiguredBrain, listOf(com.misura.phone.notify.ReadNotifications(app), places, lookup, com.misura.phone.brain.Remember(brainPrefs)) + (memory?.let { (notebook, refs) -> listOf(com.misura.phone.brain.NoteTool(notebook), com.misura.phone.brain.RecallTool(notebook, refs)) } ?: emptyList()) + listOf(useApp, com.misura.phone.hands.OpenApp(app, { apps }) { bringParked(it) }, calendar, com.misura.phone.hands.Clock(app, useApp::beforeHiddenOpen), com.misura.phone.hands.Contacts(app), com.misura.core.agent.Directions({ url -> openDirections(app, url) }, guide = com.misura.phone.nav.Guides, times = com.misura.phone.brain.routedTravelTimes(app)), routineTool, shortcutTool), System::currentTimeMillis, scope, turnTimeoutMs = 720_000, /* 11 Dec: room for two full app runs (300 s each, while they keep finding things) and the model calls around them */ callTimeoutMs = 60_000, // the call after a long app run carries its items and was timing out at 30 s on a slow evening
+        agent = Agent(agentSessions, ConfiguredBrain, listOf(com.misura.phone.notify.ReadNotifications(app), places, lookup, com.misura.phone.brain.Remember(brainPrefs)) + (memory?.let { (notebook, refs) -> listOf(com.misura.phone.brain.NoteTool(notebook), com.misura.phone.brain.RecallTool(notebook, refs)) } ?: emptyList()) + listOf(useApp, com.misura.phone.hands.OpenApp(app, { apps }) { bringParked(it) }, calendar, com.misura.phone.hands.Clock(app, useApp::beforeHiddenOpen), com.misura.phone.hands.Contacts(app), com.misura.core.agent.Directions({ url -> openDirections(app, url) }, guide = com.misura.phone.nav.Guides, times = com.misura.phone.brain.routedTravelTimes(app)), routineTool, shortcutTool), System::currentTimeMillis, scope, trace = trace ?: com.misura.core.agent.TraceSink.NONE, turnTimeoutMs = 720_000, /* 11 Dec: room for two full app runs (300 s each, while they keep finding things) and the model calls around them */ callTimeoutMs = 60_000, // the call after a long app run carries its items and was timing out at 30 s on a slow evening
             // Each turn also starts the phone's location read (11 Dec): by the time a near-me search asks, it has had the model call's seconds too.
             turnContext = { com.misura.phone.brain.PhoneLocation.warm(app, scope); routes.capture() },
             // Matching notes and reference excerpts, per model call; a refresh starts in the background when the last one is over 30 minutes old and the turn never waits for it.

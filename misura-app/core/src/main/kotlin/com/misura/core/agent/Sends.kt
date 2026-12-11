@@ -127,7 +127,7 @@ const val QUICK_REPLY_MISS = "quickReplyMiss"
 
 /**
  * The person a message prepared in an app was for, when this request first missed them by quick reply: the one such miss between the
- * owner's last words and the use_app result that made task [taskId] (earlier results of the same turn count; Codex P2). Several misses,
+ * owner's last words that started a request (an answer to Misura's own question goes on with it) and the use_app result that made task [taskId] (earlier results of the same turn count; Codex P2). Several misses,
  * or none: null (nothing is guessed).
  */
 fun quickReplyMiss(turns: List<Turn>, taskId: String): String? {
@@ -138,7 +138,10 @@ fun quickReplyMiss(turns: List<Turn>, taskId: String): String? {
     fun prepares(r: kotlinx.serialization.json.JsonObject) = str(obj(obj(r, "response"), "prepared"), "taskId") == taskId
     val atTurn = turns.indexOfFirst { t -> responses(t).any(::prepares) }
     if (atTurn < 0) return null
-    val since = turns.subList(0, atTurn).indexOfLast { it.role == "user" && it.origin == TurnOrigin.OWNER && it.ownerWords() != null }
+    // Words that answer Misura's own question ("which app?") go on with the same request: only words that start one close the window (11 Dec).
+    fun asked(i: Int) = turns.subList(0, i).lastOrNull { it.role == "model" }?.let { m -> (m.content["parts"] as? kotlinx.serialization.json.JsonArray).orEmpty()
+        .any { p -> (((p as? kotlinx.serialization.json.JsonObject)?.get("functionCall") as? kotlinx.serialization.json.JsonObject)?.get("name") as? kotlinx.serialization.json.JsonPrimitive)?.content == "ask" } } == true
+    val since = (0 until atTurn).lastOrNull { i -> val t = turns[i]; t.role == "user" && t.origin == TurnOrigin.OWNER && t.ownerWords() != null && !asked(i) } ?: -1
     val window = turns.subList(since + 1, atTurn + 1).flatMap(::responses).takeWhile { !prepares(it) }
     return window.filter { str(it, "name") == DRAFT_MESSAGE }.mapNotNull { str(obj(it, "response"), QUICK_REPLY_MISS) }.distinct().singleOrNull()
 }

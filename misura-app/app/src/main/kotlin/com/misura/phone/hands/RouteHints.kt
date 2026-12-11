@@ -55,14 +55,16 @@ class RouteHints(private val prefs: SharedPreferences, private val cipher: Stora
 class RouteLearning(private val sessionFor: suspend (String) -> Session?, private val turns: suspend (String) -> List<Turn>,
     private val tasks: TaskStore, private val hints: RouteHints) {
     suspend fun sent(t: Task) {
-        if (t.kind != "message" || (t.state != TaskState.DONE && t.state != TaskState.WAITING)) return
-        val p = t.payload ?: return
-        val pkg = p["pkg"] ?: return
-        val attempt = tasks.attemptsFor(t.id).lastOrNull { it.status == AttemptStatus.CONFIRMED } ?: return
-        val s = sessionFor(t.id) ?: return
+        // Reason codes only, never names (11 Dec: nothing was learned on the phone and the logs couldn't say why).
+        fun skip(why: String) { android.util.Log.i("MisuraRoute", "not learned: $why") }
+        if (t.kind != "message" || (t.state != TaskState.DONE && t.state != TaskState.WAITING)) return skip("kind ${t.kind} state ${t.state}")
+        val p = t.payload ?: return skip("no payload")
+        val pkg = p["pkg"] ?: return skip("no app")
+        val attempt = tasks.attemptsFor(t.id).lastOrNull { it.status == AttemptStatus.CONFIRMED } ?: return skip("no confirmed attempt")
+        val s = sessionFor(t.id) ?: return skip("no session")
         val history = turns(s.id)
-        val alias = p["alias"] ?: quickReplyMiss(history, t.id) ?: return
-        if (ownerUtterances(history).none { saysName(it, alias) }) return
-        hints.record(alias, pkg, attempt.id)
+        val alias = p["alias"] ?: quickReplyMiss(history, t.id) ?: return skip("no name")
+        if (ownerUtterances(history).none { saysName(it, alias) }) return skip("name not said")
+        if (!hints.record(alias, pkg, attempt.id)) skip("store")
     }
 }

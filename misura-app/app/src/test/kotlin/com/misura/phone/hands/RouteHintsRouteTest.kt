@@ -116,6 +116,16 @@ class RouteHintsRouteTest {
         r2.saw[1] shouldContain "Earlier confirmed messages to \\\"Bob\\\" went through WhatsApp = com.whatsapp (once). Use use_app with that app, without searching other apps"
     }
 
+    /** Phone, 11 Dec: the miss, then "which app?", then the owner's answer, then the run. The answer is the same request, not a new one: the miss before it still counts. */
+    @Test fun aSendAfterAnsweringWhichAppStillTeachesTheApp() = runTest {
+        val ask = call("ask", buildJsonObject { put("line", "Which app?"); putJsonArray("choices") { add("WhatsApp"); add("Signal") } })
+        val r = Rig(this, seen = true, draft("Bob", "hi"), ask, useApp("send hi to Bob"))
+        val id = r.agent.start("tell Bob hi", TurnOrigin.OWNER); advanceUntilIdle()
+        r.agent.followUp(id, "WhatsApp"); advanceUntilIdle()
+        r.send(id); advanceUntilIdle()
+        r.hints.of("bob").map { it.pkg to it.count } shouldBe listOf("com.whatsapp" to 1)
+    }
+
     @Test fun nothingIsLearnedFromAnUnconfirmedSendOrANameTheOwnerDidNotSay() = runTest {
         val unknown = Rig(this, seen = false, draft("Bob", "hi"), useApp("send hi to Bob"))
         val id = unknown.agent.start("tell Bob hi", TurnOrigin.OWNER); advanceUntilIdle()

@@ -107,14 +107,17 @@ class VoiceDesk(
     private val pending = LinkedHashMap<String, String>()
     /** Results the last conversation still owed: no call waits for them here, so they are told. */
     private val owed = LinkedHashSet(carried.keys)
-    /** Sessions whose readback went out (a yes, or Send on the phone): Misura goes on with what is left, and that is told too (11 Dec). */
-    private val continuing = LinkedHashSet<String>()
+    /**
+     * Sessions whose readback a spoken yes sent (11 Dec): Misura goes on with what is left, and that is told too. The value is the card a
+     * later draft in it waits on, once said ("waits for your OK on the phone"); null while Misura works, which keeps the call open.
+     */
+    private val continuing = LinkedHashMap<String, String?>()
     /** The provider took the setup: before that, anything told is lost (Codex P2: a result done while the socket still connects). */
     private var voiceReady = false
     /** What this conversation still owes when it closes, for the next one if it carries on. ponytail: read after [close], no lock. */
-    val unanswered: Map<String, List<String>> get() = (pending.keys + owed).associateWith { ours[it].orEmpty().toList() }
+    val unanswered: Map<String, List<String>> get() = (pending.keys + owed + continuing.keys).associateWith { ours[it].orEmpty().toList() }
     @Volatile private var calls = 0
-    val busy get() = calls > 0 || held.isNotEmpty()
+    val busy get() = calls > 0 || held.isNotEmpty() || continuing.values.any { it == null }
     /** Sessions with a follow-up turn still running, and sessions being opened. */
     private val running = HashSet<String>()
     private var starting = 0
@@ -168,7 +171,7 @@ class VoiceDesk(
         scope.launch {
             runCatching { if (send) sends!!.send(o.msgs) else decline(o.session, o.msgs.map { it.taskId to it.digest }) }
             val line = runCatching { sends!!.outcome(o.msgs) }.getOrDefault(NOT_CONFIRMED)
-            work.trySend { sending -= o.msgs.map { it.taskId }.toSet(); if (send) continuing += o.session; onStep("spoken outcome"); reply(call, line); look() }
+            work.trySend { sending -= o.msgs.map { it.taskId }.toSet(); if (send && line == SENT) continuing[o.session] = null; onStep("spoken outcome"); reply(call, line); look() }
         }
     }
 
@@ -308,7 +311,7 @@ class VoiceDesk(
             // Home's Don't or Send tells this conversation nothing: while results wait behind it, look again in a while.
             // ponytail: a minute of rechecks; after that what waits is said once the owner speaks (it is on Home anyway).
             if (still.size == o.msgs.size) { if (pending.isNotEmpty() && o.rechecks++ < RECHECKS) scope.launch { delay(RECHECK_MS); work.trySend { look() } }; return }
-            offer = null; continuing += o.session; onStep("readback handled on the phone")
+            offer = null; onStep("readback handled on the phone")
         }
         // A yes is going out: its outcome is said first.
         if (sending.isNotEmpty()) return
@@ -326,14 +329,16 @@ class VoiceDesk(
             speaker.tell(tag(id) + EARLIER + spoken(s, (s.say as? Say.Approve)?.let { waitingForApproval(it.all) } == true))
         }
         // After a send: the card stays while Misura goes on (more = true); a quiet end finishes it and adds nothing to "Sent.".
-        for (id in continuing.toList()) {
+        for (id in continuing.keys.toList()) {
             if (!voiceReady || id in running) break
-            val s = load(id) ?: run { continuing -= id; null } ?: continue
+            val s = load(id) ?: run { continuing.remove(id); null } ?: continue
             if (s.status == SessionStatus.THINKING) continue
             val card = s.say as? Say.Approve
             val waits = card != null && runCatching { sends!!.waiting(card.all) }.getOrDefault(emptyList()).isNotEmpty()
-            if (card != null && !waits) { if (!card.more) continuing -= id; continue }
-            continuing -= id
+            // A next message waits on the phone: said once, then followed until what comes after its send.
+            if (card != null && waits) { if (continuing[id] != card.taskId) { continuing[id] = card.taskId; voiceTalking = true; speaker.tell(tag(id) + spoken(s, true)) }; continue }
+            if (card != null) { if (card.more) continuing[id] = null else continuing.remove(id); continue }
+            continuing.remove(id)
             if (latestWords(id)?.let { !isOurs(id, it.trim()) } == true) { onStep("result after the send taken over on the phone"); continue }
             this.last = id
             onStep("result after the send to the voice")
@@ -389,6 +394,8 @@ class VoiceDesk(
         private const val RECHECK_MS = 3_000L
         private const val RECHECKS = 20
         const val NEEDS_OK = "It is waiting for your OK on the phone."
+        /** [VoiceSends.outcome] when every message went out: only then does Misura go on with what is left. */
+        private const val SENT = "Sent."
         /** Put before a readback: the voice says it exactly. */
         const val READ = "Read this out word for word, then wait for their answer: "
         /** answer_send with no readback the owner has spoken to since. */

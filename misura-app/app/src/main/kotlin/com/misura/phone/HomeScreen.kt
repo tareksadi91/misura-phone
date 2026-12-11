@@ -1,5 +1,8 @@
 package com.misura.phone
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.Alignment
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -517,7 +520,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     val homeHasLines = rows.any { it.visibleOnHome } || shortcuts.isNotEmpty()
     LaunchedEffect(homeTap) { if (homeTap != 0L) goHome() }
     // A task whose message went out is finished: nothing on it needs you (design-system §8 "done, then folds into home").
-    val finished = open?.takeIf { it.s.id == openId }?.let { o -> (o.s.say as? Say.Approve)?.let { a -> !a.more && a.all.all { o.tasks[it]?.state in SENT } } } == true
+    val finished = open?.takeIf { it.s.id == openId }?.let { o -> com.misura.core.agent.cardDone(o.s.say) { o.tasks[it]?.state in SENT } } == true
     // It folds when you leave (screen off, another app), never on a timer that could pull it away while you read.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (finished) goHome() }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
@@ -557,6 +560,8 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             val target: Looking? = targetId?.takeIf { targetSession == openId }?.let { o?.facts?.get(it)?.looking() ?: o?.items?.get(it)?.looking() }
             val lookingFront = front?.looking() ?: items.getOrNull(nav.index)?.looking()
             val say = o?.s?.say?.let { if (o.stale && it is Say.Answer && it.citations.isEmpty()) Say.Answer("Older answer. Ask again for current details.") else it }
+            // What Misura last answered: the answer itself, or, while a card waits, the answer it gave beside the card (Codex review).
+            val answer = (say as? Say.Answer) ?: o?.s?.approvalAnswer?.takeIf { say is Say.Approve }
 
             if (notebook != null && notesOn) com.misura.phone.screen.NotesPane(nav, { next -> navEpoch.incrementAndGet(); keyboard?.hide(); focus.clearFocus(); focused = false; nav = next },
                 { navEpoch.incrementAndGet(); keyboard?.hide(); focus.clearFocus(); focused = false; nav = Nav() }, notebook, notesQuery, now, referenceStatus,
@@ -594,15 +599,19 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             else if (o != null) {
                 val openHistory = { if (nav.top != Screen.History) nav = nav.open(Screen.History) }
                 // At the root, your words already show as the echo while Misura works or asks: the nav line doesn't repeat them.
-                val echoed = thinking || (say is Say.Approve && !finished) || (places.isEmpty() && items.isEmpty() && say !is Say.Approve)
+                val echoed = thinking || (places.isEmpty() && items.isEmpty() && (say !is Say.Approve || !finished))
                 NavLine(backLabel(o.s, o.facts, nav), when (val t = nav.top) { is Screen.Detail -> o.facts[t.placeId]?.label ?: ""; Screen.FullMap -> "Map"; Screen.History -> "Steps"; Screen.Notes -> "Notes"; is Screen.Note -> "Note"; Screen.Root -> if (echoed) "" else o.asked },
                     o.steps.size, onBack = { nav = nav.back() ?: run { keyboard?.hide(); focus.clearFocus(); goHome(); nav } }, onSteps = openHistory,
                     Modifier.padding(horizontal = M.gutter - M.m))
                 Box(Modifier.weight(1f).fillMaxWidth().pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false); pressed = true; waitForUpOrCancellation(); pressed = false } }) {
                     // The exchange in front, with the steps from before a tap on its question (a look-up keeps its sources line).
                     val turnSteps = (o.thread.lastOrNull()?.let { it.turn..it.last } ?: o.turn..o.turn).let { r -> o.steps.filter { it.turn in r } }
-                    // A drafted message takes the screen: your words, the steps with their will line, the card under them.
-                    val drafting = say is Say.Approve
+                    // What the task found (places, things) stays in front while a card docks under it; a card's own screen (your words,
+                    // the steps with their will line) shows only when nothing was found (11 Dec). One rule with the atmosphere ([foundInFront]).
+                    val found = foundInFront(thinking, places.isNotEmpty() || items.isNotEmpty(), answer?.citations?.isNotEmpty() == true)
+                    val drafting = say is Say.Approve && !finished && !found
+                    // A done card leaves the dock; what it did is said above what was found.
+                    val done = (say as? Say.Approve)?.takeIf { finished }?.let { "✓ " + com.misura.core.agent.sentLine(it) + "." }
                     when (val t = nav.top) {
                         Screen.History -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = M.gutter - M.m), verticalArrangement = Arrangement.spacedBy(16.u)) {
                             // The whole task, oldest first: what you said, what Misura did, what it said.
@@ -612,23 +621,24 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                         // Notes sit on Home, never inside a task (nav is reset when one opens): nothing to draw here.
                         Screen.Notes, is Screen.Note -> {}
                         is Screen.Detail -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(M.p)) {
-                            if (say is Say.Approve && !thinking) Drafted(o, say, turnSteps, now, openHistory)
+                            if (say is Say.Approve && !finished && front == null && !thinking) Drafted(o, say, turnSteps, now, openHistory)
                             else if (thinking) Working(o, turnSteps, now, openHistory, thinking = true)
-                            else (say as? Say.Answer)?.takeIf { o.s.revision > detailRevision }?.let { AnswerText(it.line, Modifier.padding(horizontal = M.gutter - M.m), it) }
+                            else answer?.takeIf { o.s.revision > detailRevision }?.let { AnswerText(it.line, Modifier.padding(horizontal = M.gutter - M.m), it) }
                             // While Misura works on it, the place steps aside: the "Working on" chip names it, and the steps no longer push
                             // the card down a step at a time (owner, 26 Nov). It comes back with the answer.
-                            if (say !is Say.Approve && !thinking) front?.let { PlaceDetail(it, photos, today = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate()) }
+                            if (!thinking) front?.let { PlaceDetail(it, photos, today = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate()) }
                         }
                         Screen.FullMap, Screen.Root -> when {
-                            t == Screen.FullMap || (!thinking && places.isNotEmpty() && items.isEmpty() && !drafting && (say as? Say.Answer)?.citations.isNullOrEmpty()) -> {
+                            t == Screen.FullMap || (found && places.isNotEmpty() && items.isEmpty()) -> Column(Modifier.fillMaxSize()) {
+                                if (t != Screen.FullMap) DoneLine(done)
                                 // The same "you" dot as near-me app finds (owner 10 Dec: no dot on the café map); only a search around the phone keeps one.
                                 val pids = places.map { it.id }
                                 val you by remember(o.s.id, pids) { derivedStateOf { now; com.misura.phone.hands.NearYou.at(o.s.id, pids) } }
-                                DecisionScreen(places, o.s.places?.pick, (say as? Say.Answer)?.line, nav.index, { nav = nav.select(it) },
+                                DecisionScreen(places, o.s.places?.pick, answer?.line ?: o.s.places?.line, nav.index, { nav = nav.select(it) },
                                     { id -> detailRevision = o.s.revision; nav = nav.open(Screen.Detail(id)) }, photos,
-                                    onMapTap = { if (nav.top != Screen.FullMap) nav = nav.open(Screen.FullMap) }, expanded = t == Screen.FullMap, you = you)
+                                    onMapTap = { if (nav.top != Screen.FullMap) nav = nav.open(Screen.FullMap) }, Modifier.weight(1f), expanded = t == Screen.FullMap, you = you)
                             }
-                            thinking || (places.isEmpty() && items.isEmpty()) || drafting || (say as? Say.Answer)?.citations?.isNotEmpty() == true -> androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+                            !found -> androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
                                 // The thread: earlier exchanges sit above, a scroll away. The one in front fills the screen from the top,
                                 // so a long answer starts where you read and the next words you say start a clean screen.
                                 val scroll = rememberScrollState()
@@ -651,16 +661,20 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                                     }
                                 }
                             }
-                            items.isNotEmpty() -> {
+                            else -> Column(Modifier.fillMaxSize()) {
+                                DoneLine(done)
                                 // The "you" dot follows the screen's clock tick (now), so it goes when it turns an hour old while the screen stays open;
                                 // derived, so the map only hears of it when the dot itself changes, not on every tick.
                                 val ids = items.map { it.id }
                                 val you by remember(o.s.id, ids) { derivedStateOf { now; com.misura.phone.hands.NearYou.at(o.s.id, ids) } }
-                                ItemScreen(items, o.s.items?.pick, (say as? Say.Answer)?.line, nav.index, { nav = nav.select(it) }, onOpenItem ?: { item: ItemFact -> agent.openItem(o.s.id, item); Unit }, stale = o.stale, you = you)
+                                ItemScreen(items, o.s.items?.pick, answer?.line, nav.index, { nav = nav.select(it) }, onOpenItem ?: { item: ItemFact -> agent.openItem(o.s.id, item); Unit }, Modifier.weight(1f), stale = o.stale, you = you)
                             }
                         }
                     }
                 }
+                // One slot for the bottom card, always there: its size animates when a card comes or goes, so what sits above
+                // (the map, then the photos) gives way and comes back smoothly, with the same timing (11 Dec).
+                Column(Modifier.fillMaxWidth().animateContentSize(tween(DOCK_MS, easing = M.ease), alignment = Alignment.BottomCenter), verticalArrangement = Arrangement.spacedBy(M.p)) {
                 if (!thinking) when (say) {
                     is Say.Question -> {
                         val choose = { i: Int -> scope.launch { agent.choose(o.s.id, i, o.s.revision).await() }; Unit }
@@ -745,6 +759,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                         }
                     }
                     else -> {}
+                }
                 }
                 // The card you're talking about docks while you type, and stays docked while Misura works on it.
                 val docked = target?.takeIf { focused || thinking }
@@ -832,8 +847,7 @@ private fun atmosphereOf(plainHome: Boolean, earlier: Boolean, requestKeyboard: 
     val say = o.s.say
     val places = o.s.places?.placeIds?.mapNotNull { o.facts[it] }.orEmpty()
     val items = o.s.items?.itemIds?.mapNotNull { o.items[it] }.orEmpty()
-    val drafting = say is Say.Approve
-    val cited = (say as? Say.Answer)?.citations?.isNotEmpty() == true
+    val cited = ((say as? Say.Answer) ?: o.s.approvalAnswer.takeIf { say is Say.Approve })?.citations?.isNotEmpty() == true
     val bottomCard = !thinking && when (say) {
         is Say.Question, is Say.Problem -> true
         is Say.Approve -> say.all.mapNotNull { o.tasks[it] }.let { ts -> ts.size == say.all.size && ts.all { it.payload != null } && !ts.all { it.state in SENT } }
@@ -841,9 +855,8 @@ private fun atmosphereOf(plainHome: Boolean, earlier: Boolean, requestKeyboard: 
     }
     val cardInFront = when (val t = nav.top) {
         Screen.FullMap -> true
-        is Screen.Detail -> !thinking && say !is Say.Approve && o.facts[t.placeId] != null
-        Screen.Root -> (!thinking && places.isNotEmpty() && items.isEmpty() && !drafting && !cited) ||
-            !(thinking || (places.isEmpty() && items.isEmpty()) || drafting || cited) && items.isNotEmpty()
+        is Screen.Detail -> !thinking && o.facts[t.placeId] != null
+        Screen.Root -> foundInFront(thinking, places.isNotEmpty() || items.isNotEmpty(), cited)
         else -> false
     }
     // A sent card has no bottom card left, so a finished task reads as done text.
@@ -1224,4 +1237,20 @@ internal fun <T> shortcutsBesideTile(fit: List<T>, noted: T?, tileFits: (Int) ->
     var keep = fit.size
     while (keep > floor && !tileFits(keep)) keep--
     return if (notedAt < keep) fit.take(keep) else fit.take(keep - 1) + fit[notedAt]
+}
+
+/** What the task found (places, things) is in front unless Misura is at work or a sourced answer shows; a card docks under it. Home's screen and its atmosphere both ask this. */
+private fun foundInFront(thinking: Boolean, found: Boolean, cited: Boolean) = !thinking && found && !cited
+
+/** One timing for everything that gives way to a docked card (ease-out quint, as [M.ease]). */
+private const val DOCK_MS = 360
+
+/** Above what was found once a card is done: "✓ Sent to <name>." It comes and goes with the dock's timing. */
+@Composable
+private fun DoneLine(line: String?) = androidx.compose.animation.AnimatedVisibility(line != null,
+    enter = androidx.compose.animation.expandVertically(tween(DOCK_MS, easing = M.ease)) + androidx.compose.animation.fadeIn(tween(DOCK_MS, easing = M.ease)),
+    exit = androidx.compose.animation.shrinkVertically(tween(DOCK_MS, easing = M.ease)) + androidx.compose.animation.fadeOut(tween(DOCK_MS, easing = M.ease))) {
+    var shown by remember { mutableStateOf("") }
+    if (line != null) shown = line
+    Text(shown, style = ST.step, modifier = Modifier.padding(horizontal = M.gutter - M.m).padding(bottom = M.p))
 }

@@ -31,6 +31,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -88,22 +93,44 @@ fun DecisionScreen(
     photos: PhotoLoader?, onMapTap: () -> Unit = {}, modifier: Modifier = Modifier, expanded: Boolean = false, you: Pair<Double, Double>? = null,
 ) {
     BoxWithConstraints(modifier.fillMaxSize()) {
-        val cardMax = (maxHeight - 120.dp - M.p).coerceAtLeast(maxHeight / 2)
+        val hasMap = places.any { it.lat != null && it.lng != null }
+        // The space this screen has decides it, whatever took the rest (a card docked under it, the keyboard, large text):
+        // the map gives way first, then every photo together (fitFound). [cards] is the carousel's height with full photos,
+        // worked out from what was drawn: the photo is the only part that changes, so the value is stable (no feedback loop).
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        var cards by remember { mutableStateOf<Float?>(null) }
+        val photoFull = ((maxWidth - 40.u - M.p * 2) / 1.6f).value
+        val room = maxHeight
+        val fit = cards?.let { fitFound(room.value, it, photoFull, hasMap, gap = M.p.value) }
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(M.p)) {
-            if (places.any { it.lat != null && it.lng != null })
+            // Never leaves composition: a MapView is costly to rebuild, and at height 0 it simply isn't seen.
+            if (hasMap)
                 PlaceMap(places, places.getOrNull(index)?.id, onMapTap, { id -> places.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let(onIndex) },
-                    Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(if (expanded) 0.dp else LocalRadii.current.card)), you = you)
-            else Spacer(Modifier.weight(1f))
-            // Misura's line is the pick's reason, on its card (design-system §4), not screen text over the map.
-            if (!expanded) PlaceCarousel(places.map { if (it.id == pick && line != null) it.copy(why = line) else it }, pick, index, onIndex, onOpen, photos, Modifier.heightIn(max = cardMax))
+                    Modifier.fillMaxWidth().then(if (expanded || fit == null) Modifier.weight(1f) else Modifier.height(fit.map.dp).graphicsLayer { alpha = fit.mapAlpha })
+                        .clip(RoundedCornerShape(if (expanded) 0.dp else LocalRadii.current.card)), you = you)
+            if (!expanded) {
+                Spacer(Modifier.weight(1f))
+                // Misura's line is the pick's reason, on its card (design-system §4), not screen text over the map.
+                PlaceCarousel(places.map { if (it.id == pick && line != null) it.copy(why = line) else it }, pick, index, onIndex, onOpen, photos,
+                    // Measured at its own height, never the room's: a squeezed first frame (a card already docked) would otherwise be
+                    // taken for the cards' full height (Codex review). Taller than the room only when even no photo fits (keyboard and
+                    // large text): then it keeps its top, title and facts, and the end of the reason is cut (Codex re-check).
+                    Modifier.clipToBounds().layout { m, c ->
+                        // ponytail: 4× the room stands in for "unbounded" (a scrolling card can't be measured at infinity).
+                        val pl = m.measure(c.copy(minHeight = 0, maxHeight = c.maxHeight * 4))
+                        layout(pl.width, minOf(pl.height, c.maxHeight)) { pl.place(0, 0) }
+                    }.onSizeChanged { px -> with(density) { cards = px.height.toDp().value - (fit?.photo ?: photoFull) + photoFull } },
+                    photo = fit?.let { it.photo.dp to it.photoAlpha })
+            }
         }
     }
 }
 
 /** One place per card, the next one peeks; swiping moves the map's orange pin. Browsing never commits. */
 @Composable
-fun PlaceCarousel(places: List<PlaceFact>, pick: String?, index: Int, onIndex: (Int) -> Unit, onOpen: (String) -> Unit, photos: PhotoLoader?, modifier: Modifier = Modifier) = Box(modifier) {
-    CardPager(places.size, index, onIndex, "place") { i -> PlaceCard(places[i], places[i].id == pick, photos) { onOpen(places[i].id) } }
+fun PlaceCarousel(places: List<PlaceFact>, pick: String?, index: Int, onIndex: (Int) -> Unit, onOpen: (String) -> Unit, photos: PhotoLoader?, modifier: Modifier = Modifier,
+    photo: Pair<Dp, Float>? = null) = Box(modifier) {
+    CardPager(places.size, index, onIndex, "place") { i -> PlaceCard(places[i], places[i].id == pick, photos, photo) { onOpen(places[i].id) } }
 }
 
 /** The swipe row both carousels share: one swipe = the next card, the next one peeks. [noun] names the cards for screen readers. */
@@ -129,19 +156,22 @@ fun CardPager(count: Int, index: Int, onIndex: (Int) -> Unit, noun: String, card
     ) { i -> card(i) }
 }
 
-/** Place card: one photo, title, facts and reason. The card is the tap target. */
+/** Place card: one photo, title, facts and reason. The card is the tap target. [photo] = the photo's height and visibility when the
+ *  screen is short of space (every card of a carousel gets the same, so the row stays even); null = full. */
 @Composable
-fun PlaceCard(p: PlaceFact, isPick: Boolean, photos: PhotoLoader?, onOpen: () -> Unit) = Column(
+fun PlaceCard(p: PlaceFact, isPick: Boolean, photos: PhotoLoader?, photo: Pair<Dp, Float>? = null, onOpen: () -> Unit) = Column(
     Modifier.fillMaxWidth().background(M.surface, RoundedCornerShape(LocalRadii.current.card))
         .clickable(role = Role.Button, onClickLabel = "Open ${p.label}", onClick = onOpen).verticalScroll(rememberScrollState()).padding(M.p),
     verticalArrangement = Arrangement.spacedBy(M.p),
 ) {
-    Mosaic(p, photos, big = false, isPick = isPick)
+    // Stays composed at any height (its loaded photos come back without a reload); once it can't be seen the pick tag moves beside the name.
+    val noPhoto = photo != null && photo.second == 0f
+    Mosaic(p, photos, big = false, isPick = isPick && !noPhoto, height = photo)
     // Nothing look (§13): a little more air between name, facts and reason.
     Column(Modifier.padding(horizontal = 6.u).padding(bottom = 6.u), verticalArrangement = Arrangement.spacedBy(if (Looks.nothing) 5.u else 3.u)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.u)) {
             Text(p.label, style = T.who, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (photos == null && isPick) PickTag()
+            if ((photos == null || noPhoto) && isPick) PickTag()
         }
         FactsRow(p, facts(p))
         Why(p.why.orEmpty(), card = true)
@@ -180,7 +210,7 @@ private fun Why(text: String, card: Boolean = false) = Row(horizontalArrangement
 
 /** One preview photo; detail retains its mosaic. Credit only the photos actually displayed. */
 @Composable
-private fun Mosaic(p: PlaceFact, photos: PhotoLoader?, big: Boolean, isPick: Boolean = false) {
+private fun Mosaic(p: PlaceFact, photos: PhotoLoader?, big: Boolean, isPick: Boolean = false, height: Pair<Dp, Float>? = null) {
     if (photos == null) return
     val loaded by androidx.compose.runtime.key(p.id, big, p.photos, photos) {
         produceState<List<Pair<Photo, ImageBitmap>>>(emptyList()) {
@@ -191,8 +221,8 @@ private fun Mosaic(p: PlaceFact, photos: PhotoLoader?, big: Boolean, isPick: Boo
     if (big && loaded.isEmpty()) return
     val r = RoundedCornerShape(LocalRadii.current.tile)
     @Composable fun slot(i: Int, m: Modifier) = loaded.getOrNull(i)?.let { Img(it.second, m.clip(r)) } ?: Box(m.clip(r).background(PHOTO_EMPTY))
-    BoxWithConstraints(Modifier.testTag(MOSAIC_TAG)) {
-        val mediaHeight = maxWidth / if (big) 1.2f else 1.6f
+    BoxWithConstraints(Modifier.testTag(MOSAIC_TAG).graphicsLayer { alpha = height?.second ?: 1f }) {
+        val mediaHeight = height?.first ?: (maxWidth / if (big) 1.2f else 1.6f)
         Row(Modifier.fillMaxWidth().height(mediaHeight), horizontalArrangement = Arrangement.spacedBy(M.gap)) {
             Box(Modifier.weight(2f).fillMaxHeight()) {
                 slot(0, Modifier.fillMaxSize())

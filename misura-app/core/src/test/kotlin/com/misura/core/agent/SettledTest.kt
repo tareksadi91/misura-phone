@@ -47,7 +47,7 @@ class SettledTest {
     }
 
     @Test fun aFinishedCardIsAllSentOnlyOnceEveryMessageWent() = runTest {
-        val r = run(ScriptedBrain(Calls(listOf(draft("NeighborB"), draft("Guest")))))
+        val r = run(ScriptedBrain(Calls(listOf(draft("NeighborB"), draft("Guest"))), Calls(listOf(Triple("answer", obj("quiet" to JsonPrimitive(true)), null as String?)))))
         val id = r.agent.start("say hi to NeighborB and Guest", TurnOrigin.OWNER); advanceUntilIdle()
         val sent = mutableSetOf<String>()
         sent += "task-1"; r.agent.taskSent("task-1") { it in sent }; advanceUntilIdle()
@@ -62,7 +62,35 @@ class SettledTest {
         val id = r.agent.start("say hi to NeighborB, then Guest", TurnOrigin.OWNER); advanceUntilIdle()
         r.agent.taskSent("task-1"); advanceUntilIdle()
         r.allSent shouldBe emptyList()
-        r.store.load(id)!!.say shouldBe Say.Approve("task-2", "Guest", "Testchat")
+        r.store.load(id)!!.say shouldBe Say.Approve("task-2", "Guest", "Testchat", more = true)
+    }
+
+    /** Phone, 11 Dec: "look for cafés and message Instinct" drafted the message without more=true; once it went out the cafés were never shown. */
+    @Test fun aSendCarriesOnWithWhatIsLeftEvenWhenTheModelNeverSaidMore() = runTest {
+        val brain = ScriptedBrain(Calls(listOf(draft("NeighborB"))), text("Found 3 cafés."))
+        val r = run(brain)
+        val id = r.agent.start("look for cafés and say hi to NeighborB", TurnOrigin.OWNER); advanceUntilIdle()
+        r.agent.taskSent("task-1"); advanceUntilIdle()
+        r.store.load(id)!!.say shouldBe Say.Answer("Found 3 cafés.")
+    }
+
+    /** Nothing left after the send: the model ends quietly, the card stays as it was (finished), and the all-sent alert comes once. */
+    @Test fun nothingLeftEndsQuietlyWithTheCardFinishedAndAllSentOnce() = runTest {
+        val brain = ScriptedBrain(Calls(listOf(draft("NeighborB"))), Calls(listOf(Triple("answer", obj("quiet" to JsonPrimitive(true)), null as String?))))
+        val r = run(brain)
+        val id = r.agent.start("say hi to NeighborB", TurnOrigin.OWNER); advanceUntilIdle()
+        r.agent.taskSent("task-1"); advanceUntilIdle()
+        r.store.load(id)!!.say shouldBe Say.Approve("task-1", "NeighborB", "Testchat", more = false)
+        r.store.load(id)!!.status shouldBe SessionStatus.IDLE
+        r.allSent.single().id shouldBe id
+    }
+
+    /** Quiet is only for the end after a send: anywhere else it is refused and the model has to say something. */
+    @Test fun quietIsRefusedOutsideTheEndAfterASend() = runTest {
+        val brain = ScriptedBrain(Calls(listOf(Triple("answer", obj("quiet" to JsonPrimitive(true)), null as String?))), text("Hornbach closes at 20:00."))
+        val r = run(brain)
+        val id = r.agent.start("when does hornbach close", TurnOrigin.OWNER); advanceUntilIdle()
+        r.store.load(id)!!.say shouldBe Say.Answer("Hornbach closes at 20:00.")
     }
 
     // Home no longer polls in the background (2 Dec), so the controller's confirmation must reach as far back as Home looked (200).
@@ -72,7 +100,7 @@ class SettledTest {
         val id = r.agent.start("say hi to NeighborB, then Guest", TurnOrigin.OWNER); advanceUntilIdle()
         repeat(60) { r.store.save(Session("newer-$it", SessionStatus.IDLE, 0, 1_000L + it, say = Say.Answer("done"))) }
         r.agent.taskSent("task-1"); advanceUntilIdle()
-        r.store.load(id)!!.say shouldBe Say.Approve("task-2", "Guest", "Testchat")
+        r.store.load(id)!!.say shouldBe Say.Approve("task-2", "Guest", "Testchat", more = true)
     }
 
     @Test fun anUnknownTaskIsNeverAllSent() = runTest {
@@ -83,7 +111,7 @@ class SettledTest {
     }
 
     @Test fun aFailingAlertNeverBreaksTheWork() = runTest {
-        val r = run(ScriptedBrain(text("first"), text("second"), Calls(listOf(draft("NeighborB")))), throwing = true)
+        val r = run(ScriptedBrain(text("first"), text("second"), Calls(listOf(draft("NeighborB"))), Calls(listOf(Triple("answer", obj("quiet" to JsonPrimitive(true)), null as String?)))), throwing = true)
         val id = r.agent.start("one", TurnOrigin.OWNER); advanceUntilIdle()
         r.store.load(id)!!.let { it.status shouldBe SessionStatus.IDLE; it.say shouldBe Say.Answer("first") }
         r.agent.followUp(id, "two"); advanceUntilIdle()
@@ -91,7 +119,7 @@ class SettledTest {
         r.agent.followUp(id, "three"); advanceUntilIdle()
         r.agent.taskSent("task-1"); advanceUntilIdle()
         r.allSent.size shouldBe 1
-        r.settled.size shouldBe 3
+        r.settled.size shouldBe 4 // the quiet end after the send settles too
     }
 
     @Test fun dismissDeleteAndFailureAreReportedSoStaleAlertsGo() = runTest {

@@ -50,9 +50,15 @@ REVIEWED_LOG_LINES = {
         "adebfc0244b85a2b4924abdeee166050bd77777496a4ef99fb3d4c6af5c47387",
     },
     # 10 Dec diagnostics: reason codes and counts only, no coordinates, no query text.
+    # Why a sent message taught no route: fixed reason codes and task kind/state enums, never a name or words (11 Dec).
+    "misura-app/app/src/main/kotlin/com/misura/phone/hands/RouteHints.kt": {
+        "9970e1319ef2c17369dea731b7af7102120cc0b6308ed55c7da938b47cf41679",
+    },
     "misura-app/app/src/main/kotlin/com/misura/phone/brain/PhoneLocation.kt": {
         "5726a0ff9cbd4f306b213c7420af01ddc2603f66e8acb45128777217f79a2993",
         "6da11d66eccf5afde618fdd02ff05b797ceb614970ab3ca2645d625d0477d3d5",
+        # "older fix used": provider and age in minutes only, no coordinates (11 Dec, 30-min fallback).
+        "77e32685f1c7e9013762dbe063bc410c51ede931ab2ff0404b8baf21f1d49b6b",
     },
     # Pin changes of the shortcut keeper: fixed sentences and an exception class name, no shortcut or app names (27 Nov).
     "misura-app/app/src/main/kotlin/com/misura/phone/shortcut/ShortcutKeeper.kt": {

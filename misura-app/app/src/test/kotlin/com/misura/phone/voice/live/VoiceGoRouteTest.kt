@@ -79,7 +79,8 @@ class VoiceGoRouteTest {
     private val rigs = mutableListOf<Rig>()
     /** Every test ends its conversations, so no desk loop outlives it. */
     private fun go(body: suspend TestScope.() -> Unit): kotlinx.coroutines.test.TestResult = runTest { try { body() } finally { rigs.forEach { it.link.close() }; rigs.clear(); advanceUntilIdle() } }
-    private inner class Rig(scope: TestScope, vararg replies: BrainReply, handMs: Long = 0, codec: VoiceCodec = OpenAiVoice("k", { scope.testScheduler.currentTime })) {
+    /** [carriesOn]: a confirmed send tells the Agent, as MisuraGraph wires it (then the model is asked what is left). */
+    private inner class Rig(scope: TestScope, vararg replies: BrainReply, handMs: Long = 0, codec: VoiceCodec = OpenAiVoice("k", { scope.testScheduler.currentTime }), carriesOn: Boolean = false) {
         init { rigs += this }
         val store = Mem(); val tasks = Tasks(); val hand = Hand1(handMs)
         val controller = Controller(tasks, listOf(hand), { scope.testScheduler.currentTime }, scope)
@@ -90,11 +91,16 @@ class VoiceGoRouteTest {
         /** Each model call's last turn as sent (the owner's words with the call's background). */
         val asks = mutableListOf<String>()
         private val brain = object : Brain { override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
-            brainCalls++; told += ownerUtterances(turns).lastOrNull().orEmpty(); asks += turns.last().content.toString(); return queue.removeFirst() } }
+            brainCalls++; told += ownerUtterances(turns).lastOrNull().orEmpty(); asks += turns.last().content.toString()
+            if (brainCalls == holdAt) hold.await()
+            return queue.removeFirst() } }
+        /** The model call number [holdAt] waits for [hold]: work still running after a yes. */
+        var holdAt = -1; val hold = kotlinx.coroutines.CompletableDeferred<Unit>()
         lateinit var agent: Agent
         val work = VoiceWork(scope, { agent }, store::load, store::turns, { scope.testScheduler.currentTime },
             sends = { ControllerVoiceSends(tasks, controller, { scope.testScheduler.currentTime }) })
-        init { agent = Agent(store, brain, emptyList(), { scope.testScheduler.currentTime }, scope, drafter = drafter, onSettled = work.joined {}) }
+        init { agent = Agent(store, brain, emptyList(), { scope.testScheduler.currentTime }, scope, drafter = drafter, onSettled = work.joined {})
+            if (carriesOn) controller.onSent = { t -> scope.launch { agent.taskSent(t.id) } } }
         val sent = mutableListOf<String>()
         val link = VoiceLink(codec, object : VoiceOut {
             override fun play(itemId: String, pcm: ByteArray) {}
@@ -133,6 +139,46 @@ class VoiceGoRouteTest {
         r.hand.sent shouldBe listOf("Dinner at 8"); r.task().state shouldBe TaskState.DONE
         r.results().last() shouldBe ("a1" to "Sent.")
         r.brainCalls shouldBe calls // nothing prepared again
+    }
+
+    /** Phone, 11 Dec: one thread with a message and more after it. What Misura does once the yes sent the message is said too. */
+    @Test fun whatComesAfterASpokenYesIsSaid() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), says("Found 3 cafés."), carriesOn = true); offered(r)
+        r.owner("u2", "send it"); r.answers("a1", true); advanceUntilIdle()
+        r.results().last() shouldBe ("a1" to "Sent.")
+        r.sent.any { "Found 3 cafés." in it } shouldBe true
+    }
+
+    /** Nothing left after the yes: the model ends quietly and the voice adds nothing to its "Sent." (no "No result"). */
+    @Test fun aQuietEndAfterAYesSaysNothingMore() = go {
+        val quiet = buildJsonObject { put("quiet", true) }
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), BrainReply.Calls(model { putJsonObject("functionCall") { put("name", "answer"); put("args", quiet) } }, listOf(ToolCall(null, "answer", quiet))), carriesOn = true); offered(r)
+        r.owner("u2", "send it"); val before = r.sent.size
+        r.answers("a1", true); advanceUntilIdle()
+        r.results().last() shouldBe ("a1" to "Sent.")
+        r.sent.drop(before).filterNot { "function_call_output" in it || "response.create" in it }.filter { "\"text\"" in it || "input_text" in it } shouldBe emptyList()
+    }
+
+    /** Codex P2 (11 Dec review): what is left after the yes is another message: said to wait on the phone, and what comes after its send is said too. */
+    @Test fun aNextMessageAfterTheYesIsFollowedToTheEnd() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), draft("FriendA", "Bring wine"), says("Found 3 cafés."), carriesOn = true); offered(r)
+        r.owner("u2", "send it"); r.answers("a1", true); advanceUntilIdle()
+        r.sent.any { VoiceDesk.NEEDS_OK in it } shouldBe true
+        val second = r.tasks.tasks.values.single { it.state == TaskState.NEEDS_APPROVAL }
+        r.controller.approve(second.id, second.payload!!.digest())?.let { r.controller.execute(second.id) }; advanceUntilIdle()
+        r.sent.any { "Found 3 cafés." in it } shouldBe true
+    }
+
+    /** Codex P2 (11 Dec review): work after a yes keeps the call open (busy) and is carried over if the call ends meanwhile. */
+    @Test fun workAfterAYesKeepsTheCallBusyAndIsCarriedOver() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), says("Found 3 cafés."), carriesOn = true); offered(r)
+        r.holdAt = 2
+        r.owner("u2", "send it"); r.answers("a1", true); advanceTimeBy(10_000); runCurrent() // the held call stays well inside the turn's limit
+        r.brainCalls shouldBe 2
+        r.link.busy shouldBe true
+        (VoiceWork::class.java.getDeclaredField("desk").apply { isAccessible = true }.get(r.work) as VoiceDesk).unanswered.keys.size shouldBe 1 // a new click carries it
+        r.hold.complete(Unit); advanceUntilIdle()
+        r.link.busy shouldBe false
     }
 
     /** Codex P2 (5 Dec): "Send it, and what time is it?" split by the voice into two parts: the "send it" part answers the readback. */

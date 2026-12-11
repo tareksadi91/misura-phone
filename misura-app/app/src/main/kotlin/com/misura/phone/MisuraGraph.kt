@@ -178,7 +178,8 @@ object MisuraGraph {
         // The Agent's saves pass the lights on their way: a session working or not (the lights' "working").
         val agentSessions = lights?.let { sessions.watchedBy(it) } ?: sessions
         agent = Agent(agentSessions, ConfiguredBrain, listOf(com.misura.phone.notify.ReadNotifications(app), places, lookup, com.misura.phone.brain.Remember(brainPrefs)) + (memory?.let { (notebook, refs) -> listOf(com.misura.phone.brain.NoteTool(notebook), com.misura.phone.brain.RecallTool(notebook, refs)) } ?: emptyList()) + listOf(useApp, com.misura.phone.hands.OpenApp(app, { apps }) { bringParked(it) }, calendar, com.misura.phone.hands.Clock(app, useApp::beforeHiddenOpen), com.misura.phone.hands.Contacts(app), com.misura.core.agent.Directions({ url -> openDirections(app, url) }, guide = com.misura.phone.nav.Guides, times = com.misura.phone.brain.routedTravelTimes(app)), routineTool, shortcutTool), System::currentTimeMillis, scope, turnTimeoutMs = 300_000, callTimeoutMs = 60_000, // the call after a long app run carries its items and was timing out at 30 s on a slow evening
-            turnContext = routes::capture,
+            // Each turn also starts the phone's location read (11 Dec): by the time a near-me search asks, it has had the model call's seconds too.
+            turnContext = { com.misura.phone.brain.PhoneLocation.warm(app, scope); routes.capture() },
             // Matching notes and reference excerpts, per model call; a refresh starts in the background when the last one is over 30 minutes old and the turn never waits for it.
             context = { words -> memory?.let { (notebook, refs) -> refs.refreshIfStale(scope); runCatching { com.misura.phone.brain.memoryContext(words, notebook, refs) }.getOrDefault("") }.orEmpty() },
             onSettled = voice.joined(settled), onAllSent = allSent, // result / needs-you alerts (SYSTEM §5 M3)

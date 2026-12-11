@@ -117,6 +117,29 @@ class CompoundRequestTest {
         store.load(id)!!.say shouldBe Say.Question("Which messaging app should I check for FriendA and FriendB?", emptyList())
     }
 
+    /** Phone, 11 Dec (M0 51): "look for cafés and message Instinct hi" showed the cafés and ended; the message was never drafted. Shown and drafted in one reply, both stay. */
+    @Test fun cafesShownAndAMessageDraftedInOneReplyBothStay() = runTest {
+        val drafter = object : Drafter {
+            override suspend fun draft(to: String, text: String): Draft = Draft.Ready("task-1", to, "Testchat")
+            override suspend fun discard(taskId: String) = null
+        }
+        val showLine = JsonObject(show + ("line" to JsonPrimitive("Test Café is closest")))
+        val brain = ScriptedBrain(call("find_places"), Calls(listOf(
+            Triple("show_places", showLine, null),
+            Triple(DRAFT_MESSAGE, obj("to" to JsonPrimitive("FriendA"), "text" to JsonPrimitive("hi")), null),
+        )), Calls(listOf(Triple("answer", obj("quiet" to JsonPrimitive(true)), null))))
+        val store = InMemorySessionStore()
+        val agent = Agent(store, brain, listOf(FakeTool(ToolSpec("find_places", "find places", obj())) { found }), { 0 }, this, drafter = drafter)
+        val id = agent.start("look for cafés and message FriendA hi", TurnOrigin.OWNER)
+        advanceUntilIdle()
+        // The card drawn after the places in the same reply clears the answer line; the places keep their own (11 Dec).
+        store.load(id)!!.places shouldBe Places(listOf("cafe"), "cafe", "Test Café is closest")
+        store.load(id)!!.say shouldBe Say.Approve("task-1", "FriendA", "Testchat", more = true)
+        agent.taskSent("task-1"); advanceUntilIdle()
+        store.load(id)!!.places shouldBe Places(listOf("cafe"), "cafe", "Test Café is closest") // the cafés and their line stay after the send
+        store.load(id)!!.say shouldBe Say.Approve("task-1", "FriendA", "Testchat", more = false)
+    }
+
     @Test fun cafeThenGroupedDraftsWaitAndContinueOnlyOnceAfterBothConfirmedSends() = runTest {
         val drafted = mutableListOf<String>()
         val drafter = object : Drafter {

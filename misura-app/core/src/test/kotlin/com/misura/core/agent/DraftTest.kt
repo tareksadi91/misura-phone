@@ -66,7 +66,7 @@ class DraftTest {
         val (store, agent) = agent(ScriptedBrain(draftCall("FriendA", "There in 5")), d)
         val id = agent.start("tell FriendA we'll be there in 5", TurnOrigin.OWNER); advanceUntilIdle()
         val s = store.load(id)!!
-        s.say shouldBe Say.Approve("task-1", "FriendA", "Testchat")
+        s.say shouldBe Say.Approve("task-1", "FriendA", "Testchat", more = true)
         s.status shouldBe SessionStatus.IDLE
         s.steps.single().let { it.state shouldBe StepState.WILL; it.taskId shouldBe "task-1"; it.label shouldBe "Send to FriendA" }
         d.drafts shouldBe listOf("FriendA" to "There in 5")
@@ -133,11 +133,11 @@ class DraftTest {
         val (store, agent) = agent(brain, d)
         val id = agent.start("tell NeighborB and Guest dinner is at 8", TurnOrigin.OWNER); advanceUntilIdle()
         // One card, both messages, each its own send task.
-        store.load(id)!!.say shouldBe Say.Approve("task-1", "NeighborB", "Testchat", also = listOf(Say.Also("task-2", "Guest")))
+        store.load(id)!!.say shouldBe Say.Approve("task-1", "NeighborB", "Testchat", more = true, also = listOf(Say.Also("task-2", "Guest")))
         (store.load(id)!!.say as Say.Approve).all shouldBe listOf("task-1", "task-2")
         agent.followUp(id, "make it 9"); advanceUntilIdle()
         // The new pair replaces the old one whole: both old tasks are retired, none can still be tapped.
-        store.load(id)!!.say shouldBe Say.Approve("task-3", "NeighborB", "Testchat", also = listOf(Say.Also("task-4", "Guest")))
+        store.load(id)!!.say shouldBe Say.Approve("task-3", "NeighborB", "Testchat", more = true, also = listOf(Say.Also("task-4", "Guest")))
         d.discarded shouldBe listOf("task-1", "task-2")
         // Some went out, one did not: the model hears which by their place on the card, never a name.
         agent.retryRest(id, went = listOf(0), failed = listOf(1)); advanceUntilIdle()
@@ -201,13 +201,15 @@ class DraftTest {
         brain.seen.size shouldBe 1
         agent.sent(id, "task-1"); advanceUntilIdle()
         val s = store.load(id)!!
-        s.say shouldBe Say.Approve("task-2", "Guest", "Testchat")
+        s.say shouldBe Say.Approve("task-2", "Guest", "Testchat", more = true)
         s.steps.map { it.turn } shouldBe listOf(1, 1) // one request, one turn: NeighborB's tick stays on screen next to Guest's card
         turnNumber(store.turns(id)) shouldBe 1
         d.discarded shouldBe listOf("task-1") // asked to retire the old draft; the controller leaves a sent one alone
 
-        agent.sent(id, "task-2"); advanceUntilIdle() // last one, nothing more: the model isn't asked again
-        brain.seen.size shouldBe 2
+        agent.sent(id, "task-2"); advanceUntilIdle() // the last one went out too: the model is asked once more what is left (11 Dec), never twice for one send
+        brain.seen.size shouldBe 3
+        agent.sent(id, "task-2"); advanceUntilIdle()
+        brain.seen.size shouldBe 3
     }
 
     @Test fun aProblemFurtherDownAListNeverSaysNothingWasSent() = runTest {
@@ -226,7 +228,7 @@ class DraftTest {
         agent.retry(id); advanceUntilIdle() // Guest's send failed; the card's Try again
         val heard = store.turns(id).last { it.role == "user" && it.content["parts"]!!.jsonArray[0].jsonObject.containsKey("text") }
         heard.content["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content shouldContain "did not go out"
-        store.load(id)!!.say shouldBe Say.Approve("task-3", "Guest", "Testchat")
+        store.load(id)!!.say shouldBe Say.Approve("task-3", "Guest", "Testchat", more = true)
     }
 
     @Test fun aConfirmedSendMovesItsListOnWithoutTheScreen() = runTest {
@@ -236,7 +238,7 @@ class DraftTest {
         agent.taskSent("someone-else"); advanceUntilIdle()
         brain.seen.size shouldBe 1
         agent.taskSent("task-1"); advanceUntilIdle()
-        store.load(id)!!.say shouldBe Say.Approve("task-2", "Guest", "Testchat")
+        store.load(id)!!.say shouldBe Say.Approve("task-2", "Guest", "Testchat", more = true)
     }
 
     @Test fun wordsSaidWhileItWorksStopThatWorkAndGoNext() = runTest {

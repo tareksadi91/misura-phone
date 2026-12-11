@@ -59,7 +59,7 @@ class ConfiguredBrainTest {
             assertEquals(SessionStatus.IDLE, store.load(id)?.status)
             if (places) {
                 assertEquals(setOf("fixture-place"), placeFacts(store.turns(id)).keys)
-                assertEquals(Places(listOf("fixture-place"), "fixture-place"), store.load(id)?.places)
+                assertEquals(Places(listOf("fixture-place"), "fixture-place", "Museum fixture."), store.load(id)?.places)
                 assertEquals(2, http.requests.size)
                 assertTrue(http.requests.all { it.headers["authorization"] == "Bearer fixture-google-token" && it.headers["x-goog-user-project"] == "fixture-project" })
             } else {

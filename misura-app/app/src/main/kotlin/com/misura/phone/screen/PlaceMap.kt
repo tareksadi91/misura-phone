@@ -42,6 +42,8 @@ private class MapHolder {
     var pending: (() -> Unit)? = null
     /** What the camera was last framed for: every pin's id and coordinates plus the "you" point; any change frames again. */
     var framedFor: List<Any?> = emptyList()
+    /** What the pins were last drawn for: a recomposition with the same pins (the map's height changing) redraws nothing. */
+    var drawnFor: Any? = null
     /** Marker id → place id, so a tap on a pin selects that place's card (item 7, Codex P2). */
     val byMarker = mutableMapOf<Long, String>()
 }
@@ -72,8 +74,10 @@ fun PlaceMap(places: List<PlaceFact>, selected: String?, onTap: () -> Unit, onSe
             }
         }
     }
+    val drawn = listOf(pinned.map { listOf(it.id, it.lat, it.lng, it.label) }, selected, you, M.orange, M.paper)
     val apply = {
-        holder.map?.let { map ->
+        holder.map?.takeIf { holder.drawnFor != drawn }?.let { map ->
+            holder.drawnFor = drawn
             map.clear(); holder.byMarker.clear()
             val icons = IconFactory.getInstance(ctx)
             pinned.forEach { p ->

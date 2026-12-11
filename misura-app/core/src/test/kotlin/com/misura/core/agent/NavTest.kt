@@ -94,4 +94,15 @@ class NavTest {
         homeLine(s(say = Say.Answer("Namsan opens at 12")), "bibimbap", stale = true) shouldBe "bibimbap · Older answer"
         homeLine(s(places = Places(listOf("P"))), "bibimbap", stale = true) shouldBe "bibimbap · 1 place"
     }
+
+    /** A card is done once all its messages went out and nothing more follows; until then the task is not finished (11 Dec). */
+    @Test fun aCardIsDoneOnlyOnceEverythingWentOutAndNothingFollows() {
+        val card = Say.Approve("t1", "FriendA", "WhatsApp", also = listOf(Say.Also("t2", "FriendB")))
+        cardDone(card, { false }) shouldBe false
+        cardDone(card, { it == "t1" }) shouldBe false
+        cardDone(card.copy(more = true), { true }) shouldBe false
+        cardDone(card, { true }) shouldBe true
+        cardDone(Say.Answer("Hi"), { true }) shouldBe false
+        sentLine(card) shouldBe "2 messages sent"; sentLine(card.copy(also = emptyList())) shouldBe "Sent to FriendA"
+    }
 }

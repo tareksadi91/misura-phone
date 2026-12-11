@@ -16,13 +16,16 @@ import kotlin.coroutines.resume
 
 /**
  * Where the phone is right now, for "near me" searches (SYSTEM §3 Location). Read only when a search asks for it;
- * nothing is stored. Null when location is not allowed, switched off, or no fix younger than [MAX_AGE_MS] arrives:
- * an old fix from another city is worse than none (it recreates the "results in the wrong city" bug).
+ * nothing is stored. A fix younger than [MAX_AGE_MS] first; when none arrives in time, a cached one up to [FALLBACK_AGE_MS] (11 Dec).
+ * Null when location is not allowed, switched off, or nothing that young exists: a fix from hours ago in another city is worse than none
+ * (it recreates the "results in the wrong city" bug).
  * Approximate (coarse) permission is enough.
  */
 object PhoneLocation {
     const val MAX_AGE_MS = 10 * 60_000L
     private const val WAIT_MS = 5_000L
+    /** The oldest cached fix used when no fresh one arrives within [WAIT_MS]. */
+    const val FALLBACK_AGE_MS = 30 * 60_000L
     /** The last fresh fix this process read, in memory only: every near-me path reuses it while it is fresh. */
     internal val held = WarmFix()
 
@@ -77,7 +80,12 @@ object PhoneLocation {
             !fresh(age(fix)) -> why("fix too old (${age(fix) / 60_000_000_000L} min)")
             else -> android.util.Log.i("MisuraLoc", "fix in ${SystemClock.elapsedRealtime() - t0} ms (${fix.provider}, age ${age(fix) / 1_000_000_000L} s)")
         }
-        return fix?.takeIf { fresh(age(it)) }?.let { (it.latitude to it.longitude) to it.elapsedRealtimeNanos }
+        // Nothing fresh in time (11 Dec, indoors: no fix in 5 s): a cached fix up to [FALLBACK_AGE_MS] old beats "couldn't get your location".
+        // ponytail: 30 min can be another town on a fast train; the card names where it searched.
+        val use = fix?.takeIf { fresh(age(it)) } ?: runCatching { providers.mapNotNull { lm.getLastKnownLocation(it) } }.getOrDefault(emptyList())
+            .filter { age(it) in 0..FALLBACK_AGE_MS * 1_000_000 }.maxByOrNull { it.elapsedRealtimeNanos }
+            ?.also { if (!balanced) android.util.Log.i("MisuraLoc", "older fix used (${it.provider}, age ${age(it) / 60_000_000_000L} min)") }
+        return use?.let { (it.latitude to it.longitude) to it.elapsedRealtimeNanos }
     }
 
     /**

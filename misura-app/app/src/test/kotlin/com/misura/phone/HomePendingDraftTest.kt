@@ -145,6 +145,9 @@ class HomePendingDraftTest {
         var discardCalled = false
         val brain = object : Brain {
             override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
+                // Told the card went out (every card carries on once sent, 11 Dec): nothing is left, so it ends quietly.
+                if (SENT_GO in turns.last().content.toString()) { val q = buildJsonObject { put("quiet", true) }
+                    return BrainReply.Calls(buildJsonObject { put("role", "model"); putJsonArray("parts") { addJsonObject { putJsonObject("functionCall") { put("name", "answer"); put("args", q) } } } }, listOf(ToolCall(null, "answer", q))) }
                 if (!first && discard) {
                     val name = if (tools.singleOrNull()?.name == OWNER_ASKED_TOOL) OWNER_ASKED_TOOL else if (!discardCalled) "discard_draft" else "answer"
                     val a = buildJsonObject { when (name) {

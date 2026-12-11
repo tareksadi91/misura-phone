@@ -57,7 +57,7 @@ suspend fun Session.pendingDraft(load: suspend (List<String>) -> List<Draft.Read
     val pending = load(ids)
     val first = pending.firstOrNull() ?: return null
     if (current != null && current.all == ids) return current
-    return Say.Approve(first.taskId, first.name, first.app, also = pending.drop(1).map { Say.Also(it.taskId, it.name) })
+    return Say.Approve(first.taskId, first.name, first.app, more = true, also = pending.drop(1).map { Say.Also(it.taskId, it.name) }) // every card carries on once sent (11 Dec)
 }
 
 const val DRAFT_MESSAGE = "draft_message"

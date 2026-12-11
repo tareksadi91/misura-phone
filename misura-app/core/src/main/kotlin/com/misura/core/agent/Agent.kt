@@ -193,6 +193,8 @@ class Agent(
         val items = Channel<suspend () -> Unit>(Channel.UNLIMITED); val running = AtomicBoolean(false); @Volatile var turn: Job? = null; @Volatile var stopping = false
         /** The tool running right now, and what the user said that it took ([Tool.steer]). Both under [steering]. */
         var tool: Tool? = null; val said = mutableListOf<String>()
+        /** This request's finds ([keepFound]): new words from the owner start afresh; a card's choice tap or a send's carry-on goes on with them. In memory: a restart starts afresh. */
+        val found = mutableListOf<String>()
         /** Tools the running turn may not use. Under [steering]. */
         var deny: Set<String> = emptySet()
         /** Whether the running turn's words came by voice. Under [steering]. */
@@ -484,6 +486,8 @@ class Agent(
             return if (SENT_NOTE in Turn("user", content).texts()) " The rest is still to do." else ""
         }
         queues[id]?.let { q -> synchronized(steering) { q.deny = deny; q.voice = via } }
+        // A new request (anything but a tap on a card or a send carrying on) starts its finds afresh (Codex review: old finds leaked into a carry-on).
+        if (origin != TurnOrigin.APP) queues[id]?.found?.clear()
         try {
             // The turn runs as its own job so the user's next words can stop it without stopping this session's queue.
             coroutineScope { async { withTimeout(turnTimeoutMs) { withContext(turnContext().minusKey(Job)) { if (direct != null) direct(id, turnNo) else loop(id, turnNo, deny, via) } } }.also { job -> queues[id]?.let { q -> q.turn = job; if (q.stopping) job.cancel() } }.await() }
@@ -549,6 +553,9 @@ class Agent(
         var calls = 0
         var viewErrors = 0
         var finalReplyUsed = false
+        // This request's finds ([keepFound], kept on the session's queue across a card's choice tap or a send's carry-on).
+        // ponytail: a typed or spoken "yes" counts as new words and starts afresh; carry on by the thread's exchange if finds go missing that way.
+        val found = queues[id]?.found ?: mutableListOf()
         // Outside text (a web page, an app's screen, place data) was read this turn: it could be steering the model, so nothing
         // it asks for may be written to memory. Enforced here, not left to the prompt (Codex P1).
         var outside = false
@@ -750,6 +757,7 @@ class Agent(
                                 }
                             }
                                 ?.also { if (c.name == FIND_PLACES) facts.putAll(factsFromResult(it)); items.putAll(itemsFromResult(it)) }
+                                ?.also { r -> itemsFromResult(r).keys.takeIf { it.isNotEmpty() }?.let { keepFound(id, found, it) } }
                                 // A tool that stopped before something that commits asks through its own card and ends the turn.
                                 ?.also { r -> toolQuestion(r)?.let { q -> pending += { setSay(id, q) }; ended = true; asking = true } }
                                 // Only part of the card could be declined: the card stays with what happened beside it, and the turn ends here.
@@ -817,6 +825,15 @@ class Agent(
     }
 
     private suspend fun setPlaces(id: String, p: Places, line: String?) { val s = store.load(id)!!; store.save(withSay(s, line?.let { Say.Answer(it) }).copy(places = p.copy(line = line), items = null)) }
+    /**
+     * Things a tool found stay on the session whatever the turn ends with (owner, 11 Dec: a question at a third app's gate, then a no,
+     * left the first two apps' finds unshown). This request's finds in the order found, at most [MAX_ITEMS]; the say is left alone,
+     * and a show_items or show_places in the same reply still decides what shows (it is applied after).
+     */
+    private suspend fun keepFound(id: String, found: MutableList<String>, ids: Collection<String>) {
+        ids.forEach { if (it !in found) found += it }
+        store.load(id)?.let { store.save(it.copy(items = Items(found.take(MAX_ITEMS)), places = null)) }
+    }
     private suspend fun setItems(id: String, i: Items, line: String?) { val s = store.load(id)!!; store.save(withSay(s, line?.let { Say.Answer(it) }).copy(items = i, places = null)) }
     /** The draft's card plus its will step. A replaced draft's step hides at render ([shownSteps]); the saved step stays. */
     /** [first] = the first draft of a model reply: it takes the card (what was there is retired). Later drafts of the same reply join it. */

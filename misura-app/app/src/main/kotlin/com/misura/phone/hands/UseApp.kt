@@ -862,11 +862,12 @@ class UseApp(
                 val out = CommitGate.Out(who?.takeIf { fields.isNotEmpty() }?.words.orEmpty(), who?.takeIf { fields.isNotEmpty() }?.bounds?.toList().orEmpty(), fields.joinToString("\n"))
                 // The card must not ask about words the user has just corrected.
                 if (heardMore(heard, words.size)) return "not done: the user said something new, see The user added"
-                prepareMessage(s, pkg, app, label, target, out, fields)?.let { return it }
+                prepareMessage(s, pkg, app, label, target, out, fields)?.let { return this@Run.out(it) } // the prepared card, with what this run recorded
                 val askId = gate.ask(pkg, label, out, session, goal = norm(goalIn), at = at, row = row)
                 val short = cardWords(label)
                 keep = Parked(s, pkg, goal, true, did.toList(), session)
-                return buildJsonObject {
+                // What this run recorded goes back with the question: found things are never lost at a gate (owner, 11 Dec).
+                return this@Run.out(buildJsonObject {
                     put("stopped", "before $what: the user is being asked. Nothing was done.")
                     put("askUser", buildJsonObject {
                         put("id", askId)
@@ -880,7 +881,7 @@ class UseApp(
                             if (out.text.isNotEmpty()) "\n${out.text}" else "")
                         put("choices", buildJsonArray { add(JsonPrimitive(short.take(20))); add(JsonPrimitive("Don't")) })
                     })
-                }
+                })
             }
             // A local function so it compiles to its own JVM method: work() sits at the method-size limit. TOO_LATE = the budget ran out.
             suspend fun scrollOnce(up: Boolean): String {

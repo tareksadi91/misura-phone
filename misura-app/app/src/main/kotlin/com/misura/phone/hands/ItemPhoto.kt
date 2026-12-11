@@ -172,7 +172,7 @@ fun photoCutOff(root: UiNode, at: IntArray, w: Int, h: Int) = look(root, at, w, 
 
 /** True when [what] is in the words shown inside [tile] (lowercase, spaces collapsed). A price counts only as a whole token: "20,00 €" is not in "120,00 €" (Codex P2). */
 /** The words shown on one thing's tile, in screen order, for a refused save to copy from (at most [max] characters). */
-fun tileText(root: UiNode, tile: IntArray, max: Int = 300): String = tileWords(root, tile).distinct().joinToString(" · ").take(max)
+fun tileText(root: UiNode, tile: IntArray, also: String = "", max: Int = 300): String = (tileWords(root, tile) + also).filter { it.isNotBlank() }.distinct().joinToString(" · ").take(max)
 
 private fun tileWords(root: UiNode, tile: IntArray): List<String> {
     val shown = mutableListOf<String>()
@@ -181,8 +181,9 @@ private fun tileWords(root: UiNode, tile: IntArray): List<String> {
     return shown
 }
 
-fun onTile(root: UiNode, tile: IntArray, what: String): Boolean {
-    val want = norm(what); val all = norm(tileWords(root, tile).joinToString(" "))
+/** [also] = the words of the element the model pointed at: it is the thing even when its label sits outside the tile (Kleinanzeigen, 11 Dec). */
+fun onTile(root: UiNode, tile: IntArray, what: String, also: String = ""): Boolean {
+    val want = norm(what); val all = norm((tileWords(root, tile) + also).joinToString(" "))
     if (want.isEmpty()) return false
     var from = all.indexOf(want)
     while (from >= 0) {

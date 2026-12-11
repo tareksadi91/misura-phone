@@ -191,4 +191,16 @@ class ItemPhotoTest {
         nudgeFor(webRow(800).first, webRow(800).second, w, h) shouldBe null
         nudgeFor(webRow(2000, 2200).first, webRow(2000, 2200).second, w, h) shouldBe null
     }
+
+    /** Phone, 11 Dec (Kleinanzeigen): a listing's whole text is one label on a node beside, not inside, the photo's tile; every save was refused. The node the model points at is the thing, so its own words count. */
+    @Test fun thePointedNodesOwnWordsCount() {
+        val label = "Nothing Ear (3a) In-Ear Kopfhörer - Gelb.\nPreis 60 € VB.\nDirekt kaufen."
+        val t = b(21, 790, 441, 905)
+        val r = root(n(b(0, 779, 1133, 870), desc = label, kids = arrayOf(n(t, cls = "android.widget.ImageView"))))
+        onTile(r, t, "Nothing Ear (3a) In-Ear Kopfhörer - Gelb") shouldBe false   // not inside the tile
+        onTile(r, t, "Nothing Ear (3a) In-Ear Kopfhörer - Gelb", also = label) shouldBe true
+        onTile(r, t, "60 €", also = label) shouldBe true
+        onTile(r, t, "6 €", also = label) shouldBe false                       // still whole numbers only
+        onTile(r, t, "Red boots", also = label) shouldBe false                 // still only what it shows
+    }
 }

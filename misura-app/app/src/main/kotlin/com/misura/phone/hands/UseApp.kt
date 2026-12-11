@@ -241,7 +241,9 @@ class UseApp(
     /** Installed apps as (name, package): offered to the model, and the name shown on the step. */
     private val appList: () -> List<Pair<String, String>> = { emptyList() },
     private val maxActions: Int = 25,
-    private val budgetMs: Long = 150_000,
+    /** Most steps a run that keeps recording things may take ([StepBudget]). */
+    private val ceiling: Int = 60,
+    private val budgetMs: Long = 300_000, // 150 s until 11 Dec: a run that keeps finding things may take longer (owner)
     private val log: (String) -> Unit = {},
     /** Stops taps that commit until you said yes. Wire [CommitGate.answered] to the question card. */
     val gate: CommitGate = CommitGate(),
@@ -264,6 +266,8 @@ class UseApp(
 ) : Tool {
     private val apps get() = appList()
     // A getter: an app installed while Misura runs is offered on the next call.
+    /** This run's steps ([StepBudget]). A field, not a local: runs are one at a time under [hiddenOperation], and a new local in work() would push it past the JVM's 64 KB method limit. */
+    private var budget = StepBudget(maxActions, ceiling)
     override val spec get() = ToolSpec(
         "use_app",
         "Do something in any installed Android app, in the background, by operating its screen: look things up, change settings, set alarms, create entries. app = the package name; goal = what to do or find out, in full. Stops and asks the user before a tap that sends, pays or books. count = how many things to record, for find or compare goals; the run ends by itself when that many are recorded. show = true only when the user wants to open or use the app themselves ('open it', 'take me there'): the app is left open on their screen at that page when you are done. item = the id of a found thing the user wants to open (with show = true): the app then adds its full title and price to the goal itself, so goal can be short. To let the user see things found (products, listings), leave show off: they come back as items and show_items shows them. near_user = true when the goal is about places near the user ('near me', 'in the area', 'nearby'): the result then says searchArea (the city or area the app searched, as the hand read it) and userIn (where the phone is now, or unknown); call the results near the user only when searchArea is the same place as userIn, otherwise say which area they are for. With near_user and a count, the app looks further than count (up to 10 things over about 3 screens) and items come back nearest first, each with the distance the app shows (none = unknown): show count of them from the top; only when order says nearest first, call the first the nearest among those checked (never the nearest overall); without distances, call none of them nearest. needsLogin = true: the app wants the user signed in first: in one reply, call show_items with any items it returned (if any) and ask with the choices \"Open <app name> to sign in\" and \"Not now\"; on the first, call open_app with that app; when they come back and say go on, call use_app again with the same goal (and near_user again if it was set). One call at a time, never two in the same turn. Installed: " + apps.joinToString { "${it.first} = ${it.second}" }.ifEmpty { "ask by package name, e.g. com.google.android.deskclock" },
@@ -570,8 +574,8 @@ class UseApp(
                 var tt = System.nanoTime()
                 val (tile, photo) = (photoOf(root, e.bounds, W, H) ?: return "not recorded: element ${e.index} is not part of one thing; pass an element inside it").also { lap("photoOf", tt) }
                 tt = System.nanoTime()
-                val onT = onTile(root, tile, title) && (price == null || onTile(root, tile, price)); lap("onTile", tt)
-                if (!onT) return "not recorded: use the title and price exactly as shown on screen for element ${e.index}. That thing shows: ${tileText(root, tile)}"
+                val onT = onTile(root, tile, title, e.words) && (price == null || onTile(root, tile, price, e.words)); lap("onTile", tt)
+                if (!onT) return "not recorded: use the title and price exactly as shown on screen for element ${e.index}. That thing shows: ${tileText(root, tile, e.words)}"
                 if (photo == null && photoCutOff(root, e.bounds, W, H)) return CUT_OFF
                 // Two different listings can share title and price, so the same thing is title + price + detail. Seen again, the
                 // earlier one stays as it is (and so does its photo file) and the model is told (Codex P2).
@@ -689,7 +693,9 @@ class UseApp(
             // planned them ([plannedWith] = words heard then); any stop clears them and the model sees the screen there (Codex audit).
             val queue = ArrayDeque<JsonObject>(); var plannedWith = 0; var stepNo = 0; var stepsTotal = 0; var modelRounds = 0; var lateNudged = false
             fun stopSteps(why: String) { if (queue.isNotEmpty()) { did += "${did.size + 1}. steps stopped before step ${stepNo + 1} of $stepsTotal: $why; the remaining ${queue.size} were not run"; queue.clear() } }
-            repeat(maxActions) { n ->
+            budget = StepBudget(maxActions, ceiling)
+            repeat(ceiling) { n ->
+                if (!budget.step(n, things.size)) return gaveUp(budget.out(n, repeats))
                 if (late()) return gaveUp("took too long")
                 if (queue.isNotEmpty() && synchronized(lock) { heard.size } > plannedWith) stopSteps("the user said something new")
                 val t0 = System.nanoTime()
@@ -737,8 +743,8 @@ class UseApp(
                 // The hand didn't know its budget and spent it all on filters with the results in sight (24 Nov): it sees the steps left, and the
                 // nudge also comes once when 2/5 of them are left with nothing recorded (live: a nudge at 5 left came too late to collect).
                 // Once, on a real model call: a round run from queued steps sends no prompt (Codex review P2).
-                val lateNudge = things.isEmpty() && !lateNudged && maxActions - n <= maxActions * 2 / 5 // 10 of 25: room left to collect after it
-                val user = handPrompt(goal, thing, count, words, did, things.isEmpty() && ((modelRounds + 1) in NUDGE_ROUNDS || lateNudge), seen, near?.line(), maxActions - n, collectOf(count, near))
+                val lateNudge = things.isEmpty() && !lateNudged && budget.left(n) <= maxActions * 2 / 5 // 10 of 25: room left to collect after it
+                val user = handPrompt(goal, thing, count, words, did, things.isEmpty() && ((modelRounds + 1) in NUDGE_ROUNDS || lateNudge), seen, near?.line(), budget.left(n), collectOf(count, near))
                 if (queued == null && lateNudge) lateNudged = true
                 if (late()) return gaveUp("took too long")
                 val t1 = System.nanoTime()
@@ -987,7 +993,7 @@ class UseApp(
                 if (!((c.name == "item" || c.name == "note" || c.name == "area") && !scrolledOne)) delay(SETTLE_MS)
             }
             // Out of steps, not out of time. Repeated taps are named only when they happened (a long, productive run doesn't claim circles).
-            return gaveUp("didn't finish in $maxActions steps" + if (repeats >= 2) ": kept repeating the same taps ($repeats repeats)" else "")
+            return gaveUp(budget.out(ceiling, repeats))
         } finally {
             endRun(heard, keep, s)
         }

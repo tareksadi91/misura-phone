@@ -1349,6 +1349,35 @@ class HiddenChatTest {
         hand.stopped()
     }
 
+    /**
+     * Split of work() into a per-run class (Astra, 11 Dec): a run resumed after a yes and cancelled while the model thinks ends cleanly:
+     * the cancel reaches the caller, the run's screen is closed (not kept parked), and nothing was paid.
+     */
+    @Test fun aRunCancelledAfterAYesClosesItsScreenAndPaysNothing(): Unit = runBlocking {
+        val thinking = CompletableDeferred<Unit>()
+        val steps = listOf(page("Gate page"), { t: String -> "tap" to args("i" to nth(t, "Pay", 0)) })
+        var status: String? = null
+        val brain = object : com.misura.core.agent.Brain {
+            var n = 0
+            override suspend fun next(system: String, turns: List<com.misura.core.agent.Turn>, tools: List<com.misura.core.agent.ToolSpec>): com.misura.core.agent.BrainReply {
+                val k = n++
+                if (k >= steps.size) { status = statusOnScreen(); thinking.complete(Unit); kotlinx.coroutines.awaitCancellation() }
+                val (name, a) = steps[k](turns.last().content.toString())
+                return com.misura.core.agent.BrainReply.Calls(kotlinx.serialization.json.buildJsonObject {}, listOf(com.misura.core.agent.ToolCall(null, name, a)))
+            }
+        }
+        val hand = mk(brain, maxActions = 6, filesDir = ctx.filesDir)
+        val first = hand.run(parkGoal("pay item a"))
+        hand.answered(askId(first), yes = true)
+        val resumed = async { hand.run(parkGoal("pay item a")) }
+        kotlinx.coroutines.withTimeout(20_000) { thinking.await() }
+        status shouldBe "Status: none" // the resumed screen, before the cancel: nothing paid
+        resumed.cancelAndJoin()
+        resumed.isCancelled shouldBe true
+        gone() shouldBe true // the run's own screen is closed, not parked
+        hand.parkedSession shouldBe null
+    }
+
     /** The list puts another item under the approved Pay while the screen waits: the yes does not cover it (Codex review). */
     @Test fun aYesDoesNotCoverAnotherItemMovedUnderTheSameButton(): Unit = runBlocking {
         val del = { t: String -> "tap" to args("i" to nth(t, "Pay", 0)) }

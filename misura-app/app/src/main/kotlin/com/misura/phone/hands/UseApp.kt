@@ -541,467 +541,491 @@ class UseApp(
         val use = old?.takeIf { it.session == session && it.pkg == pkg && if (it.ask) norm(it.goal) == norm(goalIn) else show }
         val goal = thing?.let { openGoal(use != null) } ?: goalIn
         if (old != null && use == null) release(old, "not wanted")
-        var resumed = use != null
-        var s = use?.s ?: runCatching { hidden.open(W, H, DPI) }.getOrNull()?.also { opened++ } ?: run { synchronized(lock) { if (added === heard) added = null }; return err("no hidden screen (Shizuku not running?)") }
-        var keep: Parked? = null // set on the two exits that keep the screen open
+        val app = name(pkg)
+        val s = use?.s ?: runCatching { hidden.open(W, H, DPI) }.getOrNull()?.also { opened++ } ?: run { synchronized(lock) { if (added === heard) added = null }; return err("no hidden screen (Shizuku not running?)") }
+        val one = Run(pkg, app, goal, goalIn, thing, show, count, near, session, heard, use, note, s)
         try {
-            if (use != null) { runCatching { hidden.again(s) }; log("use_app $pkg: resumed kind=${use.kind} age_ms=${use.ageMs}") }
-            else {
-                runCatching { hidden.allowNotifications(pkg) }
-                if (!hidden.launch(s, pkg)) return err("could not open $pkg.\nInstalled apps: ${hidden.launchable().joinToString()}")
+            return one.go()
+        } finally {
+            endRun(heard, one.keep, one.s)
+        }
+    }
+
+    /**
+     * One use_app run: what carries from round to round. Its own class so each round compiles to its own method
+     * (work() had reached the JVM method-size limit, 11 Dec); behavior is unchanged. A round's screen ([Look], seen) stays local
+     * to [round], so an earlier frame never becomes the next tap target. The commit gate and parked screens stay on [UseApp].
+     */
+    private inner class Run(
+        val pkg: String, val app: String, val goal: String, val goalIn: String, val thing: Pair<String, String?>?, val show: Boolean, val count: Int?,
+        val near: Near?, val session: String?, val heard: MutableList<String>, val use: Parked?, val note: suspend (String) -> Unit,
+        /** The hidden screen; a recovery can replace it, and the end of the run closes or parks the current one. */
+        var s: DisplaySession,
+    ) {
+        var resumed = use != null
+        var keep: Parked? = null // set on the two exits that keep the screen open
+        fun norm(x: String) = x.lowercase().trim().replace(Regex("\\s+"), " ")
+        val did = (use?.did.orEmpty() + listOfNotNull(use?.let { if (it.ask) "${it.did.size + 1}. the user was asked and answered; the screen is still open where you stopped" else "1. the app is still open on the page where the things were recorded" })).toMutableList()
+        var told = 0
+        val found = mutableListOf<String>() // what it wrote down on the way: goes back even when it runs out of actions
+        val things = mutableListOf<Thing>()
+        // Whatever ends the run carries what it recorded.
+        fun out(o: JsonObject) = withItems(o, things, near, app, pkg)
+        var confused = 0
+        var deadline = 0L // set in go() after the launch, as before the split: starting the app takes none of the budget (Codex review)
+        fun late() = System.nanoTime() > deadline
+        // First line = what the step line shows (short, plain); the rest is for the model only. Recorded things go with it.
+        fun gaveUp(first: String) = out(err("$first\n" + (if (found.isEmpty()) "" else "Found so far: ${found.joinToString("; ")}\n") + "Last: ${did.takeLast(3).joinToString("; ")}"))
+        fun ms(from: Long) = (System.nanoTime() - from) / 1_000_000
+        /** A failed record's reason for the log: the words before its colon only, never screen words. */
+        fun why(r: String) = if (r.startsWith("recorded")) "" else " why=" + when {
+            r == CUT_OFF -> "cut"; "no such element" in r -> "no_element"; "needs title" in r -> "no_title"; "not part of one thing" in r -> "not_one_thing"
+            "exactly as shown" in r -> "words_not_on_tile"; r.startsWith("already recorded") -> "already"; "recorded already" in r -> "full"; "enough" in r -> "enough"; else -> "other" }
+        /** Records one thing from the frame [root] (read just now, also the one the photo is cut from). Facts come off the screen, not from the model. */
+        suspend fun recordItem(c: ToolCall, root: UiNode, seen: List<Seen>, lap: (String, Long) -> Unit): String {
+            val e = (c.args["i"] as? JsonPrimitive)?.intOrNull?.let(seen::getOrNull) ?: return "no such element"
+            val title = c.args.str("title") ?: return "not recorded: item needs title"
+            val price = c.args.str("price")
+            var tt = System.nanoTime()
+            val (tile, photo) = (photoOf(root, e.bounds, W, H) ?: return "not recorded: element ${e.index} is not part of one thing; pass an element inside it").also { lap("photoOf", tt) }
+            tt = System.nanoTime()
+            val also = if (stillShows(root, e.bounds, e.words)) e.words else ""
+            val onT = onTile(root, tile, title, also) && (price == null || onTile(root, tile, price, also)); lap("onTile", tt)
+            // Geometry only (numbers, never words): where the thing was pointed at and the tile it was checked against (trace, 11 Dec).
+            if (!onT) log("use_app item refused target=${e.bounds.joinToString(",")} tile=${tile.joinToString(",")} pointed=${also.isNotEmpty()}")
+            if (!onT) return "not recorded: use the title and price exactly as shown on screen for element ${e.index}. That thing shows: ${tileText(root, tile, also)}"
+            if (photo == null && photoCutOff(root, e.bounds, W, H)) return CUT_OFF
+            // Two different listings can share title and price, so the same thing is title + price + detail. Seen again, the
+            // earlier one stays as it is (and so does its photo file) and the model is told (Codex P2).
+            val detail = c.args.str("detail")?.take(80)
+            if (things.any { it.title == title && it.price == price && it.detail == detail }) return "already recorded: $title"
+            if (things.size >= MAX_ITEMS) return "not recorded: $MAX_ITEMS things are recorded already"
+            val id = UUID.randomUUID().toString()
+            tt = System.nanoTime()
+            val jpg = if (photo != null && filesDir != null) hidden.grab(s, photo, 900) else null; lap("grab", tt)
+            tt = System.nanoTime()
+            val file = jpg?.let { File(filesDir, "items").apply { mkdirs() }.resolve("$id.jpg").also { f -> f.writeBytes(StorageCipher.shared.encrypt(it)) } }; lap("write", tt)
+            // What the screen shows of the title (flatten's words), uncut by the model: a later card tap opens the thing by those words.
+            val tileWords = seen.filter { w -> w.bounds[0] >= tile[0] && w.bounds[1] >= tile[1] && w.bounds[2] <= tile[2] && w.bounds[3] <= tile[3] }.flatMap { it.words.split(" / ") }
+            val full = tileWords.filter { norm(it).contains(norm(title)) }.maxByOrNull { it.length } ?: title
+            filesDir?.let { d -> File(d, "items").apply { mkdirs() }.resolve("$id.json").writeText(StorageCipher.shared.encrypt(buildJsonObject { put("title", full); price?.let { put("price", it) } }.toString())) }
+            // The distance comes off this tile's own words, never the model's text; none or two different ones = unknown.
+            // Read from the same fresh frame as the tile (the model's older screen can have reflowed: Codex P2), title words left out
+            // ("Pool 25 m" is a name, not how far it is); only the title is cut, a line "Gym · 400 m" keeps its distance (Codex P2).
+            val fresh = flatten(root, W, H).filter { w -> w.bounds[0] >= tile[0] && w.bounds[1] >= tile[1] && w.bounds[2] <= tile[2] && w.bounds[3] <= tile[3] }.flatMap { it.words.split(" / ") }
+            things += Thing(id, title, price, detail, file?.absolutePath, if (DISTANCE.containsMatchIn(title)) null else tileDistance(fresh.map { it.replace(title, " ", ignoreCase = true) }))
+            return "recorded item: $title"
+        }
+        /**
+         * An item refused only because its photo is cut off: the code scrolls that tile into view itself (a swipe inside the list, never a tap)
+         * and records it, at most twice. It finds the thing again by its exact title on one tile; none or several, or new words from the user,
+         * or the budget gone: the refusal stands and the model is told to scroll.
+         * ponytail: a title shown on two tiles, or reworded by the model, is left to the model; match by tile position if that is common.
+         */
+        suspend fun recordScrolled(c: ToolCall, first: UiNode, shown: Int): String {
+            val title = c.args.str("title") ?: return CUT_OFF
+            val price = c.args.str("price"); val detail = c.args.str("detail")?.take(80)
+            if (things.any { it.title == title && it.price == price && it.detail == detail }) return "already recorded: $title"
+            var root = first; var px = 0; val t0 = System.nanoTime()
+            fun done(r: String, tries: Int): String { log("use_app $pkg: scroll repair attempts=$tries px=$px ms=${ms(t0)} recorded=${things.size}/${count ?: 0}"); return r }
+            for (tries in 0..2) {
+                val seen = flatten(root, W, H)
+                fun norm(x: String) = x.lowercase().trim().replace(Regex("\\s+"), " ")
+                // Same rule recording uses (onTile): the model may name a long title by its first words; several tiles = left to the model below.
+                val hits = seen.filter { e -> e.words.split(" / ").any { norm(it).contains(norm(title)) } && photoOf(root, e.bounds, W, H) != null }
+                // ponytail: the match is unique on the current screen only. A second listing with the same title and price scrolling in while the
+                // first scrolls out would lend its photo (same facts, wrong twin's picture). Upgrade: require the tile to have moved by about the swipe distance.
+                val tiles = hits.mapNotNull { photoOf(root, it.bounds, W, H)?.first?.toList() }.distinct()
+                if (tiles.size != 1) return done(CUT_OFF, tries)
+                val e = hits.first()
+                val args = buildJsonObject { c.args.forEach { (k, v) -> put(k, v) }; put("i", e.index) }
+                val r = recordItem(ToolCall(c.id, c.name, args), root, seen) { _, _ -> }
+                if (r != CUT_OFF || tries == 2) return done(r, tries)
+                val nudge = nudgeFor(root, e.bounds, W, H) ?: return done(CUT_OFF, tries)
+                if (late() || synchronized(lock) { heard.size > shown }) return done(CUT_OFF, tries)
+                HiddenInput.swipe(s, nudge.x, nudge.y1, nudge.x, nudge.y2); px += kotlin.math.abs(nudge.dy)
+                delay(SETTLE_MS)
+                root = ScreenReader.read(s) ?: return done(CUT_OFF, tries + 1)
             }
-            val app = name(pkg)
-            val did = (use?.did.orEmpty() + listOfNotNull(use?.let { if (it.ask) "${it.did.size + 1}. the user was asked and answered; the screen is still open where you stopped" else "1. the app is still open on the page where the things were recorded" })).toMutableList()
-            var told = 0
-            val found = mutableListOf<String>() // what it wrote down on the way: goes back even when it runs out of actions
-            val things = mutableListOf<Thing>()
+            return CUT_OFF
+        }
+        /** A run that recorded things leaves its screen open on that page: a tap on a card goes on from there. */
+        fun keepItems() { if (!show) keep = Parked(s, pkg, goal, false, emptyList(), session) }
+        /** The asked number is recorded: the run ends as a normal success without another model call. Once the user has said anything into this run the asked number may be stale ("find five instead"), so then only the model ends it. */
+        fun enough(seenWords: Int): JsonObject? =
+            if (collectOf(count, near) != null && things.size >= collectOf(count, near)!! && !heardMore(heard, seenWords) && synchronized(lock) { heard.isEmpty() }) keepItems().let { out(buildJsonObject { put("result", "recorded ${things.size} thing${if (things.size == 1) "" else "s"}"); put("actions", did.size) }) } else null
+        /** The asked number still stands: it stops applying once the user has said anything into this run. */
+        fun counting() = collectOf(count, near) != null && synchronized(lock) { heard.isEmpty() }
+        /** Only item calls in one reply: all of them are recorded against one fresh frame, one line each. Null = go on with the next round. (Its own function: work() is at the JVM method-size limit.) */
+        suspend fun recordAll(calls: List<ToolCall>, look: Look, seen: List<Seen>, words: List<String>, screenMs: Long, modelMs: Long, nodes: Int, tok: String): JsonObject? {
+            val tr = System.nanoTime()
+            val root = ScreenReader.read(s) ?: look.root
+            val rereadMs = ms(tr)
+            val results = arrayOfNulls<String>(calls.size)
+            // With a count, only the first calls (the model's order) that still fit are looked at; the rest are told we have enough.
+            var room = if (counting()) maxOf(0, collectOf(count, near)!! - things.size) else Int.MAX_VALUE
+            val mine = calls.indices.filter { room-- > 0 }
+            calls.indices.filter { it !in mine }.forEach { results[it] = "not recorded: already have enough" }
+            val start = things.size; val made = mutableListOf<Pair<Int, Thing>>(); var scrolled = false
+            fun grew(k: Int, before: Int) { if (things.size > before) made += k to things.last() }
+            // Whatever is fully visible goes first; the cut-off ones then scroll into view one by one, each against a fresh read.
+            mine.forEach { k ->
+                val ic = calls[k]
+                note("$app: saving ${ic.args.str("title").orEmpty().take(30)}")
+                val ta = System.nanoTime(); val parts = StringBuilder(); val before = things.size
+                results[k] = recordItem(ic, root, seen) { what, from -> parts.append(" $what=${ms(from)}ms") }
+                grew(k, before)
+                log("use_app $pkg #${did.size + k + 1}: item${if (k == 0) " screen=${screenMs}ms model=${modelMs}ms reread=${rereadMs}ms nodes=$nodes lines=${seen.size}$tok" else " (same round)"} act=${ms(ta)}ms$parts${why(results[k]!!)} recorded=${things.size}/${count ?: 0}")
+            }
+            mine.forEach { k ->
+                if (results[k] == CUT_OFF && !(counting() && things.size >= collectOf(count, near)!!)) {
+                    val before = things.size; scrolled = true
+                    results[k] = recordScrolled(calls[k], ScreenReader.read(s) ?: root, words.size)
+                    grew(k, before)
+                }
+            }
+            // Stored in the model's call order, whichever pass recorded each.
+            while (things.size > start) things.removeAt(things.size - 1)
+            things += made.sortedBy { it.first }.map { it.second }
+            results.forEach { did += "${did.size + 1}. $it" }
+            enough(words.size)?.let { return it }
+            // Only recorded: the screen did not change, unless a cut-off one was scrolled into view.
+            if (scrolled) delay(SETTLE_MS)
+            return null
+        }
+        var backed = false; var relaunched = false; var scrolledFrom: String? = null; var scrolledUp = false
+        // A scroll that moved nothing: that direction is taken away while this exact screen stays (words + places), the other one stays.
+        // Any change on screen (a tap, the other direction, late loading) gives it back. Never a reason to call done.
+        // Both directions are kept (Codex review): with only the last one, a static page let the model alternate down/up to the step limit.
+        val stuck = mutableSetOf<Boolean>(); var stuckAt: String? = null // true = up moved nothing, false = down
+        fun unstick(now: String, seen: List<Seen>? = null) { seen?.let { flat.check(it, did) }; if (stuck.isNotEmpty() && now != stuckAt) { stuck.clear(); stuckAt = null } }
+        fun fingerprint(seen: List<Seen>) = seen.joinToString("\n") { x -> x.words + x.bounds.toList() }
+        // A tap the model already made on this exact screen (same words in the same places, same element): it is told so, once per repeat.
+        // A sports-club app's filter sheet (23 Nov) was opened and confirmed unchanged ten times until the steps ran out. A hint, never a stop:
+        // a retry or a second look can be right, and the model decides; only a third same tap is not made. Only taps that went through count.
+        // ponytail: taps only; a loop made of back/enter/scroll, or a screen whose words never settle (a live map), is not caught.
+        // The screen is the one the model saw when it chose (a sibling may change before the tap lands: the line says "looked the same", Codex review).
+        val tappedAt = mutableMapOf<String, List<Int>>(); val refused = mutableSetOf<String>(); var repeats = 0
+        var deletedHere = false // a delete in this run, before batched steps write their history
+        // Steps (speed, 22 Nov): the rest of a steps call, run as rounds without a model call. Bound to what the model knew when it
+        // planned them ([plannedWith] = words heard then); any stop clears them and the model sees the screen there (Codex audit).
+        val queue = ArrayDeque<JsonObject>(); var plannedWith = 0; var stepNo = 0; var stepsTotal = 0; var modelRounds = 0; var lateNudged = false
+        fun stopSteps(why: String) { if (queue.isNotEmpty()) { did += "${did.size + 1}. steps stopped before step ${stepNo + 1} of $stepsTotal: $why; the remaining ${queue.size} were not run"; queue.clear() } }
+
+        suspend fun go(): JsonObject {
+        if (use != null) { runCatching { hidden.again(s) }; log("use_app $pkg: resumed kind=${use.kind} age_ms=${use.ageMs}") }
+        else {
+            runCatching { hidden.allowNotifications(pkg) }
+            if (!hidden.launch(s, pkg)) return err("could not open $pkg.\nInstalled apps: ${hidden.launchable().joinToString()}")
+        }
             // ponytail: photos of shown items older than a week disappear from old threads; fine for now, keep them with their thread if it matters.
             dropOldItemPhotos()
-            // Whatever ends the run carries what it recorded.
-            fun out(o: JsonObject) = withItems(o, things, near, app, pkg)
-            var confused = 0
-            val deadline = System.nanoTime() + budgetMs * 1_000_000
-            fun late() = System.nanoTime() > deadline
-            // First line = what the step line shows (short, plain); the rest is for the model only. Recorded things go with it.
-            fun gaveUp(first: String) = out(err("$first\n" + (if (found.isEmpty()) "" else "Found so far: ${found.joinToString("; ")}\n") + "Last: ${did.takeLast(3).joinToString("; ")}"))
-            fun ms(from: Long) = (System.nanoTime() - from) / 1_000_000
-            /** A failed record's reason for the log: the words before its colon only, never screen words. */
-            fun why(r: String) = if (r.startsWith("recorded")) "" else " why=" + when {
-                r == CUT_OFF -> "cut"; "no such element" in r -> "no_element"; "needs title" in r -> "no_title"; "not part of one thing" in r -> "not_one_thing"
-                "exactly as shown" in r -> "words_not_on_tile"; r.startsWith("already recorded") -> "already"; "recorded already" in r -> "full"; "enough" in r -> "enough"; else -> "other" }
-            /** Records one thing from the frame [root] (read just now, also the one the photo is cut from). Facts come off the screen, not from the model. */
-            suspend fun recordItem(c: ToolCall, root: UiNode, seen: List<Seen>, lap: (String, Long) -> Unit): String {
-                val e = (c.args["i"] as? JsonPrimitive)?.intOrNull?.let(seen::getOrNull) ?: return "no such element"
-                val title = c.args.str("title") ?: return "not recorded: item needs title"
-                val price = c.args.str("price")
-                var tt = System.nanoTime()
-                val (tile, photo) = (photoOf(root, e.bounds, W, H) ?: return "not recorded: element ${e.index} is not part of one thing; pass an element inside it").also { lap("photoOf", tt) }
-                tt = System.nanoTime()
-                val also = if (stillShows(root, e.bounds, e.words)) e.words else ""
-                val onT = onTile(root, tile, title, also) && (price == null || onTile(root, tile, price, also)); lap("onTile", tt)
-                // Geometry only (numbers, never words): where the thing was pointed at and the tile it was checked against (trace, 11 Dec).
-                if (!onT) log("use_app item refused target=${e.bounds.joinToString(",")} tile=${tile.joinToString(",")} pointed=${also.isNotEmpty()}")
-                if (!onT) return "not recorded: use the title and price exactly as shown on screen for element ${e.index}. That thing shows: ${tileText(root, tile, also)}"
-                if (photo == null && photoCutOff(root, e.bounds, W, H)) return CUT_OFF
-                // Two different listings can share title and price, so the same thing is title + price + detail. Seen again, the
-                // earlier one stays as it is (and so does its photo file) and the model is told (Codex P2).
-                val detail = c.args.str("detail")?.take(80)
-                if (things.any { it.title == title && it.price == price && it.detail == detail }) return "already recorded: $title"
-                if (things.size >= MAX_ITEMS) return "not recorded: $MAX_ITEMS things are recorded already"
-                val id = UUID.randomUUID().toString()
-                tt = System.nanoTime()
-                val jpg = if (photo != null && filesDir != null) hidden.grab(s, photo, 900) else null; lap("grab", tt)
-                tt = System.nanoTime()
-                val file = jpg?.let { File(filesDir, "items").apply { mkdirs() }.resolve("$id.jpg").also { f -> f.writeBytes(StorageCipher.shared.encrypt(it)) } }; lap("write", tt)
-                // What the screen shows of the title (flatten's words), uncut by the model: a later card tap opens the thing by those words.
-                val tileWords = seen.filter { w -> w.bounds[0] >= tile[0] && w.bounds[1] >= tile[1] && w.bounds[2] <= tile[2] && w.bounds[3] <= tile[3] }.flatMap { it.words.split(" / ") }
-                val full = tileWords.filter { norm(it).contains(norm(title)) }.maxByOrNull { it.length } ?: title
-                filesDir?.let { d -> File(d, "items").apply { mkdirs() }.resolve("$id.json").writeText(StorageCipher.shared.encrypt(buildJsonObject { put("title", full); price?.let { put("price", it) } }.toString())) }
-                // The distance comes off this tile's own words, never the model's text; none or two different ones = unknown.
-                // Read from the same fresh frame as the tile (the model's older screen can have reflowed: Codex P2), title words left out
-                // ("Pool 25 m" is a name, not how far it is); only the title is cut, a line "Gym · 400 m" keeps its distance (Codex P2).
-                val fresh = flatten(root, W, H).filter { w -> w.bounds[0] >= tile[0] && w.bounds[1] >= tile[1] && w.bounds[2] <= tile[2] && w.bounds[3] <= tile[3] }.flatMap { it.words.split(" / ") }
-                things += Thing(id, title, price, detail, file?.absolutePath, if (DISTANCE.containsMatchIn(title)) null else tileDistance(fresh.map { it.replace(title, " ", ignoreCase = true) }))
-                return "recorded item: $title"
-            }
-            /**
-             * An item refused only because its photo is cut off: the code scrolls that tile into view itself (a swipe inside the list, never a tap)
-             * and records it, at most twice. It finds the thing again by its exact title on one tile; none or several, or new words from the user,
-             * or the budget gone: the refusal stands and the model is told to scroll.
-             * ponytail: a title shown on two tiles, or reworded by the model, is left to the model; match by tile position if that is common.
-             */
-            suspend fun recordScrolled(c: ToolCall, first: UiNode, shown: Int): String {
-                val title = c.args.str("title") ?: return CUT_OFF
-                val price = c.args.str("price"); val detail = c.args.str("detail")?.take(80)
-                if (things.any { it.title == title && it.price == price && it.detail == detail }) return "already recorded: $title"
-                var root = first; var px = 0; val t0 = System.nanoTime()
-                fun done(r: String, tries: Int): String { log("use_app $pkg: scroll repair attempts=$tries px=$px ms=${ms(t0)} recorded=${things.size}/${count ?: 0}"); return r }
-                for (tries in 0..2) {
-                    val seen = flatten(root, W, H)
-                    fun norm(x: String) = x.lowercase().trim().replace(Regex("\\s+"), " ")
-                    // Same rule recording uses (onTile): the model may name a long title by its first words; several tiles = left to the model below.
-                    val hits = seen.filter { e -> e.words.split(" / ").any { norm(it).contains(norm(title)) } && photoOf(root, e.bounds, W, H) != null }
-                    // ponytail: the match is unique on the current screen only. A second listing with the same title and price scrolling in while the
-                    // first scrolls out would lend its photo (same facts, wrong twin's picture). Upgrade: require the tile to have moved by about the swipe distance.
-                    val tiles = hits.mapNotNull { photoOf(root, it.bounds, W, H)?.first?.toList() }.distinct()
-                    if (tiles.size != 1) return done(CUT_OFF, tries)
-                    val e = hits.first()
-                    val args = buildJsonObject { c.args.forEach { (k, v) -> put(k, v) }; put("i", e.index) }
-                    val r = recordItem(ToolCall(c.id, c.name, args), root, seen) { _, _ -> }
-                    if (r != CUT_OFF || tries == 2) return done(r, tries)
-                    val nudge = nudgeFor(root, e.bounds, W, H) ?: return done(CUT_OFF, tries)
-                    if (late() || synchronized(lock) { heard.size > shown }) return done(CUT_OFF, tries)
-                    HiddenInput.swipe(s, nudge.x, nudge.y1, nudge.x, nudge.y2); px += kotlin.math.abs(nudge.dy)
-                    delay(SETTLE_MS)
-                    root = ScreenReader.read(s) ?: return done(CUT_OFF, tries + 1)
-                }
-                return CUT_OFF
-            }
-            /** A run that recorded things leaves its screen open on that page: a tap on a card goes on from there. */
-            fun keepItems() { if (!show) keep = Parked(s, pkg, goal, false, emptyList(), session) }
-            /** The asked number is recorded: the run ends as a normal success without another model call. Once the user has said anything into this run the asked number may be stale ("find five instead"), so then only the model ends it. */
-            fun enough(seenWords: Int): JsonObject? =
-                if (collectOf(count, near) != null && things.size >= collectOf(count, near)!! && !heardMore(heard, seenWords) && synchronized(lock) { heard.isEmpty() }) keepItems().let { out(buildJsonObject { put("result", "recorded ${things.size} thing${if (things.size == 1) "" else "s"}"); put("actions", did.size) }) } else null
-            /** The asked number still stands: it stops applying once the user has said anything into this run. */
-            fun counting() = collectOf(count, near) != null && synchronized(lock) { heard.isEmpty() }
-            /** Only item calls in one reply: all of them are recorded against one fresh frame, one line each. Null = go on with the next round. (Its own function: work() is at the JVM method-size limit.) */
-            suspend fun recordAll(calls: List<ToolCall>, look: Look, seen: List<Seen>, words: List<String>, screenMs: Long, modelMs: Long, nodes: Int, tok: String): JsonObject? {
-                val tr = System.nanoTime()
-                val root = ScreenReader.read(s) ?: look.root
-                val rereadMs = ms(tr)
-                val results = arrayOfNulls<String>(calls.size)
-                // With a count, only the first calls (the model's order) that still fit are looked at; the rest are told we have enough.
-                var room = if (counting()) maxOf(0, collectOf(count, near)!! - things.size) else Int.MAX_VALUE
-                val mine = calls.indices.filter { room-- > 0 }
-                calls.indices.filter { it !in mine }.forEach { results[it] = "not recorded: already have enough" }
-                val start = things.size; val made = mutableListOf<Pair<Int, Thing>>(); var scrolled = false
-                fun grew(k: Int, before: Int) { if (things.size > before) made += k to things.last() }
-                // Whatever is fully visible goes first; the cut-off ones then scroll into view one by one, each against a fresh read.
-                mine.forEach { k ->
-                    val ic = calls[k]
-                    note("$app: saving ${ic.args.str("title").orEmpty().take(30)}")
-                    val ta = System.nanoTime(); val parts = StringBuilder(); val before = things.size
-                    results[k] = recordItem(ic, root, seen) { what, from -> parts.append(" $what=${ms(from)}ms") }
-                    grew(k, before)
-                    log("use_app $pkg #${did.size + k + 1}: item${if (k == 0) " screen=${screenMs}ms model=${modelMs}ms reread=${rereadMs}ms nodes=$nodes lines=${seen.size}$tok" else " (same round)"} act=${ms(ta)}ms$parts${why(results[k]!!)} recorded=${things.size}/${count ?: 0}")
-                }
-                mine.forEach { k ->
-                    if (results[k] == CUT_OFF && !(counting() && things.size >= collectOf(count, near)!!)) {
-                        val before = things.size; scrolled = true
-                        results[k] = recordScrolled(calls[k], ScreenReader.read(s) ?: root, words.size)
-                        grew(k, before)
-                    }
-                }
-                // Stored in the model's call order, whichever pass recorded each.
-                while (things.size > start) things.removeAt(things.size - 1)
-                things += made.sortedBy { it.first }.map { it.second }
-                results.forEach { did += "${did.size + 1}. $it" }
-                enough(words.size)?.let { return it }
-                // Only recorded: the screen did not change, unless a cut-off one was scrolled into view.
-                if (scrolled) delay(SETTLE_MS)
-                return null
-            }
-            var backed = false; var relaunched = false; var scrolledFrom: String? = null; var scrolledUp = false
-            // A scroll that moved nothing: that direction is taken away while this exact screen stays (words + places), the other one stays.
-            // Any change on screen (a tap, the other direction, late loading) gives it back. Never a reason to call done.
-            // Both directions are kept (Codex review): with only the last one, a static page let the model alternate down/up to the step limit.
-            val stuck = mutableSetOf<Boolean>(); var stuckAt: String? = null // true = up moved nothing, false = down
-            fun unstick(now: String, seen: List<Seen>? = null) { seen?.let { flat.check(it, did) }; if (stuck.isNotEmpty() && now != stuckAt) { stuck.clear(); stuckAt = null } }
-            fun fingerprint(seen: List<Seen>) = seen.joinToString("\n") { x -> x.words + x.bounds.toList() }
-            // A tap the model already made on this exact screen (same words in the same places, same element): it is told so, once per repeat.
-            // A sports-club app's filter sheet (23 Nov) was opened and confirmed unchanged ten times until the steps ran out. A hint, never a stop:
-            // a retry or a second look can be right, and the model decides; only a third same tap is not made. Only taps that went through count.
-            // ponytail: taps only; a loop made of back/enter/scroll, or a screen whose words never settle (a live map), is not caught.
-            // The screen is the one the model saw when it chose (a sibling may change before the tap lands: the line says "looked the same", Codex review).
-            val tappedAt = mutableMapOf<String, List<Int>>(); val refused = mutableSetOf<String>(); var repeats = 0
-            var deletedHere = false // a delete in this run, before batched steps write their history
-            // Steps (speed, 22 Nov): the rest of a steps call, run as rounds without a model call. Bound to what the model knew when it
-            // planned them ([plannedWith] = words heard then); any stop clears them and the model sees the screen there (Codex audit).
-            val queue = ArrayDeque<JsonObject>(); var plannedWith = 0; var stepNo = 0; var stepsTotal = 0; var modelRounds = 0; var lateNudged = false
-            fun stopSteps(why: String) { if (queue.isNotEmpty()) { did += "${did.size + 1}. steps stopped before step ${stepNo + 1} of $stepsTotal: $why; the remaining ${queue.size} were not run"; queue.clear() } }
+            deadline = System.nanoTime() + budgetMs * 1_000_000
             budget = StepBudget(maxActions, ceiling)
-            repeat(ceiling) { n ->
-                if (!budget.step(n, things.size + found.size)) return gaveUp(budget.out(n, repeats))
-                if (late()) return gaveUp("took too long")
-                if (queue.isNotEmpty() && synchronized(lock) { heard.size } > plannedWith) stopSteps("the user said something new")
-                val t0 = System.nanoTime()
-                var l0: Look? = screen(s, tries = if (backed || resumed) 10 else 50)
-                // Cleared before any automatic back or reopen below: a recovery is never followed by steps planned for another screen.
-                if (l0 == null) stopSteps("the screen could not be read")
-                if (l0 == null && resumed) {
-                    // The parked screen is gone or unreadable: open the app afresh in this run, from the start (what the earlier run did is gone with it).
-                    resumed = false; did.clear(); runCatching { hidden.close(s) }
-                    s = runCatching { hidden.open(W, H, DPI) }.getOrNull()?.also { opened++ } ?: return err("no hidden screen (Shizuku not running?)")
-                    runCatching { hidden.allowNotifications(pkg) }
-                    if (!hidden.launch(s, pkg)) return err("could not open $pkg.\nInstalled apps: ${hidden.launchable().joinToString()}")
-                    l0 = screen(s)
-                } else if (l0 == null && backed) {
-                    // The model pressed back on the app's first screen and that closed it: open it again, once per run.
-                    if (!relaunched) { relaunched = true; if (hidden.launch(s, pkg)) { did += "${did.size + 1}. back closed the app; it was opened again at its start"; l0 = screen(s) } }
-                } else if (l0 == null) {
-                    // No readable screen usually means a system prompt (a permission question) is covering the app: back closes it, once.
-                    hidden.key(s, 4); did += "${did.size + 1}. a system prompt covered the app; pressed back to close it"; l0 = screen(s, tries = 15)
-                }
-                var look = l0 ?: return err("the app's screen can't be read (${ScreenReader.describe(s.displayId)})")
-                backed = false; resumed = false
-                // A queued step finds its element on the screen as it is now (a new page may still be loading: up to 3 s, inside the budget).
-                // The frame it was found on is the one the round acts on, so the element number and the fresh tap check agree (Codex P1).
-                var queued: ToolCall? = null
-                if (queue.isNotEmpty()) {
-                    val (frame, got) = awaitStep(s, queue.first(), look, minOf(System.nanoTime() + STEP_WAIT_MS * 1_000_000, deadline)) { synchronized(lock) { heard.size } > plannedWith }
-                    look = frame
-                    if (got is ToolCall) { queued = got; queue.removeFirst(); stepNo++ } else { stopSteps(got as String); if (got == UNREADABLE) return@repeat } // a fresh read (and its recovery) first, never the model on an old frame (Codex review)
-                }
-                val seen = look.seen
-                // A scroll that left the same words in the same places moved nothing (words alone: a list of same-named tiles looked stuck, Codex P2): say so, or the model scrolls on to the end of its steps.
-                val onScreen = fingerprint(seen)
-                unstick(onScreen, seen)
-                scrolledFrom?.let {
-                    if (it == onScreen) {
-                        stuck += scrolledUp; stuckAt = onScreen
-                        did[did.lastIndex] = did.last() + scrollOff(stuck.size == 2, scrolledUp)
-                    }
-                    scrolledFrom = null
-                }
-                val screenMs = ms(t0); val nodes = look.root.count { true }
-                val words = synchronized(lock) { heard.toList() }
-                if (words.size > told) { told = words.size; note("$app: got it, adjusting") }
-                // The hand didn't know its budget and spent it all on filters with the results in sight (24 Nov): it sees the steps left, and the
-                // nudge also comes once when 2/5 of them are left with nothing recorded (live: a nudge at 5 left came too late to collect).
-                // Once, on a real model call: a round run from queued steps sends no prompt (Codex review P2).
-                val lateNudge = things.isEmpty() && !lateNudged && budget.left(n) <= maxActions * 2 / 5 // 10 of 25: room left to collect after it
-                val user = handPrompt(goal, thing, count, words, did, things.isEmpty() && ((modelRounds + 1) in NUDGE_ROUNDS || lateNudge), seen, near?.line(), budget.left(n), collectOf(count, near))
-                if (queued == null && lateNudge) lateNudged = true
-                if (late()) return gaveUp("took too long")
-                val t1 = System.nanoTime()
-                val turns = listOf(Turn("user", buildJsonObject { put("role", "user"); put("parts", buildJsonArray { add(buildJsonObject { put("text", user) }) }) }))
-                var reply: BrainReply? = if (queued != null) BrainReply.Calls(buildJsonObject {}, listOf(queued)) else null
-                // The nudges count model calls, not rounds: queued steps take rounds without one (Codex audit P3).
-                if (queued == null) modelRounds++
-                // A network blip is tried once more after 1.5 s; no reply in time ends the run; sign-in and 4xx errors are not blips ([askHand]).
-                if (queued == null) askHand { withTimeoutOrNull((deadline - System.nanoTime()) / 1_000_000 + SAFETY_MS / 2) { brain.next(PROMPT, turns, actionsFor(stuck) + listOfNotNull(AREA.takeIf { near != null })) } }
-                    .let { (r, why) -> why?.let { return gaveUp(it) }; reply = r }
-                if (reply == null) return gaveUp("took too long")
-                val calls = (reply as? BrainReply.Calls)?.calls.orEmpty()
-                // The model call can run past the budget: a reply that arrives late acts on nothing. Recording things only reads, so those stay.
-                if (late()) {
-                    val tr = System.nanoTime()
-                    val root = if (calls.any { it.name == "item" }) ScreenReader.read(s) ?: look.root else look.root
-                    calls.filter { it.name == "item" }.forEach { ic -> did += "${did.size + 1}. " + recordItem(ic, root, seen) { _, _ -> } }
-                    log("use_app $pkg: late reply, nothing done but ${calls.count { it.name == "item" }} item(s) reread=${ms(tr)}ms")
-                    return gaveUp("took too long")
-                }
-                val modelMs = if (queued != null) 0L else ms(t1)
-                val tok = if (queued != null) " step=$stepNo/$stepsTotal" else reply?.usage?.let { " ${it.line()}" }.orEmpty()
-                val first = calls.firstOrNull()
-                // A steps call runs its first action now, on this screen (the one the model saw), and queues the rest.
-                val fromSteps = first?.name == "steps"
-                val c = if (fromSteps) when (val plan = planSteps(first!!.args, seen, look.root)) {
-                    is String -> { did += "${did.size + 1}. not done: $plan"; return@repeat }
-                    else -> { val (call, rest) = plan as Pair<ToolCall, List<JsonObject>>; queue.clear(); queue.addAll(rest); plannedWith = words.size; stepNo = 1; stepsTotal = rest.size + 1; call }
-                } else first
-                val batched = queued != null || fromSteps
-                if (c == null) { log("use_app $pkg #${did.size + 1}: text reply screen=${screenMs}ms model=${modelMs}ms$tok"); if (++confused >= 3) return err("the model stopped acting"); did += "${did.size + 1}. (you answered in text; call a tool)"; return@repeat }
-                // Only item calls in one reply: all of them are recorded against one fresh frame, one line each.
-                if (calls.size > 1 && calls.all { it.name == "item" }) { recordAll(calls, look, seen, words, screenMs, modelMs, nodes, tok)?.let { return it }; return@repeat }
-                val t2 = System.nanoTime(); val split = StringBuilder(); var scrolledOne = false
-                fun el() = c.args["i"].let { (it as? JsonPrimitive)?.intOrNull }?.let(seen::getOrNull)
-                /**
-                 * The commit gate for one tap or Enter whose words say it sends, pays or books. [target] = the element acted on
-                 * (null: Enter with several fields filled). Returns null = go ahead now (a yes was used up); a String = told to the model,
-                 * nothing done; a JsonObject = the run ends with it (an error, or the question card).
-                 */
-                suspend fun gated(label: String, target: Seen?, what: String): Any? {
-                    // Steps never pass the approval gate: refused here, before any yes is looked at, used or asked for (Codex audit P1).
-                    if (batched) { queue.clear(); return "not done: this ${what.substringBefore(' ')} sends, pays or books, which never runs inside steps (any later steps were not run). Do it as its own action" }
-                    // The model took seconds to answer: judge the screen as it is now, not as it was (Codex P1). The element, the
-                    // typed words and the chat name must all still be where the model saw them.
-                    // The whole screen, not the model's first 150 lines: a field further down still counts (Codex browser audit).
-                    val now = screen(s, tries = 5)?.root?.let { flatten(it, W, H, max = Int.MAX_VALUE) } ?: return out(err("the app's screen can't be verified before this ${what.substringBefore(' ')}"))
-                    fun same(x: Seen) = now.firstOrNull { it.words == x.words && it.bounds.contentEquals(x.bounds) && it.editable == x.editable }
-                    if (target != null && same(target) == null) return "the screen changed before the ${what.substringBefore(' ')} on ${target.line}; look again"
-                    // Enter goes where focus is now: a yes for one field is never spent while focus sits in another (Codex review).
-                    if (label == "Enter" && target != null && target.focused && same(target)?.focused != true) return "focus moved before pressing Enter; look again"
-                    // What would go out, read off the screen by code: every filled field (a hint alone is no text), and the chat name the model pointed at.
-                    val fields = now.filter { it.editable && it.text.isNotBlank() }.map { it.text }
-                    // The name must sit in the top tenth of the screen, where an open chat's title is: a message bubble that
-                    // happens to say a name can't stand in for who gets it (Codex P1).
-                    // ponytail: an app that names the recipient lower down gets the "name the chat" reply forever; widen per app if one turns up.
-                    val who = (c.args["to"] as? JsonPrimitive)?.intOrNull?.let(seen::getOrNull)?.let(::same)
-                        ?.takeIf { !it.editable && it.words.isNotBlank() && (it.bounds[1] + it.bounds[3]) / 2 < H / 10 && (target == null || !it.bounds.contentEquals(target.bounds)) }
-                    fun fits(o: CommitGate.Out) = o.text == fields.joinToString("\n") && (o.who.isEmpty() || now.any { it.isTitle(o.who, o.at) })
-                    // New words since the model looked can be a "don't": checked before a yes is used up, so a tap you just
-                    // called off never goes out on the old yes (Codex P1). ponytail: words landing in the few ms between this
-                    // line and the tap are too late, like a "stop" said as a finger comes down.
-                    if (synchronized(lock) { heard.size > words.size }) return "not done: the user said something new, see The user added"
-                    // Reading the screen again took time: past the budget nothing is done and no yes is used up.
-                    if (late()) return gaveUp("took too long")
-                    // A yes covers this goal and this spot on the screen: another goal, or the same words on another row, asks again (Codex audit 21 Nov).
-                    val at = target?.bounds?.toList().orEmpty()
-                    // ...and every word on its row, numbers and times included (a record "101" or "08:30" can be its only name): a list that put
-                    // item B where A's Delete sat asks again (Codex reviews). A ticking countdown on the row therefore asks again too (friction, safe).
-                    // ponytail: an item named only off its row (a detail page under a fixed toolbar Delete) is not told apart; that needs the goal's own words.
-                    val onRow = target?.let { t -> now.filter { !it.editable && it.words.isNotBlank() && it.bounds[1] < t.bounds[3] && it.bounds[3] > t.bounds[1] && !it.bounds.contentEquals(t.bounds) } }.orEmpty().sortedBy { it.bounds[0] }
-                    val row = onRow.joinToString("\n") { it.words }
-                    // The item a delete acts on: the nearest words (not another button) left of the button on its row (two timers side by side name the right one, Codex review).
-                    val item = target?.let { t -> onRow.filter { "] button " !in it.line && it.bounds[2] <= t.bounds[0] }.maxByOrNull { it.bounds[2] } }?.words ?: onRow.firstOrNull { "] button " !in it.line }?.words
-                    if (gate.allows(pkg, label, session, goal = norm(goalIn), at = at, row = row, fits = ::fits)) return null
-                    // One typed text and a send: no card without the chat's name on it. The model is sent back to point at it.
-                    if (fields.size == 1 && who == null) return "not done: this sends a message. Do it again with to = the element in the top bar that shows the open chat's name"
-                    // Every yes is tied to the typed text; with a name, to that chat as well. Nothing typed: the plain question.
-                    // A named chat with one typed text is a message card (label = chat, spoken "go" allowed). With several filled fields the
-                    // name is still bound and shown, but in the line: only a tap answers that card (HomeScreen gives voice to labelled cards).
-                    val out = CommitGate.Out(who?.takeIf { fields.isNotEmpty() }?.words.orEmpty(), who?.takeIf { fields.isNotEmpty() }?.bounds?.toList().orEmpty(), fields.joinToString("\n"))
-                    // The card must not ask about words the user has just corrected.
-                    if (heardMore(heard, words.size)) return "not done: the user said something new, see The user added"
-                    prepareMessage(s, pkg, app, label, target, out, fields)?.let { return it }
-                    val askId = gate.ask(pkg, label, out, session, goal = norm(goalIn), at = at, row = row)
-                    val short = cardWords(label)
-                    keep = Parked(s, pkg, goal, true, did.toList(), session)
-                    return buildJsonObject {
-                        put("stopped", "before $what: the user is being asked. Nothing was done.")
-                        put("askUser", buildJsonObject {
-                            put("id", askId)
-                            // A message: the card shows where it goes and the exact words, like a drafted message. Anything else: the plain question.
-                            // Typed words without a named chat (a form): the question on top, the exact words below, so a yes never covers unseen text.
-                            // No label otherwise: a labelled card can be answered by voice, and a form, a pay or a delete takes a tap (Codex review).
-                            if (out.who.isNotEmpty() && fields.size == 1) { put("label", "$app · ${out.who.take(40)}"); put("line", out.text) }
-                            else put("line", "$app${if (out.who.isNotEmpty()) " · ${out.who.take(40)}" else ""}: $what?" +
-                                // A delete names the thing on its row, so a yes is for that one item.
-                                (if (deleteWord(label) != null) item?.let { " · ${it.take(40)}" } ?: "" else "") +
-                                if (out.text.isNotEmpty()) "\n${out.text}" else "")
-                            put("choices", buildJsonArray { add(JsonPrimitive(short.take(20))); add(JsonPrimitive("Don't")) })
-                        })
-                    }
-                }
-                // A local function so it compiles to its own JVM method: work() sits at the method-size limit. TOO_LATE = the budget ran out.
-                suspend fun scrollOnce(up: Boolean): String {
-                    // The baseline is read now, not taken from before the model call: the app may have moved meanwhile (restored a list
-                    // position, loaded more), and a real move from there must not count as "nothing moved" (Codex review).
-                    val before = ScreenReader.read(s)?.let { fingerprint(flatten(it, W, H)) } ?: return "the screen can't be read right now; look again"
-                    if (late()) return TOO_LATE // the extra read can cross the budget (Codex re-check)
-                    unstick(before)
-                    // Taken away from the tools, but a model can still name it: refused here too, nothing swiped.
-                    if (up in stuck) return "not done: scrolling ${if (up) "up" else "down"} moved nothing on this screen; try ${if (stuck.size == 2) "search" else if (up) "down, search" else "up, search"} or back, or call done if the answer is on screen"
-                    // Only a swipe that went through can prove "nothing moved"; a rejected one must not take the direction away (Codex re-check).
-                    // An unconfirmed swipe proves nothing either way: no "nothing moved" from it, and the model looks before scrolling on.
-                    when (HiddenInput.swipe(s, W / 2, if (up) H / 3 else H * 2 / 3, W / 2, if (up) H * 2 / 3 else H / 3)) {
-                        false -> return "scroll ${if (up) "up" else "down"} did not go through"
-                        null -> return "scroll ${if (up) "up" else "down"}: $UNCONFIRMED, so the page may have moved. Look at the screen before scrolling again"
-                        true -> Unit
-                    }
-                    if (!up && things.isNotEmpty()) near?.let { it.resultScrolls++ }
-                    scrolledFrom = before; scrolledUp = up; return "scrolled ${if (up) "up" else "down"}"
-                }
-                // tapOn and pressEnter are local functions only so they compile to their own JVM methods: work() sits at the method-size limit.
-                // Same contract as gated: a String = told to the model; a JsonObject = the run ends with it.
-                /** One tap on [e], checked against the screen as it is now. */
-                suspend fun tapOn(e: Seen): Any {
-                    val b = e.bounds; val x = (b[0] + b[2]) / 2; val y = (b[1] + b[3]) / 2
-                    // Every tap is checked against the screen as it is now, not only one whose old words already said "Send" (Codex audit
-                    // 21 Nov): a "Preview" can turn into "Submit" while the model thinks, and a wordless button can hold a "Send" child.
-                    // Only the nodes under the tap point are kept (the whole tree is walked: a box can lie outside its parent's).
-                    val here = ScreenReader.under(s, x, y) ?: return "the screen can't be read right now; look again"
-                    val i = here.indexOfLast { it.bounds.contentEquals(b) && it.label() == e.words && it.editable == e.editable }
-                    if (i < 0) return "the screen changed before the tap on ${e.line}; look again"
-                    if (late()) return gaveUp("took too long")
-                    // What takes the tap: the element if it is clickable, else its nearest clickable parent (a plain word inside a "Send" button).
-                    val taker = here.take(i + 1).lastOrNull { it.clickable } ?: here[i]
-                    // A wordless button made of a few parts says what it does through them; a big wordless row (a chat in a list) does not.
-                    // Only when the model picked that wordless control itself, button-high, with a few short words ("Send", "Jetzt senden"):
-                    // a chat row opened by its name, or with a preview like "Buy milk", is not a Buy button (Codex re-check).
-                    // ponytail: button = under 1/12 of the screen high, ≤3 parts of ≤2 words; other wordless controls stay a documented gap.
-                    val buttonHigh = taker.bounds[3] - taker.bounds[1] < H / 12
-                    val inner = if (taker === here[i] && buttonHigh && taker.label().isEmpty()) taker.labelsInside().takeIf { it.size <= 3 }.orEmpty().filter { it.trim().split(Regex("\\s+")).size <= 2 } else emptyList()
-                    // Its own words, the taker's, a small button's inner words, then anything drawn at that spot inside it or on top of it.
-                    fun word(f: (String) -> String?) = (listOf(e.words, taker.label()) + inner).firstOrNull { f(it) != null }
-                        ?: here.drop(i + 1).firstOrNull { f(it.label()) != null }?.label()
-                    // A delete goes without a card once per request; a second one asks (a wrong "the timer" took three timers, 1 Dec).
-                    // ponytail: a delete control with no words or label at all is not counted, like the commit gate's own gap.
-                    val del = word(::deleteWord)
-                    // A delete word decides by the count even next to a commit word ("Delete post"): deleting stays on the phone (Codex review).
-                    val label = if (del != null) del.takeIf { deletedHere || did.any { DELETED in it } } else word(::commitWord)
-                    // The live model ignored the hint (24 Nov, the Filters sheet until the step cap): a third same tap is not made.
-                    val key = "${tapScreen(seen)}\u0000${e.words}${b.toList()}"
-                    // Refused once per tap: the same words can hide progress (a value past the lines the model sees, a list growing below), so
-                    // a model that makes it again after being told gets it (Codex review P2).
-                    val earlier = tappedAt[key].orEmpty()
-                    if (earlier.size >= 2 && refused.add(key)) { repeats++; return "not made: the third same tap on ${e.line} on a same-looking screen (steps ${earlier.joinToString(" and ")}); it changed nothing. Do something else: record what the list shows (a condition you can't see stays unverified), go back, or call done or fail. Only if this tap really makes progress the screen doesn't show, make it again" }
-                    // New words since the model looked can be a "don't" for any tap, not only one behind a card (Codex review, 1 Dec: deletes no longer ask).
-                    if (synchronized(lock) { heard.size > words.size }) return "not done: the user said something new, see The user added"
-                    if (label != null) when (val g = gated(label, e, "tap “${cardWords(label)}”")) { null -> Unit; else -> return g }
-                    val went = HiddenInput.tap(s, x, y)
-                    if (went == false) return if (ScreenReader.permissionQuestion(s.displayId)) PERMISSION_Q else "tap on ${e.line} did not go through"
-                    tappedAt[key] = earlier + (did.size + 1) // an unconfirmed tap may have landed: it counts as made
-                    if (del != null) deletedHere = true
-                    if (went == null) return "tap on ${e.line}: $UNCONFIRMED, so it may have landed. Look at the screen before tapping again" + if (del != null) " $DELETED" else ""
-                    flat.tapped(seen, did)
-                    if (del != null && label == null) return "tapped ${e.line} $DELETED"
-                    val before = earlier.firstOrNull() ?: return "tapped ${e.line}"
-                    repeats++
-                    return "tapped ${e.line}; you made the same tap on a same-looking screen at step $before. If it did not help then, try another route instead of repeating it"
-                }
-                /** Enter, where focus is now. */
-                suspend fun pressEnter(): Any {
-                    // A third Enter on a same-looking screen is not made, once, like a tap (25 Nov: a search box that only lists suggestions,
-                    // Enter pressed seven times at 10-15 s a model call). Made again after being told, it goes through.
-                    val ek = "${tapScreen(seen)}\u0000enter"
-                    val pressed = tappedAt[ek].orEmpty()
-                    if (pressed.size >= 2 && refused.add(ek)) { repeats++; return "not made: the third Enter on a same-looking screen (steps ${pressed.joinToString(" and ")}); it changed nothing. Tap a suggestion or a result instead, or call done or fail. Only if Enter really makes progress the screen doesn't show, press it again" }
-                    // Enter can send what was typed (chat apps set to send on Enter, one-field forms): with words in a field that is
-                    // not a search box it goes through the same gate as a Send tap. A search stays one step.
-                    // The whole screen (a field past the model's 150 lines still counts), and the field that has focus: Enter goes there.
-                    val root = screen(s, tries = 5)?.root ?: return "the screen can't be read right now; look again"
-                    val now = flatten(root, W, H, max = Int.MAX_VALUE)
-                    if (late()) return gaveUp("took too long")
-                    val focus = now.firstOrNull { it.focused }
-                    val typed = now.filter { it.editable && it.text.isNotBlank() && !it.search }
-                    val anyFocus = root.find { it.focused }
-                    // Enter on a focused button presses it: that is a tap, judged by the tap path (commit words, fresh check).
-                    if (anyFocus != null && !anyFocus.editable) return "not done: Enter would press the focused button; tap the element you mean instead"
-                    // Focus in a field that is off screen (not among the lines) is unknown territory: scroll to it first.
-                    if (focus == null && anyFocus != null) return "not done: Enter would go to a field that is off the screen; scroll to it first"
-                    // Typed words on screen but no field has focus: where Enter goes is unknown, so nothing is pressed until a field is
-                    // tapped (Codex re-check). Unknown focus never means harmless.
-                    if (focus == null && typed.isNotEmpty()) return "not done: no field has focus; tap the field Enter is for, then press enter"
-                    // A focused search box searches. Otherwise typed words ask, tied to the focused field; the gate re-checks that focus is still
-                    // there before a yes is spent, so a yes for form A never presses Enter in form B.
-                    if (focus != null && !focus.search && typed.isNotEmpty())
-                        when (val g = gated("Enter", focus, "press Enter")) { null -> Unit; else -> return g }
-                    if (!hidden.key(s, 66)) return PERMISSION_Q
-                    tappedAt[ek] = pressed + (did.size + 1); return "pressed enter"
-                }
-                // What the step line says right now, in plain words; nothing for done/fail (the step closes).
-                stepLine(c, el())?.let { note("$app: $it") }
-                // Near collection: past about three screens of results (a swipe moves a third of one) nothing more is looked at; what was checked
-                // comes back (a ceiling, not a guarantee). Only swipes that went through count; not once the user has added words (Codex P2).
-                // ponytail: the small swipes that pull a cut-off photo into view don't count; the 10-thing limit still bounds the run.
-                if (c.name == "scroll" && c.args.str("direction") != "up" && near != null && count != null && things.isNotEmpty() && near.resultScrolls >= RESULT_SCROLLS && counting() && !heardMore(heard, words.size)) { keepItems(); return out(buildJsonObject { put("result", "checked about 3 screens of results, recorded ${things.size}"); put("actions", did.size) }) }
-                // Last look before a queued step touches anything: new words from the user win over the plan (Codex audit P1).
-                if (batched && synchronized(lock) { heard.size } > plannedWith) { did += "${did.size + 1}. step $stepNo of $stepsTotal not run: the user said something new"; queue.clear(); return@repeat } // step 1 too (Codex review P1)
-                val note: String = when (c.name) {
-                    "done" -> if (heardMore(heard, words.size)) "not finished yet: the user said something new, see The user added" else {
-                        val done = buildJsonObject { put("result", c.args.str("result") ?: "Done"); put("actions", did.size) }
-                        log("use_app $pkg #${did.size + 1}: done screen=${screenMs}ms model=${modelMs}ms nodes=$nodes lines=${seen.size}$tok show=$show")
-                        // Left open on the user's screen: the task moves over first, then the finally below lets the hidden display go.
-                        if (!show) { if (things.isNotEmpty()) keepItems(); return out(done) }
-                        return out(if (runCatching { hidden.moveToMain(s, pkg) }.getOrDefault(false)) buildJsonObject { done.forEach { (k, v) -> put(k, v) }; put("shown", true) } else err("couldn't bring it to your screen"))
-                    }
-                    // gaveUp keeps what was noted on the way (Codex audit 23 Nov: fail dropped the notes; items were kept by out already).
-                    // A sign-in wall is said as such (owner list item 5): the main model offers to open the app; what was found stays.
-                    "fail" -> return gaveUp(c.args.str("reason") ?: "could not do it").let { r -> if ((c.args["login"] as? JsonPrimitive)?.booleanOrNull == true) JsonObject(r + ("needsLogin" to JsonPrimitive(true))) else r }
-                    "item" -> { val tr = System.nanoTime(); val root = ScreenReader.read(s) ?: look.root; split.append(" reread=${ms(tr)}ms"); recordItem(c, root, seen) { what, from -> split.append(" $what=${ms(from)}ms") }.let { r -> if (r == CUT_OFF && !late()) { scrolledOne = true; recordScrolled(c, root, words.size) } else r }.also { r -> split.append(why(r)) } }
-                    "tap" -> el()?.let { e -> when (val r = tapOn(e)) { is JsonObject -> return r; else -> r as String } } ?: "no such element"
-                    "type" -> el()?.let { e ->
-                        val text = c.args.str("text").orEmpty()
-                        if (queued != null) typeCheck(s, e, c.args[FOCUSED_SEARCH] != null, ::late) { synchronized(lock) { heard.size } > plannedWith }?.let { why ->
-                            if (why == LATE) return gaveUp("took too long"); queue.clear(); return@let why }
-                        typeInto(s, e, text)
-                    } ?: "no such element"
-                    "key" -> when (c.args.str("name")) {
-                        "back" -> { hidden.key(s, 4); "pressed back" }
-                        "enter" -> when (val r = pressEnter()) { is JsonObject -> return r; else -> r as String }
-                        else -> "unknown key"
-                    }
-                    "scroll" -> scrollOnce(c.args.str("direction") == "up").also { if (it === TOO_LATE) return gaveUp("took too long") }
-                    "wait" -> { delay(1000); "waited" }
-                    // ponytail: a note costs a whole round (~4 s); let tap/key carry one if research jobs get slow.
-                    "note" -> c.args.str("text")?.take(400)?.let { found += it; "noted: $it" } ?: "nothing to note"
-                    "area" -> near?.let { n -> c.args.str("text")?.take(80)?.let { n.area = it; "area: $it" } } ?: "unknown tool area"
-                    else -> "unknown tool ${c.name}"
-                }
-                log("use_app $pkg #${did.size + 1}: ${if (ACTIONS.any { it.name == c.name } || c.name == "area") c.name else "unknown"} screen=${screenMs}ms model=${modelMs}ms act=${ms(t2)}ms nodes=$nodes lines=${seen.size}$tok$split recorded=${things.size}/${count ?: 0}") // never the arguments: typed text and found facts stay out of logs
-                did += "${did.size + 1}. $note"
-                if (batched && queue.isNotEmpty() && STEP_OK.none { note.startsWith(it) }) stopSteps(if (UNCONFIRMED in note) "step $stepNo was not confirmed: it may have landed" else "step $stepNo did not go through")
-                if (c.name == "item") enough(words.size)?.let { return it }
-                backed = c.name == "key" && c.args.str("name") == "back"
-                // A round that only recorded or noted leaves the screen as it was: no pause (unless it scrolled a cut-off one into view).
-                if (!((c.name == "item" || c.name == "note" || c.name == "area") && !scrolledOne)) delay(SETTLE_MS)
-            }
+            repeat(ceiling) { n -> round(n)?.let { return it } }
             // Out of steps, not out of time. Repeated taps are named only when they happened (a long, productive run doesn't claim circles).
             return gaveUp(budget.out(ceiling, repeats))
-        } finally {
-            endRun(heard, keep, s)
+        }
+
+        /** One round: null = go on with the next one; a JsonObject = the run ends with it. */
+        private suspend fun round(n: Int): JsonObject? {
+            if (!budget.step(n, things.size + found.size)) return gaveUp(budget.out(n, repeats))
+            if (late()) return gaveUp("took too long")
+            if (queue.isNotEmpty() && synchronized(lock) { heard.size } > plannedWith) stopSteps("the user said something new")
+            val t0 = System.nanoTime()
+            var l0: Look? = screen(s, tries = if (backed || resumed) 10 else 50)
+            // Cleared before any automatic back or reopen below: a recovery is never followed by steps planned for another screen.
+            if (l0 == null) stopSteps("the screen could not be read")
+            if (l0 == null && resumed) {
+                // The parked screen is gone or unreadable: open the app afresh in this run, from the start (what the earlier run did is gone with it).
+                resumed = false; did.clear(); runCatching { hidden.close(s) }
+                s = runCatching { hidden.open(W, H, DPI) }.getOrNull()?.also { opened++ } ?: return err("no hidden screen (Shizuku not running?)")
+                runCatching { hidden.allowNotifications(pkg) }
+                if (!hidden.launch(s, pkg)) return err("could not open $pkg.\nInstalled apps: ${hidden.launchable().joinToString()}")
+                l0 = screen(s)
+            } else if (l0 == null && backed) {
+                // The model pressed back on the app's first screen and that closed it: open it again, once per run.
+                if (!relaunched) { relaunched = true; if (hidden.launch(s, pkg)) { did += "${did.size + 1}. back closed the app; it was opened again at its start"; l0 = screen(s) } }
+            } else if (l0 == null) {
+                // No readable screen usually means a system prompt (a permission question) is covering the app: back closes it, once.
+                hidden.key(s, 4); did += "${did.size + 1}. a system prompt covered the app; pressed back to close it"; l0 = screen(s, tries = 15)
+            }
+            var look = l0 ?: return err("the app's screen can't be read (${ScreenReader.describe(s.displayId)})")
+            backed = false; resumed = false
+            // A queued step finds its element on the screen as it is now (a new page may still be loading: up to 3 s, inside the budget).
+            // The frame it was found on is the one the round acts on, so the element number and the fresh tap check agree (Codex P1).
+            var queued: ToolCall? = null
+            if (queue.isNotEmpty()) {
+                val (frame, got) = awaitStep(s, queue.first(), look, minOf(System.nanoTime() + STEP_WAIT_MS * 1_000_000, deadline)) { synchronized(lock) { heard.size } > plannedWith }
+                look = frame
+                if (got is ToolCall) { queued = got; queue.removeFirst(); stepNo++ } else { stopSteps(got as String); if (got == UNREADABLE) return null } // a fresh read (and its recovery) first, never the model on an old frame (Codex review)
+            }
+            val seen = look.seen
+            // A scroll that left the same words in the same places moved nothing (words alone: a list of same-named tiles looked stuck, Codex P2): say so, or the model scrolls on to the end of its steps.
+            val onScreen = fingerprint(seen)
+            unstick(onScreen, seen)
+            scrolledFrom?.let {
+                if (it == onScreen) {
+                    stuck += scrolledUp; stuckAt = onScreen
+                    did[did.lastIndex] = did.last() + scrollOff(stuck.size == 2, scrolledUp)
+                }
+                scrolledFrom = null
+            }
+            val screenMs = ms(t0); val nodes = look.root.count { true }
+            val words = synchronized(lock) { heard.toList() }
+            if (words.size > told) { told = words.size; note("$app: got it, adjusting") }
+            // The hand didn't know its budget and spent it all on filters with the results in sight (24 Nov): it sees the steps left, and the
+            // nudge also comes once when 2/5 of them are left with nothing recorded (live: a nudge at 5 left came too late to collect).
+            // Once, on a real model call: a round run from queued steps sends no prompt (Codex review P2).
+            val lateNudge = things.isEmpty() && !lateNudged && budget.left(n) <= maxActions * 2 / 5 // 10 of 25: room left to collect after it
+            val user = handPrompt(goal, thing, count, words, did, things.isEmpty() && ((modelRounds + 1) in NUDGE_ROUNDS || lateNudge), seen, near?.line(), budget.left(n), collectOf(count, near))
+            if (queued == null && lateNudge) lateNudged = true
+            if (late()) return gaveUp("took too long")
+            val t1 = System.nanoTime()
+            val turns = listOf(Turn("user", buildJsonObject { put("role", "user"); put("parts", buildJsonArray { add(buildJsonObject { put("text", user) }) }) }))
+            var reply: BrainReply? = if (queued != null) BrainReply.Calls(buildJsonObject {}, listOf(queued)) else null
+            // The nudges count model calls, not rounds: queued steps take rounds without one (Codex audit P3).
+            if (queued == null) modelRounds++
+            // A network blip is tried once more after 1.5 s; no reply in time ends the run; sign-in and 4xx errors are not blips ([askHand]).
+            if (queued == null) askHand { withTimeoutOrNull((deadline - System.nanoTime()) / 1_000_000 + SAFETY_MS / 2) { brain.next(PROMPT, turns, actionsFor(stuck) + listOfNotNull(AREA.takeIf { near != null })) } }
+                .let { (r, why) -> why?.let { return gaveUp(it) }; reply = r }
+            if (reply == null) return gaveUp("took too long")
+            val calls = (reply as? BrainReply.Calls)?.calls.orEmpty()
+            // The model call can run past the budget: a reply that arrives late acts on nothing. Recording things only reads, so those stay.
+            if (late()) {
+                val tr = System.nanoTime()
+                val root = if (calls.any { it.name == "item" }) ScreenReader.read(s) ?: look.root else look.root
+                calls.filter { it.name == "item" }.forEach { ic -> did += "${did.size + 1}. " + recordItem(ic, root, seen) { _, _ -> } }
+                log("use_app $pkg: late reply, nothing done but ${calls.count { it.name == "item" }} item(s) reread=${ms(tr)}ms")
+                return gaveUp("took too long")
+            }
+            val modelMs = if (queued != null) 0L else ms(t1)
+            val tok = if (queued != null) " step=$stepNo/$stepsTotal" else reply?.usage?.let { " ${it.line()}" }.orEmpty()
+            val first = calls.firstOrNull()
+            // A steps call runs its first action now, on this screen (the one the model saw), and queues the rest.
+            val fromSteps = first?.name == "steps"
+            val c = if (fromSteps) when (val plan = planSteps(first!!.args, seen, look.root)) {
+                is String -> { did += "${did.size + 1}. not done: $plan"; return null }
+                else -> { val (call, rest) = plan as Pair<ToolCall, List<JsonObject>>; queue.clear(); queue.addAll(rest); plannedWith = words.size; stepNo = 1; stepsTotal = rest.size + 1; call }
+            } else first
+            val batched = queued != null || fromSteps
+            if (c == null) { log("use_app $pkg #${did.size + 1}: text reply screen=${screenMs}ms model=${modelMs}ms$tok"); if (++confused >= 3) return err("the model stopped acting"); did += "${did.size + 1}. (you answered in text; call a tool)"; return null }
+            // Only item calls in one reply: all of them are recorded against one fresh frame, one line each.
+            if (calls.size > 1 && calls.all { it.name == "item" }) { recordAll(calls, look, seen, words, screenMs, modelMs, nodes, tok)?.let { return it }; return null }
+            val t2 = System.nanoTime(); val split = StringBuilder(); var scrolledOne = false
+            fun el() = c.args["i"].let { (it as? JsonPrimitive)?.intOrNull }?.let(seen::getOrNull)
+            /**
+             * The commit gate for one tap or Enter whose words say it sends, pays or books. [target] = the element acted on
+             * (null: Enter with several fields filled). Returns null = go ahead now (a yes was used up); a String = told to the model,
+             * nothing done; a JsonObject = the run ends with it (an error, or the question card).
+             */
+            suspend fun gated(label: String, target: Seen?, what: String): Any? {
+                // Steps never pass the approval gate: refused here, before any yes is looked at, used or asked for (Codex audit P1).
+                if (batched) { queue.clear(); return "not done: this ${what.substringBefore(' ')} sends, pays or books, which never runs inside steps (any later steps were not run). Do it as its own action" }
+                // The model took seconds to answer: judge the screen as it is now, not as it was (Codex P1). The element, the
+                // typed words and the chat name must all still be where the model saw them.
+                // The whole screen, not the model's first 150 lines: a field further down still counts (Codex browser audit).
+                val now = screen(s, tries = 5)?.root?.let { flatten(it, W, H, max = Int.MAX_VALUE) } ?: return out(err("the app's screen can't be verified before this ${what.substringBefore(' ')}"))
+                fun same(x: Seen) = now.firstOrNull { it.words == x.words && it.bounds.contentEquals(x.bounds) && it.editable == x.editable }
+                if (target != null && same(target) == null) return "the screen changed before the ${what.substringBefore(' ')} on ${target.line}; look again"
+                // Enter goes where focus is now: a yes for one field is never spent while focus sits in another (Codex review).
+                if (label == "Enter" && target != null && target.focused && same(target)?.focused != true) return "focus moved before pressing Enter; look again"
+                // What would go out, read off the screen by code: every filled field (a hint alone is no text), and the chat name the model pointed at.
+                val fields = now.filter { it.editable && it.text.isNotBlank() }.map { it.text }
+                // The name must sit in the top tenth of the screen, where an open chat's title is: a message bubble that
+                // happens to say a name can't stand in for who gets it (Codex P1).
+                // ponytail: an app that names the recipient lower down gets the "name the chat" reply forever; widen per app if one turns up.
+                val who = (c.args["to"] as? JsonPrimitive)?.intOrNull?.let(seen::getOrNull)?.let(::same)
+                    ?.takeIf { !it.editable && it.words.isNotBlank() && (it.bounds[1] + it.bounds[3]) / 2 < H / 10 && (target == null || !it.bounds.contentEquals(target.bounds)) }
+                fun fits(o: CommitGate.Out) = o.text == fields.joinToString("\n") && (o.who.isEmpty() || now.any { it.isTitle(o.who, o.at) })
+                // New words since the model looked can be a "don't": checked before a yes is used up, so a tap you just
+                // called off never goes out on the old yes (Codex P1). ponytail: words landing in the few ms between this
+                // line and the tap are too late, like a "stop" said as a finger comes down.
+                if (synchronized(lock) { heard.size > words.size }) return "not done: the user said something new, see The user added"
+                // Reading the screen again took time: past the budget nothing is done and no yes is used up.
+                if (late()) return gaveUp("took too long")
+                // A yes covers this goal and this spot on the screen: another goal, or the same words on another row, asks again (Codex audit 21 Nov).
+                val at = target?.bounds?.toList().orEmpty()
+                // ...and every word on its row, numbers and times included (a record "101" or "08:30" can be its only name): a list that put
+                // item B where A's Delete sat asks again (Codex reviews). A ticking countdown on the row therefore asks again too (friction, safe).
+                // ponytail: an item named only off its row (a detail page under a fixed toolbar Delete) is not told apart; that needs the goal's own words.
+                val onRow = target?.let { t -> now.filter { !it.editable && it.words.isNotBlank() && it.bounds[1] < t.bounds[3] && it.bounds[3] > t.bounds[1] && !it.bounds.contentEquals(t.bounds) } }.orEmpty().sortedBy { it.bounds[0] }
+                val row = onRow.joinToString("\n") { it.words }
+                // The item a delete acts on: the nearest words (not another button) left of the button on its row (two timers side by side name the right one, Codex review).
+                val item = target?.let { t -> onRow.filter { "] button " !in it.line && it.bounds[2] <= t.bounds[0] }.maxByOrNull { it.bounds[2] } }?.words ?: onRow.firstOrNull { "] button " !in it.line }?.words
+                if (gate.allows(pkg, label, session, goal = norm(goalIn), at = at, row = row, fits = ::fits)) return null
+                // One typed text and a send: no card without the chat's name on it. The model is sent back to point at it.
+                if (fields.size == 1 && who == null) return "not done: this sends a message. Do it again with to = the element in the top bar that shows the open chat's name"
+                // Every yes is tied to the typed text; with a name, to that chat as well. Nothing typed: the plain question.
+                // A named chat with one typed text is a message card (label = chat, spoken "go" allowed). With several filled fields the
+                // name is still bound and shown, but in the line: only a tap answers that card (HomeScreen gives voice to labelled cards).
+                val out = CommitGate.Out(who?.takeIf { fields.isNotEmpty() }?.words.orEmpty(), who?.takeIf { fields.isNotEmpty() }?.bounds?.toList().orEmpty(), fields.joinToString("\n"))
+                // The card must not ask about words the user has just corrected.
+                if (heardMore(heard, words.size)) return "not done: the user said something new, see The user added"
+                prepareMessage(s, pkg, app, label, target, out, fields)?.let { return it }
+                val askId = gate.ask(pkg, label, out, session, goal = norm(goalIn), at = at, row = row)
+                val short = cardWords(label)
+                keep = Parked(s, pkg, goal, true, did.toList(), session)
+                return buildJsonObject {
+                    put("stopped", "before $what: the user is being asked. Nothing was done.")
+                    put("askUser", buildJsonObject {
+                        put("id", askId)
+                        // A message: the card shows where it goes and the exact words, like a drafted message. Anything else: the plain question.
+                        // Typed words without a named chat (a form): the question on top, the exact words below, so a yes never covers unseen text.
+                        // No label otherwise: a labelled card can be answered by voice, and a form, a pay or a delete takes a tap (Codex review).
+                        if (out.who.isNotEmpty() && fields.size == 1) { put("label", "$app · ${out.who.take(40)}"); put("line", out.text) }
+                        else put("line", "$app${if (out.who.isNotEmpty()) " · ${out.who.take(40)}" else ""}: $what?" +
+                            // A delete names the thing on its row, so a yes is for that one item.
+                            (if (deleteWord(label) != null) item?.let { " · ${it.take(40)}" } ?: "" else "") +
+                            if (out.text.isNotEmpty()) "\n${out.text}" else "")
+                        put("choices", buildJsonArray { add(JsonPrimitive(short.take(20))); add(JsonPrimitive("Don't")) })
+                    })
+                }
+            }
+            // A local function so it compiles to its own JVM method: work() sits at the method-size limit. TOO_LATE = the budget ran out.
+            suspend fun scrollOnce(up: Boolean): String {
+                // The baseline is read now, not taken from before the model call: the app may have moved meanwhile (restored a list
+                // position, loaded more), and a real move from there must not count as "nothing moved" (Codex review).
+                val before = ScreenReader.read(s)?.let { fingerprint(flatten(it, W, H)) } ?: return "the screen can't be read right now; look again"
+                if (late()) return TOO_LATE // the extra read can cross the budget (Codex re-check)
+                unstick(before)
+                // Taken away from the tools, but a model can still name it: refused here too, nothing swiped.
+                if (up in stuck) return "not done: scrolling ${if (up) "up" else "down"} moved nothing on this screen; try ${if (stuck.size == 2) "search" else if (up) "down, search" else "up, search"} or back, or call done if the answer is on screen"
+                // Only a swipe that went through can prove "nothing moved"; a rejected one must not take the direction away (Codex re-check).
+                // An unconfirmed swipe proves nothing either way: no "nothing moved" from it, and the model looks before scrolling on.
+                when (HiddenInput.swipe(s, W / 2, if (up) H / 3 else H * 2 / 3, W / 2, if (up) H * 2 / 3 else H / 3)) {
+                    false -> return "scroll ${if (up) "up" else "down"} did not go through"
+                    null -> return "scroll ${if (up) "up" else "down"}: $UNCONFIRMED, so the page may have moved. Look at the screen before scrolling again"
+                    true -> Unit
+                }
+                if (!up && things.isNotEmpty()) near?.let { it.resultScrolls++ }
+                scrolledFrom = before; scrolledUp = up; return "scrolled ${if (up) "up" else "down"}"
+            }
+            // tapOn and pressEnter are local functions only so they compile to their own JVM methods: work() sits at the method-size limit.
+            // Same contract as gated: a String = told to the model; a JsonObject = the run ends with it.
+            /** One tap on [e], checked against the screen as it is now. */
+            suspend fun tapOn(e: Seen): Any {
+                val b = e.bounds; val x = (b[0] + b[2]) / 2; val y = (b[1] + b[3]) / 2
+                // Every tap is checked against the screen as it is now, not only one whose old words already said "Send" (Codex audit
+                // 21 Nov): a "Preview" can turn into "Submit" while the model thinks, and a wordless button can hold a "Send" child.
+                // Only the nodes under the tap point are kept (the whole tree is walked: a box can lie outside its parent's).
+                val here = ScreenReader.under(s, x, y) ?: return "the screen can't be read right now; look again"
+                val i = here.indexOfLast { it.bounds.contentEquals(b) && it.label() == e.words && it.editable == e.editable }
+                if (i < 0) return "the screen changed before the tap on ${e.line}; look again"
+                if (late()) return gaveUp("took too long")
+                // What takes the tap: the element if it is clickable, else its nearest clickable parent (a plain word inside a "Send" button).
+                val taker = here.take(i + 1).lastOrNull { it.clickable } ?: here[i]
+                // A wordless button made of a few parts says what it does through them; a big wordless row (a chat in a list) does not.
+                // Only when the model picked that wordless control itself, button-high, with a few short words ("Send", "Jetzt senden"):
+                // a chat row opened by its name, or with a preview like "Buy milk", is not a Buy button (Codex re-check).
+                // ponytail: button = under 1/12 of the screen high, ≤3 parts of ≤2 words; other wordless controls stay a documented gap.
+                val buttonHigh = taker.bounds[3] - taker.bounds[1] < H / 12
+                val inner = if (taker === here[i] && buttonHigh && taker.label().isEmpty()) taker.labelsInside().takeIf { it.size <= 3 }.orEmpty().filter { it.trim().split(Regex("\\s+")).size <= 2 } else emptyList()
+                // Its own words, the taker's, a small button's inner words, then anything drawn at that spot inside it or on top of it.
+                fun word(f: (String) -> String?) = (listOf(e.words, taker.label()) + inner).firstOrNull { f(it) != null }
+                    ?: here.drop(i + 1).firstOrNull { f(it.label()) != null }?.label()
+                // A delete goes without a card once per request; a second one asks (a wrong "the timer" took three timers, 1 Dec).
+                // ponytail: a delete control with no words or label at all is not counted, like the commit gate's own gap.
+                val del = word(::deleteWord)
+                // A delete word decides by the count even next to a commit word ("Delete post"): deleting stays on the phone (Codex review).
+                val label = if (del != null) del.takeIf { deletedHere || did.any { DELETED in it } } else word(::commitWord)
+                // The live model ignored the hint (24 Nov, the Filters sheet until the step cap): a third same tap is not made.
+                val key = "${tapScreen(seen)}\u0000${e.words}${b.toList()}"
+                // Refused once per tap: the same words can hide progress (a value past the lines the model sees, a list growing below), so
+                // a model that makes it again after being told gets it (Codex review P2).
+                val earlier = tappedAt[key].orEmpty()
+                if (earlier.size >= 2 && refused.add(key)) { repeats++; return "not made: the third same tap on ${e.line} on a same-looking screen (steps ${earlier.joinToString(" and ")}); it changed nothing. Do something else: record what the list shows (a condition you can't see stays unverified), go back, or call done or fail. Only if this tap really makes progress the screen doesn't show, make it again" }
+                // New words since the model looked can be a "don't" for any tap, not only one behind a card (Codex review, 1 Dec: deletes no longer ask).
+                if (synchronized(lock) { heard.size > words.size }) return "not done: the user said something new, see The user added"
+                if (label != null) when (val g = gated(label, e, "tap “${cardWords(label)}”")) { null -> Unit; else -> return g }
+                val went = HiddenInput.tap(s, x, y)
+                if (went == false) return if (ScreenReader.permissionQuestion(s.displayId)) PERMISSION_Q else "tap on ${e.line} did not go through"
+                tappedAt[key] = earlier + (did.size + 1) // an unconfirmed tap may have landed: it counts as made
+                if (del != null) deletedHere = true
+                if (went == null) return "tap on ${e.line}: $UNCONFIRMED, so it may have landed. Look at the screen before tapping again" + if (del != null) " $DELETED" else ""
+                flat.tapped(seen, did)
+                if (del != null && label == null) return "tapped ${e.line} $DELETED"
+                val before = earlier.firstOrNull() ?: return "tapped ${e.line}"
+                repeats++
+                return "tapped ${e.line}; you made the same tap on a same-looking screen at step $before. If it did not help then, try another route instead of repeating it"
+            }
+            /** Enter, where focus is now. */
+            suspend fun pressEnter(): Any {
+                // A third Enter on a same-looking screen is not made, once, like a tap (25 Nov: a search box that only lists suggestions,
+                // Enter pressed seven times at 10-15 s a model call). Made again after being told, it goes through.
+                val ek = "${tapScreen(seen)}\u0000enter"
+                val pressed = tappedAt[ek].orEmpty()
+                if (pressed.size >= 2 && refused.add(ek)) { repeats++; return "not made: the third Enter on a same-looking screen (steps ${pressed.joinToString(" and ")}); it changed nothing. Tap a suggestion or a result instead, or call done or fail. Only if Enter really makes progress the screen doesn't show, press it again" }
+                // Enter can send what was typed (chat apps set to send on Enter, one-field forms): with words in a field that is
+                // not a search box it goes through the same gate as a Send tap. A search stays one step.
+                // The whole screen (a field past the model's 150 lines still counts), and the field that has focus: Enter goes there.
+                val root = screen(s, tries = 5)?.root ?: return "the screen can't be read right now; look again"
+                val now = flatten(root, W, H, max = Int.MAX_VALUE)
+                if (late()) return gaveUp("took too long")
+                val focus = now.firstOrNull { it.focused }
+                val typed = now.filter { it.editable && it.text.isNotBlank() && !it.search }
+                val anyFocus = root.find { it.focused }
+                // Enter on a focused button presses it: that is a tap, judged by the tap path (commit words, fresh check).
+                if (anyFocus != null && !anyFocus.editable) return "not done: Enter would press the focused button; tap the element you mean instead"
+                // Focus in a field that is off screen (not among the lines) is unknown territory: scroll to it first.
+                if (focus == null && anyFocus != null) return "not done: Enter would go to a field that is off the screen; scroll to it first"
+                // Typed words on screen but no field has focus: where Enter goes is unknown, so nothing is pressed until a field is
+                // tapped (Codex re-check). Unknown focus never means harmless.
+                if (focus == null && typed.isNotEmpty()) return "not done: no field has focus; tap the field Enter is for, then press enter"
+                // A focused search box searches. Otherwise typed words ask, tied to the focused field; the gate re-checks that focus is still
+                // there before a yes is spent, so a yes for form A never presses Enter in form B.
+                if (focus != null && !focus.search && typed.isNotEmpty())
+                    when (val g = gated("Enter", focus, "press Enter")) { null -> Unit; else -> return g }
+                if (!hidden.key(s, 66)) return PERMISSION_Q
+                tappedAt[ek] = pressed + (did.size + 1); return "pressed enter"
+            }
+            // What the step line says right now, in plain words; nothing for done/fail (the step closes).
+            stepLine(c, el())?.let { note("$app: $it") }
+            // Near collection: past about three screens of results (a swipe moves a third of one) nothing more is looked at; what was checked
+            // comes back (a ceiling, not a guarantee). Only swipes that went through count; not once the user has added words (Codex P2).
+            // ponytail: the small swipes that pull a cut-off photo into view don't count; the 10-thing limit still bounds the run.
+            if (c.name == "scroll" && c.args.str("direction") != "up" && near != null && count != null && things.isNotEmpty() && near.resultScrolls >= RESULT_SCROLLS && counting() && !heardMore(heard, words.size)) { keepItems(); return out(buildJsonObject { put("result", "checked about 3 screens of results, recorded ${things.size}"); put("actions", did.size) }) }
+            // Last look before a queued step touches anything: new words from the user win over the plan (Codex audit P1).
+            if (batched && synchronized(lock) { heard.size } > plannedWith) { did += "${did.size + 1}. step $stepNo of $stepsTotal not run: the user said something new"; queue.clear(); return null } // step 1 too (Codex review P1)
+            val note: String = when (c.name) {
+                "done" -> if (heardMore(heard, words.size)) "not finished yet: the user said something new, see The user added" else {
+                    val done = buildJsonObject { put("result", c.args.str("result") ?: "Done"); put("actions", did.size) }
+                    log("use_app $pkg #${did.size + 1}: done screen=${screenMs}ms model=${modelMs}ms nodes=$nodes lines=${seen.size}$tok show=$show")
+                    // Left open on the user's screen: the task moves over first, then the finally below lets the hidden display go.
+                    if (!show) { if (things.isNotEmpty()) keepItems(); return out(done) }
+                    return out(if (runCatching { hidden.moveToMain(s, pkg) }.getOrDefault(false)) buildJsonObject { done.forEach { (k, v) -> put(k, v) }; put("shown", true) } else err("couldn't bring it to your screen"))
+                }
+                // gaveUp keeps what was noted on the way (Codex audit 23 Nov: fail dropped the notes; items were kept by out already).
+                // A sign-in wall is said as such (owner list item 5): the main model offers to open the app; what was found stays.
+                "fail" -> return gaveUp(c.args.str("reason") ?: "could not do it").let { r -> if ((c.args["login"] as? JsonPrimitive)?.booleanOrNull == true) JsonObject(r + ("needsLogin" to JsonPrimitive(true))) else r }
+                "item" -> { val tr = System.nanoTime(); val root = ScreenReader.read(s) ?: look.root; split.append(" reread=${ms(tr)}ms"); recordItem(c, root, seen) { what, from -> split.append(" $what=${ms(from)}ms") }.let { r -> if (r == CUT_OFF && !late()) { scrolledOne = true; recordScrolled(c, root, words.size) } else r }.also { r -> split.append(why(r)) } }
+                "tap" -> el()?.let { e -> when (val r = tapOn(e)) { is JsonObject -> return r; else -> r as String } } ?: "no such element"
+                "type" -> el()?.let { e ->
+                    val text = c.args.str("text").orEmpty()
+                    if (queued != null) typeCheck(s, e, c.args[FOCUSED_SEARCH] != null, ::late) { synchronized(lock) { heard.size } > plannedWith }?.let { why ->
+                        if (why == LATE) return gaveUp("took too long"); queue.clear(); return@let why }
+                    typeInto(s, e, text)
+                } ?: "no such element"
+                "key" -> when (c.args.str("name")) {
+                    "back" -> { hidden.key(s, 4); "pressed back" }
+                    "enter" -> when (val r = pressEnter()) { is JsonObject -> return r; else -> r as String }
+                    else -> "unknown key"
+                }
+                "scroll" -> scrollOnce(c.args.str("direction") == "up").also { if (it === TOO_LATE) return gaveUp("took too long") }
+                "wait" -> { delay(1000); "waited" }
+                // ponytail: a note costs a whole round (~4 s); let tap/key carry one if research jobs get slow.
+                "note" -> c.args.str("text")?.take(400)?.let { found += it; "noted: $it" } ?: "nothing to note"
+                "area" -> near?.let { n -> c.args.str("text")?.take(80)?.let { n.area = it; "area: $it" } } ?: "unknown tool area"
+                else -> "unknown tool ${c.name}"
+            }
+            log("use_app $pkg #${did.size + 1}: ${if (ACTIONS.any { it.name == c.name } || c.name == "area") c.name else "unknown"} screen=${screenMs}ms model=${modelMs}ms act=${ms(t2)}ms nodes=$nodes lines=${seen.size}$tok$split recorded=${things.size}/${count ?: 0}") // never the arguments: typed text and found facts stay out of logs
+            did += "${did.size + 1}. $note"
+            if (batched && queue.isNotEmpty() && STEP_OK.none { note.startsWith(it) }) stopSteps(if (UNCONFIRMED in note) "step $stepNo was not confirmed: it may have landed" else "step $stepNo did not go through")
+            if (c.name == "item") enough(words.size)?.let { return it }
+            backed = c.name == "key" && c.args.str("name") == "back"
+            // A round that only recorded or noted leaves the screen as it was: no pause (unless it scrolled a cut-off one into view).
+            if (!((c.name == "item" || c.name == "note" || c.name == "area") && !scrolledOne)) delay(SETTLE_MS)
+            return null
         }
     }
 

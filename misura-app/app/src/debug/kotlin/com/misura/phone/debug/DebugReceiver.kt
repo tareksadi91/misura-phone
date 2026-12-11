@@ -31,6 +31,7 @@ import kotlinx.coroutines.launch
  * `export` + `task`: writes a spike report (markdown) to the app's external files, path in logcat.
  * `shot` + `app` [+ `w`, `h`, `dpi`, `scrolls`, `link` = a URL opened inside the app, `hold` = seconds to keep the display open afterwards]: opens the app on a hidden display of that size, writes shot-<pkg>-<w>.jpg and tree-<pkg>-<w>.txt (full node tree) to the app's files dir. Measurement spike.
  * `nav` + `action` (start + `place`/`label`/`lat`/`lng`/`mode` | stop | sim + `speed` | anything else = ready?): pocket navigation checks.
+ * `trace` [+ `session`, `clear`=yes]: writes the run trace (metadata only) to files/trace-export.jsonl, or deletes that copy.
  * `reset`: closes every open expectation and cancels every unfinished task that can be cancelled (manual testing).
  */
 class DebugReceiver : BroadcastReceiver() {
@@ -66,6 +67,13 @@ class DebugReceiver : BroadcastReceiver() {
                         "at" -> Log.i("MisuraNav", "at: " + com.misura.phone.nav.PocketGuide.instance?.simulateAt(i.getStringExtra("lat")!!.toDouble(), i.getStringExtra("lng")!!.toDouble()))
                         "sim" -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { com.misura.phone.nav.PocketGuide.instance?.simulate(i.getStringExtra("speed")?.toFloatOrNull() ?: 5f) }
                         else -> Log.i("MisuraNav", "engine: " + (com.misura.phone.nav.Guides.engine != null))
+                    }
+                    // Run trace (11 Dec): readable lines (metadata only) to one app-private file, optionally one `session`; pull with
+                    // `adb shell run-as com.misura.phone cat files/trace-export.jsonl`, then `cmd trace` + `clear=yes` deletes the copy. Never logcat.
+                    "trace" -> MisuraGraph.traceStore?.let { t ->
+                        val out = java.io.File(ctx.filesDir, "trace-export.jsonl")
+                        if (i.getStringExtra("clear") == "yes") out.delete()
+                        else { val lines = t.read(i.getStringExtra("session")).takeLast(5_000); out.writeText(lines.joinToString("\n", postfix = "\n")); Log.i("MisuraTrace", "exported ${lines.size} lines") }
                     }
                     "reset" -> {
                         val now = System.currentTimeMillis()

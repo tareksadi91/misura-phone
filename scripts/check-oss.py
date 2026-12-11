@@ -81,7 +81,7 @@ REVIEWED_LOG_LINES = {
     },
     "misura-app/app/src/main/kotlin/com/misura/phone/MisuraGraph.kt": {
         "9a5b99f7d02f62dc22e1eacc3df189749351ad24b5ae06c304d1b0353cef9f0b",
-        "7bea531a0489a8ccb5771828549c7cf9b88cc3709db90e564895639f5e4881d6",
+        "4cb9964d8848e329c3638e587b7c32fe6a1b2d3ddb471fda9a6dd5cd301516f4",
         "949c463055c856666e82b68ff90e080924a94436bf4157d4b6b1a903dcbbd3a4",
     },
     "misura-app/app/src/main/kotlin/com/misura/phone/hands/Calendar.kt": {

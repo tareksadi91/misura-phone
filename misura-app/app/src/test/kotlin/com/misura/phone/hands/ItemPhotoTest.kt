@@ -191,4 +191,24 @@ class ItemPhotoTest {
         nudgeFor(webRow(800).first, webRow(800).second, w, h) shouldBe null
         nudgeFor(webRow(2000, 2200).first, webRow(2000, 2200).second, w, h) shouldBe null
     }
+
+    /** Phone, 11 Dec (Kleinanzeigen): a listing's whole text is one label on a node beside, not inside, the photo's tile; every save was refused. The node the model points at is the thing, so its own words count. */
+    @Test fun thePointedNodesOwnWordsCount() {
+        val label = "Nothing Ear (3a) In-Ear Kopfhörer - Gelb.\nPreis 60 € VB.\nDirekt kaufen."
+        val t = b(21, 790, 441, 905)
+        val r = root(n(b(0, 779, 1133, 870), desc = label, kids = arrayOf(n(t, cls = "android.widget.ImageView"))))
+        onTile(r, t, "Nothing Ear (3a) In-Ear Kopfhörer - Gelb") shouldBe false   // not inside the tile
+        onTile(r, t, "Nothing Ear (3a) In-Ear Kopfhörer - Gelb", also = label) shouldBe true
+        onTile(r, t, "60 €", also = label) shouldBe true
+        onTile(r, t, "6 €", also = label) shouldBe false                       // still whole numbers only
+        onTile(r, t, "Red boots", also = label) shouldBe false                 // still only what it shows
+    }
+
+    /** Codex review: the pointed element's words come from the screen the model saw. If the list moved meanwhile, they must not vouch for what is there now. */
+    @Test fun aPointedNodesWordsCountOnlyIfTheFreshScreenStillShowsThem() {
+        val at = b(0, 779, 1133, 870)
+        stillShows(root(n(at, desc = "Blue lamp. Preis 12 €")), at, "Blue lamp. Preis 12 €") shouldBe true
+        stillShows(root(n(at, desc = "Red lamp. Preis 30 €")), at, "Blue lamp. Preis 12 €") shouldBe false   // the list moved
+        stillShows(root(n(b(0, 900, 1133, 990), desc = "Blue lamp. Preis 12 €")), at, "Blue lamp. Preis 12 €") shouldBe false
+    }
 }

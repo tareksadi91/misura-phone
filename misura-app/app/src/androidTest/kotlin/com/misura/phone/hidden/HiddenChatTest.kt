@@ -98,7 +98,7 @@ class HiddenChatTest {
         val r = mk(brain, maxActions = 2).run(kotlinx.serialization.json.buildJsonObject {
             put("app", kotlinx.serialization.json.JsonPrimitive(TEST_PKG)); put("goal", kotlinx.serialization.json.JsonPrimitive("compare prices")) })
         val err = (r["error"] as kotlinx.serialization.json.JsonPrimitive).content
-        err.lineSequence().first() shouldBe "didn't finish in 2 steps"            // the step line: short, no screen dump
+        err.lineSequence().first() shouldBe "didn't finish: nothing new in the last 2 steps" // the step line: short, no screen dump; a note is progress (11 Dec)
         check("Found so far: first pair costs 120" in err) { err }               // the model still gets what was found
         check("noted: first pair costs 120" in shown[1]) { shown[1] }            // and it saw its own note on the next screen
     }
@@ -116,6 +116,14 @@ class HiddenChatTest {
     private fun at(screenText: String, words: String) = Regex("""\[(\d+)] \w+ \\"${Regex.escape(words)}\\"""").find(screenText)!!.groupValues[1].toInt()
     private fun useApp(brain: com.misura.core.agent.Brain) = mk(brain, maxActions = 4, filesDir = ctx.filesDir)
     private fun goal(vararg kv: Pair<String, Any>) = args("app" to TEST_PKG, "goal" to "find things", *kv)
+
+    /** Phone, 11 Dec: a guessed package that isn't installed put every installed app on the step line. The step shows the first line only. */
+    @Test fun anAppThatIsNotInstalledSaysSoOnOneLine(): Unit = runBlocking {
+        val r = useApp(brainOf({ "done" to args("result" to "ok") })).run(args("app" to "com.example.notinstalled", "goal" to "find things"))
+        val err = (r["error"] as kotlinx.serialization.json.JsonPrimitive).content
+        err.lineSequence().first() shouldBe "could not open com.example.notinstalled."
+        check("Installed apps:" in err) { err } // the model still gets the list
+    }
 
     @Test fun homeWaitsForMatchingGeneralStartup() = runBlocking { verifyStartupHandoff(chat = false) }
 
@@ -274,6 +282,8 @@ class HiddenChatTest {
         var refused = ""
         val none = useApp(brainOf(open, { "item" to args("i" to at(it, "Blue lamp"), "title" to "Blue lamp", "price" to "30 €") }, { refused = it; "done" to args("result" to "ok") })).run(goal())
         check("not recorded: use the title and price exactly as shown" in refused) { refused }
+        // Phone, 11 Dec: shopping runs retried refused saves blind until the step cap. The refusal now shows that thing's own words.
+        refused.substringAfter("That thing shows: ", "").substringBefore("\"").let { shows -> check("Blue lamp" in shows && "12 €" in shows) { refused } }
         none["items"] shouldBe null
         val made = useApp(brainOf(open, { "item" to args("i" to at(it, "Red lamp"), "title" to "Zebra lamp") }, { "done" to args("result" to "ok") })).run(goal())
         made["items"] shouldBe null

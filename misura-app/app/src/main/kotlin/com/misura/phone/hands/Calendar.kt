@@ -40,7 +40,7 @@ import kotlin.coroutines.coroutineContext
 /** Android's synced calendar store. No app launch, account credentials, or permission prompt. */
 class Calendar(private val ctx: Context, private val gate: CalendarGate = CalendarGate()) : Tool {
     override val spec = ToolSpec("calendar",
-        "Use the phone's visible calendars. action=events lists up to 30 expanded instances, each with its id, description (cut when long: descriptionClipped) and attendees (names, email when unnamed); action=event with id gives one event in full. free returns gaps of at least minutes (default 30), within dayStart/dayEnd (HH:mm, default 08:00/20:00). from/to are ISO local date-times, default today midnight to the next midnight. action=create needs title, start and end (or minutes); start/end are ISO local date-times. Optional location, description, calendar (display name). It always asks on a card first; after Add, repeat exactly the same args to insert once. No creates on Don't.",
+        "Use the phone's visible calendars. action=events lists up to 30 expanded instances, each with its id, description (cut when long: descriptionClipped) and attendees (names, email when unnamed); action=event with id gives one event's description and attendees in full (its times: from events). free returns gaps of at least minutes (default 30), within dayStart/dayEnd (HH:mm, default 08:00/20:00). from/to are ISO local date-times, default today midnight to the next midnight. action=create needs title, start and end (or minutes); start/end are ISO local date-times. Optional location, description, calendar (display name). It always asks on a card first; after Add, repeat exactly the same args to insert once. No creates on Don't.",
         schema("action" to "string", "id" to "integer", "from" to "string", "to" to "string", "minutes" to "integer",
             "dayStart" to "string", "dayEnd" to "string", "title" to "string", "start" to "string", "end" to "string",
             "location" to "string", "description" to "string", "calendar" to "string", required = listOf("action")))
@@ -137,11 +137,14 @@ class Calendar(private val ctx: Context, private val gate: CalendarGate = Calend
         return out
     }
 
-    private fun kotlinx.serialization.json.JsonObjectBuilder.details(e: Instance, zone: ZoneId, who: List<String>, cut: Int?, people: Int?) {
+    /** [times] = false for one event read by id: a recurring event's stored start is the series' first, not this occurrence (Codex review). */
+    private fun kotlinx.serialization.json.JsonObjectBuilder.details(e: Instance, zone: ZoneId, who: List<String>, cut: Int?, people: Int?, times: Boolean = true) {
         put("id", e.id); put("title", e.title)
-        val eventZone = if (e.allDay) ZoneOffset.UTC else zone
-        put("start", stamp(e.start, eventZone)); put("end", stamp(e.end, eventZone))
-        put("allDay", e.allDay); put("location", e.location); put("calendar", e.calendar)
+        if (times) {
+            val eventZone = if (e.allDay) ZoneOffset.UTC else zone
+            put("start", stamp(e.start, eventZone)); put("end", stamp(e.end, eventZone)); put("allDay", e.allDay)
+        }
+        put("location", e.location); put("calendar", e.calendar)
         if (e.description.isNotBlank()) {
             val clipped = cut != null && e.description.length > cut
             put("description", if (clipped) e.description.take(cut!!).trimEnd() + "…" else e.description)
@@ -170,7 +173,7 @@ class Calendar(private val ctx: Context, private val gate: CalendarGate = Calend
                 Instant.ofEpochMilli(if (c.isNull(3)) c.getLong(2) else c.getLong(3)), c.getInt(4) != 0, c.getString(5).orEmpty(), c.getString(6).orEmpty(), c.getString(7).orEmpty())
         } ?: return error("no event with id $id")
         return buildJsonObject {
-            put("event", buildJsonObject { details(e, zone, attendees(listOf(id))[id].orEmpty(), cut = 4_000, people = null) })
+            put("event", buildJsonObject { details(e, zone, attendees(listOf(id))[id].orEmpty(), cut = 4_000, people = null, times = false) })
             put("summary", "“${e.title}”")
         }
     }

@@ -97,6 +97,11 @@ class CalendarTest {
                 val zone = ZoneId.systemDefault()
                 assertEquals(start.atZone(zone).toInstant(), OffsetDateTime.parse(saved.getValue("start").jsonPrimitive.content).toInstant())
                 assertEquals(end.atZone(zone).toInstant(), OffsetDateTime.parse(saved.getValue("end").jsonPrimitive.content).toInstant())
+                // 11 Dec: the description comes with each event, and one event comes in full from the real provider by its id.
+                assertEquals("Instrumentation fixture", saved.getValue("description").jsonPrimitive.content)
+                val one = tool.run(buildJsonObject { put("action", "event"); put("id", eventId!!) }).getValue("event").jsonObject
+                assertEquals(title, one.getValue("title").jsonPrimitive.content)
+                assertEquals("Instrumentation fixture", one.getValue("description").jsonPrimitive.content)
                 val free = tool.run(buildJsonObject {
                     put("action", "free"); put("from", start.toString()); put("to", end.toString()); put("minutes", 30)
                 })

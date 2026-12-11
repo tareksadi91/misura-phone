@@ -98,6 +98,8 @@ class CalendarDetailsRouteTest {
         val full = results[1]["event"]!!.jsonObject
         assertEquals(store.description, full["description"]!!.jsonPrimitive.content)
         assertEquals(3, full["attendees"]!!.jsonArray.size)
+        // Codex review: a recurring event's stored start is the series' first, not this occurrence; the times stay with action=events.
+        assertEquals(null, full["start"]); assertEquals(null, full["end"])
     }
 }
 

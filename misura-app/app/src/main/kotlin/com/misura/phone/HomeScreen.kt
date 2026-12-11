@@ -1136,7 +1136,7 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
                 onRemove = { onDismiss(running.map { it.id }) }, onClick = onEarlier) }
             shownShortcuts.forEach { sc -> key("shortcut:" + sc.id) { Column {
                 Box {
-                    TaskLine(sc.title, "${sc.title}, shortcut", { ShortcutSign(sc.app) }, action = "Remove", onRemove = { onRemoveShortcut(sc) },
+                    TaskLine(sc.title, com.misura.phone.screen.shortcutSays(sc.title, sc.app?.let { com.misura.phone.screen.rememberAppName(it) }) + ", shortcut", { ShortcutSign(sc.app) }, action = "Remove", onRemove = { onRemoveShortcut(sc) },
                         onLongClick = { onMenu(sc.id) }) { onShortcut(sc) }
                     if (menuFor == sc.id) com.misura.phone.screen.MenuPopup(onDismiss = { onMenu(null) }) {
                         com.misura.phone.screen.MenuItem("Remove from Home") {

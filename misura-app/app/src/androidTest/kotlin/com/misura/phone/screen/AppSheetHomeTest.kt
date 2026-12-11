@@ -168,11 +168,18 @@ class AppSheetHomeTest {
         waitFor(hasContentDescription("Added to Home"))
         val s = store.all().single()
         s.target shouldBe Target.AppShortcut(pkg, "a")
-        s.title shouldBe "Club · Check in"
+        s.title shouldBe "Check in" // the label only: the app mark in front of the Home line names the app
         s.prompt shouldBe null
         pins.of(pkg) shouldBe setOf("a")
         count(hasText("App info")) shouldBe 1 // the menu stays open
         waitFor(hasContentDescription(", shortcut", substring = true)) // with Home free, the new line shows under the open menu
+    }
+
+    // 11 Dec: the line shows the label alone and the mark is silent, so TalkBack names the app from the package.
+    @Test fun aHomeShortcutLineSaysItsApp() {
+        kept("Check in", Target.AppShortcut("com.misura.testapp", "x"))
+        show()
+        waitFor(hasContentDescription("Check in, TestChat, shortcut"))
     }
 
     @Test fun addAppToHome() {
@@ -206,7 +213,7 @@ class AppSheetHomeTest {
         (listOf("One", "Two", "Three") + extra + "Cancel").forEach { count(notHomeLine(it)) shouldBe 1 }
         click(notHomeLine("Two"))
         rule.waitUntil(8_000) { store.all().any { it.target == Target.AppShortcut(pkg, "a") } }
-        store.all().map { it.title }.toSet() shouldBe setOf("One", "Three", "Club · Check in") + extra
+        store.all().map { it.title }.toSet() shouldBe setOf("One", "Three", "Check in") + extra
         waitFor(remove)
         count(full) shouldBe 0
     }

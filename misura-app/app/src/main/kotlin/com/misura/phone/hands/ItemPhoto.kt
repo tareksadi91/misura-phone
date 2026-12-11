@@ -171,11 +171,18 @@ fun nudgeFor(root: UiNode, at: IntArray, w: Int, h: Int): Nudge? {
 fun photoCutOff(root: UiNode, at: IntArray, w: Int, h: Int) = look(root, at, w, h)?.third == true
 
 /** True when [what] is in the words shown inside [tile] (lowercase, spaces collapsed). A price counts only as a whole token: "20,00 €" is not in "120,00 €" (Codex P2). */
-fun onTile(root: UiNode, tile: IntArray, what: String): Boolean {
+/** The words shown on one thing's tile, in screen order, for a refused save to copy from (at most [max] characters). */
+fun tileText(root: UiNode, tile: IntArray, max: Int = 300): String = tileWords(root, tile).distinct().joinToString(" · ").take(max)
+
+private fun tileWords(root: UiNode, tile: IntArray): List<String> {
     val shown = mutableListOf<String>()
     fun walk(n: UiNode) { if (tile.holds(n.bounds)) shown += n.words(); n.children.forEach(::walk) }
     walk(root)
-    val want = norm(what); val all = norm(shown.joinToString(" "))
+    return shown
+}
+
+fun onTile(root: UiNode, tile: IntArray, what: String): Boolean {
+    val want = norm(what); val all = norm(tileWords(root, tile).joinToString(" "))
     if (want.isEmpty()) return false
     var from = all.indexOf(want)
     while (from >= 0) {

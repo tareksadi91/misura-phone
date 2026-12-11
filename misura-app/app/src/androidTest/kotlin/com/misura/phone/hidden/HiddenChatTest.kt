@@ -274,6 +274,8 @@ class HiddenChatTest {
         var refused = ""
         val none = useApp(brainOf(open, { "item" to args("i" to at(it, "Blue lamp"), "title" to "Blue lamp", "price" to "30 €") }, { refused = it; "done" to args("result" to "ok") })).run(goal())
         check("not recorded: use the title and price exactly as shown" in refused) { refused }
+        // Phone, 11 Dec: shopping runs retried refused saves blind until the step cap. The refusal now shows that thing's own words.
+        refused.substringAfter("That thing shows: ", "").substringBefore("\"").let { shows -> check("Blue lamp" in shows && "12 €" in shows) { refused } }
         none["items"] shouldBe null
         val made = useApp(brainOf(open, { "item" to args("i" to at(it, "Red lamp"), "title" to "Zebra lamp") }, { "done" to args("result" to "ok") })).run(goal())
         made["items"] shouldBe null

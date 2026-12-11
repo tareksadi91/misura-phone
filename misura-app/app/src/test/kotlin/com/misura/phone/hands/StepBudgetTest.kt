@@ -20,4 +20,11 @@ class StepBudgetTest {
         (0 until 60).all { c.step(it, it) } shouldBe true
         c.step(60, 60) shouldBe false; c.left(59) shouldBe 1
     }
+    @Test fun theLineSaysWhyItStopped() {
+        val a = StepBudget(patience = 25, ceiling = 60); (0..25).forEach { a.step(it, 0) }
+        a.out(25, 0) shouldBe "didn't finish in 25 steps"                        // nothing ever found: as before
+        val b = StepBudget(patience = 25, ceiling = 60); b.step(0, 0); b.step(3, 1); (4..28).forEach { b.step(it, 1) }
+        b.out(28, 0) shouldBe "didn't finish: nothing new in the last 25 steps"
+        b.out(60, 2) shouldBe "didn't finish in 60 steps: kept repeating the same taps (2 repeats)"
+    }
 }

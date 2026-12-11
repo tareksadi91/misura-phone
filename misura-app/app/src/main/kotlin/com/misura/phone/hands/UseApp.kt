@@ -696,7 +696,7 @@ class UseApp(
             fun stopSteps(why: String) { if (queue.isNotEmpty()) { did += "${did.size + 1}. steps stopped before step ${stepNo + 1} of $stepsTotal: $why; the remaining ${queue.size} were not run"; queue.clear() } }
             budget = StepBudget(maxActions, ceiling)
             repeat(ceiling) { n ->
-                if (!budget.step(n, things.size)) return gaveUp(budget.out(n, repeats))
+                if (!budget.step(n, things.size + found.size)) return gaveUp(budget.out(n, repeats))
                 if (late()) return gaveUp("took too long")
                 if (queue.isNotEmpty() && synchronized(lock) { heard.size } > plannedWith) stopSteps("the user said something new")
                 val t0 = System.nanoTime()

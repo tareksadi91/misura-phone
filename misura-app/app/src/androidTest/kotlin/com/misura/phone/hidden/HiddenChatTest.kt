@@ -98,7 +98,7 @@ class HiddenChatTest {
         val r = mk(brain, maxActions = 2).run(kotlinx.serialization.json.buildJsonObject {
             put("app", kotlinx.serialization.json.JsonPrimitive(TEST_PKG)); put("goal", kotlinx.serialization.json.JsonPrimitive("compare prices")) })
         val err = (r["error"] as kotlinx.serialization.json.JsonPrimitive).content
-        err.lineSequence().first() shouldBe "didn't finish in 2 steps"            // the step line: short, no screen dump
+        err.lineSequence().first() shouldBe "didn't finish: nothing new in the last 2 steps" // the step line: short, no screen dump; a note is progress (11 Dec)
         check("Found so far: first pair costs 120" in err) { err }               // the model still gets what was found
         check("noted: first pair costs 120" in shown[1]) { shown[1] }            // and it saw its own note on the next screen
     }

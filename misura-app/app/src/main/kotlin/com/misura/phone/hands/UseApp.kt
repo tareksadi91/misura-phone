@@ -545,7 +545,7 @@ class UseApp(
             if (use != null) { runCatching { hidden.again(s) }; log("use_app $pkg: resumed kind=${use.kind} age_ms=${use.ageMs}") }
             else {
                 runCatching { hidden.allowNotifications(pkg) }
-                if (!hidden.launch(s, pkg)) return err("could not open $pkg. Installed apps: ${hidden.launchable().joinToString()}")
+                if (!hidden.launch(s, pkg)) return err("could not open $pkg.\nInstalled apps: ${hidden.launchable().joinToString()}")
             }
             val app = name(pkg)
             val did = (use?.did.orEmpty() + listOfNotNull(use?.let { if (it.ask) "${it.did.size + 1}. the user was asked and answered; the screen is still open where you stopped" else "1. the app is still open on the page where the things were recorded" })).toMutableList()
@@ -710,7 +710,7 @@ class UseApp(
                     resumed = false; did.clear(); runCatching { hidden.close(s) }
                     s = runCatching { hidden.open(W, H, DPI) }.getOrNull()?.also { opened++ } ?: return err("no hidden screen (Shizuku not running?)")
                     runCatching { hidden.allowNotifications(pkg) }
-                    if (!hidden.launch(s, pkg)) return err("could not open $pkg. Installed apps: ${hidden.launchable().joinToString()}")
+                    if (!hidden.launch(s, pkg)) return err("could not open $pkg.\nInstalled apps: ${hidden.launchable().joinToString()}")
                     l0 = screen(s)
                 } else if (l0 == null && backed) {
                     // The model pressed back on the app's first screen and that closed it: open it again, once per run.

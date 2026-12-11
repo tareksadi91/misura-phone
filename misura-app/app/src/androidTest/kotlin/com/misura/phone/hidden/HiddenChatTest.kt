@@ -117,6 +117,14 @@ class HiddenChatTest {
     private fun useApp(brain: com.misura.core.agent.Brain) = mk(brain, maxActions = 4, filesDir = ctx.filesDir)
     private fun goal(vararg kv: Pair<String, Any>) = args("app" to TEST_PKG, "goal" to "find things", *kv)
 
+    /** Phone, 11 Dec: a guessed package that isn't installed put every installed app on the step line. The step shows the first line only. */
+    @Test fun anAppThatIsNotInstalledSaysSoOnOneLine(): Unit = runBlocking {
+        val r = useApp(brainOf({ "done" to args("result" to "ok") })).run(args("app" to "com.example.notinstalled", "goal" to "find things"))
+        val err = (r["error"] as kotlinx.serialization.json.JsonPrimitive).content
+        err.lineSequence().first() shouldBe "could not open com.example.notinstalled."
+        check("Installed apps:" in err) { err } // the model still gets the list
+    }
+
     @Test fun homeWaitsForMatchingGeneralStartup() = runBlocking { verifyStartupHandoff(chat = false) }
 
     @Test fun homeWaitsForMatchingChatStartup() = runBlocking { verifyStartupHandoff(chat = true) }

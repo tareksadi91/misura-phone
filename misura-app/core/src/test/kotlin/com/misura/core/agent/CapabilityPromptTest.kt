@@ -39,4 +39,9 @@ class CapabilityPromptTest {
         assert("A tool that has what is asked comes first; use_app is only for what no tool can do." in prompt)
         assert("description and attendees" in prompt)
     }
+
+    /** Phone, 11 Dec: Kleinanzeigen and Vinted found 4 things, Amazon then asked before a tap; after "no" only "Left it." showed. */
+    @Test fun aNoAfterFindingThingsStillShowsThem() {
+        assert("unless use_app already returned items for this request: then call show_items with them and the line \"Left it.\"" in systemPrompt("Fixture briefing"))
+    }
 }

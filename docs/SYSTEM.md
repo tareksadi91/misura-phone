@@ -323,6 +323,7 @@ This is the progress list for release item 1, not an additional release mileston
 - [ ] Measure first-step/card/send latency and existing parked-screen reuse; improve item reopening after expiry. Investigate cold-start blank home if still reproducible.
 - [~] *(Sign-in-wall handling built, #17; no live wall seen.)* Improve conditional shopping searches, sign-in-wall handling and source-limited photo quality; improve unreadable system-permission handling without silently granting permissions.
 - [ ] Hide/restore apps; swipe-up plus TalkBack app-list action; unmatched Enter hands words to Misura; quiet “new” marker and light haptics; learned shortcuts. (Kept shortcuts live on Home as lines: owner confirmed 27 Nov, see the Home shortcuts epic.)
+- [ ] **Reorder Home shortcuts by drag (owner, 11 Dec; not now).** Long-press still opens the menu with Remove; holding and dragging instead lifts the line and it swaps places with the line under the finger, like rearranging apps on a home screen (e.g. a playlist further down, a check-in further up). Order is saved. Needs a TalkBack equivalent (move up/down actions) and must not fire the line's tap or swipe-to-remove.
 - [ ] Check carousel under TalkBack, outdoor contrast and small working animation. Failure color, promoting overlooked drafts and extra suggested-reply taps are conditional follow-ups, not mandated redesigns.
 
 **Remaining device validation / demos:**

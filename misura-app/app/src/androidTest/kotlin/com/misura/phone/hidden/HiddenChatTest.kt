@@ -113,7 +113,7 @@ class HiddenChatTest {
     }
     private fun args(vararg kv: Pair<String, Any>) = kotlinx.serialization.json.buildJsonObject { kv.forEach { (k, v) -> put(k, if (v is Boolean) kotlinx.serialization.json.JsonPrimitive(v) else if (v is Int) kotlinx.serialization.json.JsonPrimitive(v) else kotlinx.serialization.json.JsonPrimitive(v.toString())) } }
     /** Index of the element line whose words are exactly [words], in the screen text the model is shown. */
-    private fun at(screenText: String, words: String) = Regex("""\[(\d+)] \w+ \\"${Regex.escape(words)}\\"""").find(screenText)!!.groupValues[1].toInt()
+    private fun at(screenText: String, words: String) = (Regex("""\[(\d+)] \w+ \\"${Regex.escape(words)}\\"""").find(screenText) ?: error("no \"$words\" on the screen the hand saw:\n$screenText")).groupValues[1].toInt()
     private fun useApp(brain: com.misura.core.agent.Brain) = mk(brain, maxActions = 4, filesDir = ctx.filesDir)
     private fun goal(vararg kv: Pair<String, Any>) = args("app" to TEST_PKG, "goal" to "find things", *kv)
 
@@ -1234,7 +1234,7 @@ class HiddenChatTest {
 
     // --- Approval gate, Codex audit 21 Nov: each case runs the real UseApp route against the fixture's Gate page / forms. ---
     private fun page(name: String) = { t: String -> "tap" to args("i" to at(t, name)) }
-    private fun nth(t: String, words: String, k: Int) = Regex("""\[(\d+)] \w+ \\"${Regex.escape(words)}\\"""").findAll(t).elementAt(k).groupValues[1].toInt()
+    private fun nth(t: String, words: String, k: Int) = (Regex("""\[(\d+)] \w+ \\"${Regex.escape(words)}\\"""").findAll(t).elementAtOrNull(k) ?: error("no \"$words\" #$k on the screen the hand saw:\n$t")).groupValues[1].toInt()
     private fun statusOnScreen() = runBlocking {
         val d = screen.taskDisplayOf(TEST_PKG) ?: return@runBlocking null
         ScreenReader.root(d)?.findAccessibilityNodeInfosByViewId("$TEST_PKG:id/status")?.firstOrNull()?.text?.toString()

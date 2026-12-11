@@ -199,7 +199,7 @@ class AgentTest {
     @Test fun findThenShowPlacesSetsPlacesAndLine() = runTest {
         val r = agent(ScriptedBrain(call("find_places"), call("show_places", showBoth)), places())
         val id = r.agent.start("restaurants", TurnOrigin.OWNER); advanceUntilIdle()
-        r.session(id).places shouldBe Places(listOf("A", "B"), "B")
+        r.session(id).places shouldBe Places(listOf("A", "B"), "B", "Prado is quieter")
         r.session(id).say shouldBe Say.Answer("Prado is quieter")
         r.session(id).status shouldBe SessionStatus.IDLE
     }
@@ -208,7 +208,7 @@ class AgentTest {
         val brain = ScriptedBrain(Calls(listOf(Triple("find_places", obj(), "a"), Triple("show_places", showBoth, "b"))))
         val r = agent(brain, places())
         val id = r.agent.start("x", TurnOrigin.OWNER); advanceUntilIdle()
-        r.session(id).places shouldBe Places(listOf("A", "B"), "B")
+        r.session(id).places shouldBe Places(listOf("A", "B"), "B", "Prado is quieter")
     }
 
     @Test fun terminalToolStillAnswersEveryCallInTheReply() = runTest {
@@ -224,7 +224,7 @@ class AgentTest {
         val r = agent(ScriptedBrain(call("find_places"), call("show_places", showBoth), call("answer", ans("Prado opens at 19:00"))), places())
         val id = r.agent.start("restaurants", TurnOrigin.OWNER); advanceUntilIdle()
         r.agent.followUp(id, "when does Prado open?"); advanceUntilIdle()
-        r.session(id).places shouldBe Places(listOf("A", "B"), "B")
+        r.session(id).places shouldBe Places(listOf("A", "B"), "B", "Prado is quieter")
         r.session(id).say shouldBe Say.Answer("Prado opens at 19:00")
     }
 

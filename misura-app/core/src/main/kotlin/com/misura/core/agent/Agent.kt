@@ -809,7 +809,7 @@ class Agent(
         }
     }
 
-    private suspend fun setPlaces(id: String, p: Places, line: String?) { val s = store.load(id)!!; store.save(withSay(s, line?.let { Say.Answer(it) }).copy(places = p, items = null)) }
+    private suspend fun setPlaces(id: String, p: Places, line: String?) { val s = store.load(id)!!; store.save(withSay(s, line?.let { Say.Answer(it) }).copy(places = p.copy(line = line), items = null)) }
     private suspend fun setItems(id: String, i: Items, line: String?) { val s = store.load(id)!!; store.save(withSay(s, line?.let { Say.Answer(it) }).copy(items = i, places = null)) }
     /** The draft's card plus its will step. A replaced draft's step hides at render ([shownSteps]); the saved step stays. */
     /** [first] = the first draft of a model reply: it takes the card (what was there is retired). Later drafts of the same reply join it. */

@@ -94,4 +94,14 @@ class NavTest {
         homeLine(s(say = Say.Answer("Namsan opens at 12")), "bibimbap", stale = true) shouldBe "bibimbap · Older answer"
         homeLine(s(places = Places(listOf("P"))), "bibimbap", stale = true) shouldBe "bibimbap · 1 place"
     }
+
+    /** Phone, 11 Dec (M0 51): cafés shown and a WhatsApp message sent in one task; after the send the finished card kept the screen and the cafés never came back. */
+    @Test fun aFinishedCardLetsGoOfTheScreen() {
+        val card = Say.Approve("t1", "FriendA", "WhatsApp", also = listOf(Say.Also("t2", "FriendB")))
+        cardHoldsScreen(card, { false }) shouldBe true // waits for the tap
+        cardHoldsScreen(card, { it == "t1" }) shouldBe true // one of two went out
+        cardHoldsScreen(card.copy(more = true), { true }) shouldBe true // sent, Misura carries on
+        cardHoldsScreen(card, { true }) shouldBe false // finished: what it covered comes back
+        cardHoldsScreen(Say.Answer("Hi"), { true }) shouldBe false
+    }
 }

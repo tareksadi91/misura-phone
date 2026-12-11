@@ -517,7 +517,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     val homeHasLines = rows.any { it.visibleOnHome } || shortcuts.isNotEmpty()
     LaunchedEffect(homeTap) { if (homeTap != 0L) goHome() }
     // A task whose message went out is finished: nothing on it needs you (design-system §8 "done, then folds into home").
-    val finished = open?.takeIf { it.s.id == openId }?.let { o -> (o.s.say as? Say.Approve)?.let { a -> !a.more && a.all.all { o.tasks[it]?.state in SENT } } } == true
+    val finished = open?.takeIf { it.s.id == openId }?.let { o -> o.s.say is Say.Approve && !com.misura.core.agent.cardHoldsScreen(o.s.say) { o.tasks[it]?.state in SENT } } == true
     // It folds when you leave (screen off, another app), never on a timer that could pull it away while you read.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (finished) goHome() }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
@@ -601,8 +601,9 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                 Box(Modifier.weight(1f).fillMaxWidth().pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false); pressed = true; waitForUpOrCancellation(); pressed = false } }) {
                     // The exchange in front, with the steps from before a tap on its question (a look-up keeps its sources line).
                     val turnSteps = (o.thread.lastOrNull()?.let { it.turn..it.last } ?: o.turn..o.turn).let { r -> o.steps.filter { it.turn in r } }
-                    // A drafted message takes the screen: your words, the steps with their will line, the card under them.
-                    val drafting = say is Say.Approve
+                    // A drafted message takes the screen: your words, the steps with their will line, the card under them. Once it is
+                    // finished it lets go, and the places or things it covered are in front again (11 Dec).
+                    val drafting = say is Say.Approve && !finished
                     when (val t = nav.top) {
                         Screen.History -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = M.gutter - M.m), verticalArrangement = Arrangement.spacedBy(16.u)) {
                             // The whole task, oldest first: what you said, what Misura did, what it said.
@@ -612,19 +613,19 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                         // Notes sit on Home, never inside a task (nav is reset when one opens): nothing to draw here.
                         Screen.Notes, is Screen.Note -> {}
                         is Screen.Detail -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(M.p)) {
-                            if (say is Say.Approve && !thinking) Drafted(o, say, turnSteps, now, openHistory)
+                            if (drafting && !thinking) Drafted(o, say as Say.Approve, turnSteps, now, openHistory)
                             else if (thinking) Working(o, turnSteps, now, openHistory, thinking = true)
                             else (say as? Say.Answer)?.takeIf { o.s.revision > detailRevision }?.let { AnswerText(it.line, Modifier.padding(horizontal = M.gutter - M.m), it) }
                             // While Misura works on it, the place steps aside: the "Working on" chip names it, and the steps no longer push
                             // the card down a step at a time (owner, 26 Nov). It comes back with the answer.
-                            if (say !is Say.Approve && !thinking) front?.let { PlaceDetail(it, photos, today = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate()) }
+                            if (!drafting && !thinking) front?.let { PlaceDetail(it, photos, today = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate()) }
                         }
                         Screen.FullMap, Screen.Root -> when {
                             t == Screen.FullMap || (!thinking && places.isNotEmpty() && items.isEmpty() && !drafting && (say as? Say.Answer)?.citations.isNullOrEmpty()) -> {
                                 // The same "you" dot as near-me app finds (owner 10 Dec: no dot on the café map); only a search around the phone keeps one.
                                 val pids = places.map { it.id }
                                 val you by remember(o.s.id, pids) { derivedStateOf { now; com.misura.phone.hands.NearYou.at(o.s.id, pids) } }
-                                DecisionScreen(places, o.s.places?.pick, (say as? Say.Answer)?.line, nav.index, { nav = nav.select(it) },
+                                DecisionScreen(places, o.s.places?.pick, (say as? Say.Answer)?.line ?: o.s.places?.line, nav.index, { nav = nav.select(it) },
                                     { id -> detailRevision = o.s.revision; nav = nav.open(Screen.Detail(id)) }, photos,
                                     onMapTap = { if (nav.top != Screen.FullMap) nav = nav.open(Screen.FullMap) }, expanded = t == Screen.FullMap, you = you)
                             }
@@ -832,7 +833,7 @@ private fun atmosphereOf(plainHome: Boolean, earlier: Boolean, requestKeyboard: 
     val say = o.s.say
     val places = o.s.places?.placeIds?.mapNotNull { o.facts[it] }.orEmpty()
     val items = o.s.items?.itemIds?.mapNotNull { o.items[it] }.orEmpty()
-    val drafting = say is Say.Approve
+    val drafting = com.misura.core.agent.cardHoldsScreen(say) { o.tasks[it]?.state in SENT }
     val cited = (say as? Say.Answer)?.citations?.isNotEmpty() == true
     val bottomCard = !thinking && when (say) {
         is Say.Question, is Say.Problem -> true
@@ -841,7 +842,7 @@ private fun atmosphereOf(plainHome: Boolean, earlier: Boolean, requestKeyboard: 
     }
     val cardInFront = when (val t = nav.top) {
         Screen.FullMap -> true
-        is Screen.Detail -> !thinking && say !is Say.Approve && o.facts[t.placeId] != null
+        is Screen.Detail -> !thinking && !drafting && o.facts[t.placeId] != null
         Screen.Root -> (!thinking && places.isNotEmpty() && items.isEmpty() && !drafting && !cited) ||
             !(thinking || (places.isEmpty() && items.isEmpty()) || drafting || cited) && items.isNotEmpty()
         else -> false

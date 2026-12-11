@@ -109,3 +109,9 @@ fun onHome(s: Session, now: Long, kind: HomeKind = homeKind(s)): Boolean {
 
 /** Exactly halfway still springs back; velocity never dismisses a short swipe. */
 fun pastDismissThreshold(left: Float, width: Float): Boolean = width > 0 && left > width / 2
+
+/**
+ * A message card holds the task screen while it waits or while Misura carries on after its send. Once finished (every message
+ * sent, nothing more to do) it lets go: what it covered, such as the places shown in the same reply, is in front again (11 Dec).
+ */
+fun cardHoldsScreen(say: Say?, sent: (String) -> Boolean): Boolean = say is Say.Approve && (say.more || !say.all.all(sent))

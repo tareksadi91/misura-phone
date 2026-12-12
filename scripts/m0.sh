@@ -6,6 +6,8 @@
 set -uo pipefail
 : "${ANDROID_SERIAL:?Select the target phone first: export ANDROID_SERIAL=...}"
 dir=${1:?Give an output directory outside the repo}; mkdir -p "$dir"; out=$dir/results.md
+# Results hold private screen text and a real contact name: refuse a directory inside this (public) repo.
+case "$(cd "$dir" && pwd -P)/" in "$(cd "$(dirname "$0")/.." && pwd -P)/"*) echo "Give an output directory outside the repo" >&2; exit 2;; esac
 a() { adb -s "$ANDROID_SERIAL" shell "$@"; }
 log() { a logcat -d -s MisuraAgent 2>/dev/null; }
 # turn: only this ask's lines: from its "user turn (N chars)" on, dropping lines of any other session.
@@ -59,6 +61,18 @@ row 1 Places "$(pass '[[ $tools == *find_places* && $places == "near=phone place
 ask "When did the Berlin TV tower open to the public"; row 2 "Web search" "$(pass '[[ $tools == *look_up* && $text == *1969* ]]') $tools"
 ask "Do I have anything in my calendar on 25 December 2030"; row 3 Calendar "$(pass '[[ $tools == *calendar* ]]') $tools"
 ask "Is there a contact named Zebedee Quornfield"; row 4 Contacts "$(pass '[[ " $tools " == *" contacts "* ]]') $tools"  # the tool itself, not an app id containing "contacts"
+# 4b: a contact that exists, read from this phone at run time (never in the repo): the first two-word, letters-only name
+# with a number of 6+ digits; every number of that name counts (the tool returns them all). PASS = the contacts tool ran
+# and one text on screen holds one of those numbers' last 6 digits (digits of one element only, not the whole screen).
+c=$(a content query --uri content://com.android.contacts/data/phones --projection display_name:data1 | tr -d '\r' | awk -F', data1=' '
+  { n = $1; sub(/.*display_name=/, "", n); d = $2; gsub(/[^0-9]/, "", d) }
+  n ~ /^[[:alpha:]]+ [[:alpha:]]+$/ && length(d) >= 6 { if (name == "") name = n; if (n == name) s = s " " substr(d, length(d) - 5) }
+  END { if (name != "") print name "|" s }')
+if [ -n "$c" ]; then
+  ask "What is the phone number of ${c%%|*}"; ok=0
+  for suf in ${c#*|}; do echo "$text" | grep -o '"[^"]*"' | tr -cd '0-9\n' | grep -q "$suf" && ok=1; done
+  row 4b "Contact found" "$(pass '[[ " $tools " == *" contacts "* && $ok == 1 ]]') $tools"
+else row 4b "Contact found" "CHECK no two-word contact with a 6+ digit number on this phone"; fi
 ask "Open Maps";                                  row 5 "Open app" "$(pass '[[ $front == *maps* ]]') front=$front"
 a input keyevent KEYCODE_HOME; sleep 2; n0=$(notes)   # Home clears earlier alerts; count after it
 ask "Open Settings and search for battery, just show the results" keep; row 6 "App control shown" "$(pass '[[ $tools == *"use_app com.android.settings"* && $front == *settings* ]]') $tools"

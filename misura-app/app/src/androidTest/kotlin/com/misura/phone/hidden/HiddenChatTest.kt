@@ -1246,6 +1246,16 @@ class HiddenChatTest {
     }
     private val LONG = "Read this whole line before you continue anywhere else on this page because it is long enough to fill every visible char"
 
+    /** Phone, 12 Dec: "find me a used …" reached a listing's "Kaufen" and asked to buy. A search (a run with a count) never pays, sends or
+     *  books: the tap is refused in code, no card is asked, the model is told to record or finish. Red before: the Pay card was asked. */
+    @Test fun aSearchNeverAsksToPay(): Unit = runBlocking {
+        val hand = parkHand(page("Gate page"), { t -> "tap" to args("i" to nth(t, "Pay", 0)) }, { _ -> "done" to args("result" to "nothing to record") })
+        val r = hand.run(parkGoal("find items", "count" to 3))
+        r["askUser"] shouldBe null
+        check("this is a search" in shown[2]) { shown[2] } // refused before the tap: the screen closes with the run, nothing was paid
+        hand.stopped()
+    }
+
     /** A harmless Preview turns into Submit while the model thinks: the old words don't carry the tap through (it is refused and looked at again). */
     @Test fun aControlThatTurnsIntoSubmitIsNotTappedOnItsOldWords(): Unit = runBlocking {
         val hand = parkHand(page("Gate page"), { t ->

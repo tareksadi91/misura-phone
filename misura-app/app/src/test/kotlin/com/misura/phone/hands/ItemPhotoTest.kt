@@ -162,6 +162,32 @@ class ItemPhotoTest {
         priceOnTile(r, t.bounds, "54.00 €") shouldBe null
     }
 
+    /** Phone, 12 Dec: Vinted's listing page writes its price with a no-break space ("55,00\u00A0€"); the model writes a plain one. */
+    @Test fun aNoBreakSpaceIsASpace() {
+        val t = n(b(40, 400, 1040, 900), kids = arrayOf(n(b(60, 420, 1000, 480), "Bluetooth Kopfhörer"), n(b(60, 500, 400, 560), "55,00\u00A0€")))
+        onTile(root(t), t.bounds, "55,00 €") shouldBe true
+    }
+
+    /** Kleinanzeigen results, 12 Dec (real tree): the photo node holds a small heart button, and the row's one label covers the whole row. */
+    @Test fun aPhotoWithAButtonOnItUnderARowWideLabel() {
+        fun row(top: Int, label: String) = n(b(0, top, w, top + 348), clickable = true, kids = arrayOf(
+            n(b(0, top, w, top + 348), desc = label),
+            n(b(21, top + 11, 441, top + 337), kids = arrayOf(
+                n(b(326, top + 1, 452, top + 127), clickable = true, kids = arrayOf(n(b(336, top + 11, 441, top + 116), desc = "Zur Merkliste hinzufügen"), n(b(336, top + 11, 441, top + 116), cls = "android.widget.Button"))))),
+        ))
+        val r = root(n(b(0, 400, w, 2200), kids = arrayOf(row(1147, "Nothing Ear (3a).\nPreis 60 € VB."), row(1495, "Nothing Ear 3.\nPreis 94 € VB."))))
+        val (t, p) = photoOf(r, b(0, 1495, w, 1843), w, h)!!
+        t.list() shouldBe b(0, 1495, w, 1843).list()
+        p.list() shouldBe b(21, 1506, 441, 1832).list()
+    }
+
+    /** Codex, 12 Dec: a wordless strip of small labelled products is no photo, and several labels added up are no tile-wide overlay. */
+    @Test fun aStripOfLabelledProductsIsNoPhoto() {
+        val strip = n(b(0, 400, w, 950), kids = Array(4) { i -> n(b(20 + i * 260, 500, 220 + i * 260, 700), desc = "Product $i", cls = "android.widget.ImageView") })
+        val tile = n(b(0, 400, w, 1100), clickable = true, kids = arrayOf(strip, n(b(40, 1000, 600, 1060), "Blue lamp")))
+        photoOf(root(n(b(0, 300, w, 2000), kids = arrayOf(tile))), b(40, 1000, 600, 1060), w, h)!!.second shouldBe null
+    }
+
     /** A web list (clips at 180..2256) with one row: photo left, words right. [top] is the row's top, [ph] the photo's height. */
     private fun webRow(top: Int, ph: Int = 370): Pair<UiNode, IntArray> {
         val row = n(b(24, top, 1056, top + ph), kids = arrayOf(

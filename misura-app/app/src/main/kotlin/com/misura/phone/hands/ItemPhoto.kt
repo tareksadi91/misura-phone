@@ -6,7 +6,8 @@ private fun UiNode.words() = listOfNotNull(text?.takeIf { it.isNotBlank() }, des
 private fun IntArray.area() = maxOf(0, this[2] - this[0]) * maxOf(0, this[3] - this[1])
 private fun IntArray.holds(o: IntArray) = this[0] <= o[0] && this[1] <= o[1] && this[2] >= o[2] && this[3] >= o[3]
 private fun IntArray.overlap(o: IntArray) = intArrayOf(maxOf(this[0], o[0]), maxOf(this[1], o[1]), minOf(this[2], o[2]), minOf(this[3], o[3])).area()
-private fun norm(s: String) = s.lowercase().trim().replace(Regex("\\s+"), " ")
+// A no-break space is a space (Vinted's listing page writes "55,00\u00A0€", 12 Dec).
+private fun norm(s: String) = s.lowercase().replace(Regex("[\\s\\u00A0\\u202F]+"), " ").trim()
 
 /** The title blocks of a thing: clickable nodes with words under them (wide enough to be more than an icon button), else each word node. */
 private fun blocks(n: UiNode, minWidth: Int): List<UiNode> {
@@ -25,6 +26,14 @@ private fun wordsRect(n: UiNode): IntArray? {
 }
 
 /** Same test the photo search uses: a childless node with no words, at least 15% of the screen wide and 10% (of the width) tall. */
+/** A picture node that photoLike misses: a wordless box whose children are only small buttons on it (a heart), no text under it, so a
+ *  card's own background or a strip of labelled products never counts (Kleinanzeigen, 12 Dec; Codex). */
+private fun UiNode.pictureLike(w: Int): Boolean {
+    fun texty(n: UiNode): Boolean = !n.text.isNullOrBlank() || n.children.any(::texty)
+    return words().isEmpty() && !texty(this) && !editable && bounds[2] - bounds[0] >= w * 15 / 100 && bounds[3] - bounds[1] >= w * 10 / 100 &&
+        children.all { it.clickable && it.bounds.area() * 100 < bounds.area() * 15 } // only buttons on it, never small labelled products (Codex)
+}
+
 private fun UiNode.photoLike(w: Int) = children.isEmpty() && words().isEmpty() && !editable && bounds[2] - bounds[0] >= w * 15 / 100 && bounds[3] - bounds[1] >= w * 10 / 100
 
 /**
@@ -110,7 +119,11 @@ private fun look(root: UiNode, at: IntArray, w: Int, h: Int): Triple<IntArray, I
     val title = blocks(tile, min).firstOrNull()?.let(::wordsRect) ?: at
     val t = tile.bounds
     fun leaves(n: UiNode): List<UiNode> = if (n.children.isEmpty()) listOf(n) else n.children.flatMap(::leaves)
-    val photo = leaves(tile).filter { it.words().isEmpty() && !it.editable && it.bounds[2] - it.bounds[0] >= min && it.bounds[3] - it.bounds[1] >= w * 10 / 100 && it.bounds.overlap(title) * 10 <= it.bounds.area() }
+    fun all(n: UiNode): List<UiNode> = listOf(n) + n.children.flatMap(::all)
+    // A label as big as the tile is the row's screen-reader text laid over everything, not words drawn over the photo (Kleinanzeigen).
+    // One label node that big, not several labels added up (a carousel's product names: Codex).
+    val overlay = all(tile).any { it.words().isNotEmpty() && it.bounds.area() * 10 >= t.area() * 9 }
+    val photo = all(tile).filter { it !== tile && it.pictureLike(w) && (overlay || it.bounds.overlap(title) * 10 <= it.bounds.area()) }
         .maxByOrNull { it.bounds.area() }?.bounds
     if (photo != null) return Triple(t, photo, cut(root, photo, w, h, clip))
     // A tile whose parts are several clickable blocks (title, rating, price, basket) reads as many things above. Then it is the smallest
@@ -126,7 +139,16 @@ private fun look(root: UiNode, at: IntArray, w: Int, h: Int): Triple<IntArray, I
         }
     }
     // No picture node in the tree (some apps draw them without one): the part of the tile above its words.
+    // One tall node with no parts, maybe in same-size wrappers (Vinted's results tile, 12 Dec): the app draws photo and words inside it and names it all in one label.
+    // The photo is on top: its top square is this thing's own picture, never a neighbour's. ponytail: a tall card with words on top would
+    // crop words; add a pixel check if one turns up.
+    if (all(tile).all { it.bounds.contentEquals(t) } && all(tile).any { it.words().isNotEmpty() } && t[3] - t[1] >= (t[2] - t[0]) * 14 / 10 && t[2] - t[0] >= min) {
+        val top = intArrayOf(t[0], t[1], t[2], t[1] + (t[2] - t[0]))
+        return Triple(t, top, cut(root, top, w, h, clip))
+    }
     val above = intArrayOf(t[0], t[1], t[2], title[1]).takeIf { it[2] - it[0] >= min && it[3] - it[1] >= min }
+    // ponytail: a thing's own page (Vinted: one gallery image above the title, its own subtree) finds no photo here: no price can't be a
+    // wrong price, no photo can't be another thing's. A screen-wide "only big image" guess lent banners to listings (Codex, three rounds), so none.
     return Triple(t, above, above != null && cut(root, above, w, h, clip))
 }
 
@@ -186,6 +208,14 @@ private fun tileWords(root: UiNode, tile: IntArray): List<String> {
 fun stillShows(root: UiNode, bounds: IntArray, words: String): Boolean {
     fun walk(n: UiNode): Boolean = (n.bounds.contentEquals(bounds) && n.label() == words) || n.children.any(::walk)
     return words.isNotBlank() && walk(root)
+}
+
+/** The price as the tile spells it: the model's words, or the same amount with comma and point swapped ("53.00 €" for a shown
+ *  "53,00 €": the model rewrites the separator, Vinted 12 Dec). Null = not on the tile. onTile's digit guard still keeps 153,00 € apart. */
+fun priceOnTile(root: UiNode, tile: IntArray, price: String, also: String = ""): String? {
+    if (onTile(root, tile, price, also)) return price
+    val swapped = price.map { when (it) { '.' -> ','; ',' -> '.'; else -> it } }.joinToString("")
+    return swapped.takeIf { it != price && onTile(root, tile, it, also) }
 }
 
 /** [also] = the words of the element the model pointed at: it is the thing even when its label sits outside the tile (Kleinanzeigen, 11 Dec). */

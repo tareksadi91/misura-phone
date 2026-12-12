@@ -263,7 +263,7 @@ class HiddenChatTest {
         general.opened shouldBe 2
     }
 
-    /** Facts come off the screen: a title on the tile is recorded with its cropped photo, a made-up one (or another tile's price) is refused. */
+    /** Facts come off the screen: a title on the tile is recorded with its cropped photo, another tile's price is left off, a made-up title is refused. */
     @Test fun anItemIsRecordedFromTheScreenAndAMadeUpOneIsNot(): Unit = runBlocking {
         var told = ""
         val open = { t: String -> "tap" to args("i" to at(t, "Shop")) }
@@ -279,13 +279,18 @@ class HiddenChatTest {
         java.io.File(path).exists() shouldBe true
         val bmp = decodeItemPhoto(path).shouldNotBeNull()
         check(bmp.width > 200 && bmp.height > 200) { "${bmp.width}x${bmp.height}" }
+        // Another tile's price is left off, never shown (phone, 12 Dec: on a listing's own page the price sits outside the tile and every save was refused).
+        var noPrice = ""
+        val priceless = useApp(brainOf(open, { "item" to args("i" to at(it, "Blue lamp"), "title" to "Blue lamp", "price" to "30 €") }, { noPrice = it; "done" to args("result" to "ok") })).run(goal())
+        check("without a price" in noPrice) { noPrice }
+        val kept = (priceless["items"] as kotlinx.serialization.json.JsonArray).map { it as kotlinx.serialization.json.JsonObject }
+        kept.size shouldBe 1
+        kept[0]["price"] shouldBe null
+        // A made-up title is refused, and the refusal shows that thing's own words (phone, 11 Dec: blind retries until the step cap).
         var refused = ""
-        val none = useApp(brainOf(open, { "item" to args("i" to at(it, "Blue lamp"), "title" to "Blue lamp", "price" to "30 €") }, { refused = it; "done" to args("result" to "ok") })).run(goal())
+        val made = useApp(brainOf(open, { "item" to args("i" to at(it, "Red lamp"), "title" to "Zebra lamp") }, { refused = it; "done" to args("result" to "ok") })).run(goal())
         check("not recorded: use the title and price exactly as shown" in refused) { refused }
-        // Phone, 11 Dec: shopping runs retried refused saves blind until the step cap. The refusal now shows that thing's own words.
-        refused.substringAfter("That thing shows: ", "").substringBefore("\"").let { shows -> check("Blue lamp" in shows && "12 €" in shows) { refused } }
-        none["items"] shouldBe null
-        val made = useApp(brainOf(open, { "item" to args("i" to at(it, "Red lamp"), "title" to "Zebra lamp") }, { "done" to args("result" to "ok") })).run(goal())
+        refused.substringAfter("That thing shows: ", "").substringBefore("\"").let { shows -> check("Red lamp" in shows) { refused } }
         made["items"] shouldBe null
     }
 
@@ -593,7 +598,7 @@ class HiddenChatTest {
         }
         val r = useApp(brain()).run(goal("count" to 2))
         calls shouldBe 2
-        check("Record 2 things, then you are done." in goalLine) { goalLine }
+        check("Record up to 2 things." in goalLine) { goalLine }
         prim(r, "result") shouldBe "recorded 2 things"
         r["error"] shouldBe null
         itemsOf(r).size shouldBe 2
@@ -1240,6 +1245,16 @@ class HiddenChatTest {
         ScreenReader.root(d)?.findAccessibilityNodeInfosByViewId("$TEST_PKG:id/status")?.firstOrNull()?.text?.toString()
     }
     private val LONG = "Read this whole line before you continue anywhere else on this page because it is long enough to fill every visible char"
+
+    /** Phone, 12 Dec: "find me a used …" reached a listing's "Kaufen" and asked to buy. A search (a run with a count) never pays, sends or
+     *  books: the tap is refused in code, no card is asked, the model is told to record or finish. Red before: the Pay card was asked. */
+    @Test fun aSearchNeverAsksToPay(): Unit = runBlocking {
+        val hand = parkHand(page("Gate page"), { t -> "tap" to args("i" to nth(t, "Pay", 0)) }, { _ -> "done" to args("result" to "nothing to record") })
+        val r = hand.run(parkGoal("find items", "count" to 3))
+        r["askUser"] shouldBe null
+        check("this is a search" in shown[2]) { shown[2] } // refused before the tap: the screen closes with the run, nothing was paid
+        hand.stopped()
+    }
 
     /** A harmless Preview turns into Submit while the model thinks: the old words don't carry the tap through (it is refused and looked at again). */
     @Test fun aControlThatTurnsIntoSubmitIsNotTappedOnItsOldWords(): Unit = runBlocking {

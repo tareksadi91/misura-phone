@@ -153,6 +153,54 @@ class ItemPhotoTest {
         onTile(r, t.bounds, "0,00 €") shouldBe false
     }
 
+    @Test fun aPriceWithTheOtherDecimalSeparatorIsTheShownPrice() {
+        val t = n(b(40, 400, 520, 1100), kids = arrayOf(n(b(60, 890, 500, 950), "Nothing Ear (3)"), n(b(60, 960, 500, 1010), "153,00 € · 53,00 €")))
+        val r = root(t)
+        priceOnTile(r, t.bounds, "53.00 €") shouldBe "53,00 €"   // the model wrote a point; the card keeps the screen's comma
+        priceOnTile(r, t.bounds, "53,00 €") shouldBe "53,00 €"
+        priceOnTile(r, t.bounds, "3.00 €") shouldBe null         // still a whole amount only
+        priceOnTile(r, t.bounds, "54.00 €") shouldBe null
+    }
+
+    /** Phone, 12 Dec: Vinted's listing page writes its price with a no-break space ("55,00\u00A0€"); the model writes a plain one. */
+    @Test fun aNoBreakSpaceIsASpace() {
+        val t = n(b(40, 400, 1040, 900), kids = arrayOf(n(b(60, 420, 1000, 480), "Bluetooth Kopfhörer"), n(b(60, 500, 400, 560), "55,00\u00A0€")))
+        onTile(root(t), t.bounds, "55,00 €") shouldBe true
+    }
+
+    /** Kleinanzeigen results, 12 Dec (real tree): the photo node holds a small heart button, and the row's one label covers the whole row. */
+    @Test fun aPhotoWithAButtonOnItUnderARowWideLabel() {
+        fun row(top: Int, label: String) = n(b(0, top, w, top + 348), clickable = true, kids = arrayOf(
+            n(b(0, top, w, top + 348), desc = label),
+            n(b(21, top + 11, 441, top + 337), kids = arrayOf(
+                n(b(326, top + 1, 452, top + 127), clickable = true, kids = arrayOf(n(b(336, top + 11, 441, top + 116), desc = "Zur Merkliste hinzufügen"), n(b(336, top + 11, 441, top + 116), cls = "android.widget.Button"))))),
+        ))
+        val r = root(n(b(0, 400, w, 2200), kids = arrayOf(row(1147, "Nothing Ear (3a).\nPreis 60 € VB."), row(1495, "Nothing Ear 3.\nPreis 94 € VB."))))
+        val (t, p) = photoOf(r, b(0, 1495, w, 1843), w, h)!!
+        t.list() shouldBe b(0, 1495, w, 1843).list()
+        p.list() shouldBe b(21, 1506, 441, 1832).list()
+    }
+
+    /** Codex, 12 Dec: a wordless strip of small labelled products is no photo, and several labels added up are no tile-wide overlay. */
+    @Test fun aStripOfLabelledProductsIsNoPhoto() {
+        val strip = n(b(0, 400, w, 950), kids = Array(4) { i -> n(b(20 + i * 260, 500, 220 + i * 260, 700), desc = "Product $i", cls = "android.widget.ImageView") })
+        val tile = n(b(0, 400, w, 1100), clickable = true, kids = arrayOf(strip, n(b(40, 1000, 600, 1060), "Blue lamp")))
+        photoOf(root(n(b(0, 300, w, 2000), kids = arrayOf(tile))), b(40, 1000, 600, 1060), w, h)!!.second shouldBe null
+    }
+
+    /** Vinted results, 12 Dec (real tree): each tile is one node with one label and no parts; the photo is drawn on its top. */
+    @Test fun aOneNodeTileGivesItsTopSquare() {
+        fun tile(l: Int, t: Int, label: String) = n(b(l, t, l + 508, t + 965), kids = arrayOf(n(b(l, t, l + 508, t + 965), desc = label)))
+        val r = root(n(b(0, 400, w, 2200), cls = "androidx.recyclerview.widget.RecyclerView", kids = arrayOf(
+            tile(21, 501, "Bluetooth Kopfhörer, marke: Nothing, zustand: Neu, mit Etikett, 55.00 €, 58.45 €."),
+            tile(551, 501, "Nothing buds a, marke: Nothing, zustand: Sehr gut, 50.00 €, 53.20 €."))))
+        val (t, p) = photoOf(r, b(21, 501, 529, 1466), w, h)!!
+        t.list() shouldBe b(21, 501, 529, 1466).list()
+        p.list() shouldBe b(21, 501, 529, 1009).list()
+        onTile(r, t, "Bluetooth Kopfhörer") shouldBe true
+        onTile(r, t, "Nothing buds a") shouldBe false
+    }
+
     /** A web list (clips at 180..2256) with one row: photo left, words right. [top] is the row's top, [ph] the photo's height. */
     private fun webRow(top: Int, ph: Int = 370): Pair<UiNode, IntArray> {
         val row = n(b(24, top, 1056, top + ph), kids = arrayOf(

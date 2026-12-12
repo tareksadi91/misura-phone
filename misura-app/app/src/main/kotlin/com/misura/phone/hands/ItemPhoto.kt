@@ -6,7 +6,8 @@ private fun UiNode.words() = listOfNotNull(text?.takeIf { it.isNotBlank() }, des
 private fun IntArray.area() = maxOf(0, this[2] - this[0]) * maxOf(0, this[3] - this[1])
 private fun IntArray.holds(o: IntArray) = this[0] <= o[0] && this[1] <= o[1] && this[2] >= o[2] && this[3] >= o[3]
 private fun IntArray.overlap(o: IntArray) = intArrayOf(maxOf(this[0], o[0]), maxOf(this[1], o[1]), minOf(this[2], o[2]), minOf(this[3], o[3])).area()
-private fun norm(s: String) = s.lowercase().trim().replace(Regex("\\s+"), " ")
+// A no-break space is a space (Vinted's listing page writes "55,00\u00A0€", 12 Dec).
+private fun norm(s: String) = s.lowercase().replace(Regex("[\\s\\u00A0\\u202F]+"), " ").trim()
 
 /** The title blocks of a thing: clickable nodes with words under them (wide enough to be more than an icon button), else each word node. */
 private fun blocks(n: UiNode, minWidth: Int): List<UiNode> {
@@ -25,6 +26,15 @@ private fun wordsRect(n: UiNode): IntArray? {
 }
 
 /** Same test the photo search uses: a childless node with no words, at least 15% of the screen wide and 10% (of the width) tall. */
+/** A picture node that photoLike misses: an image whose only words are its alt text, or a wordless box whose children are only small
+ *  buttons on it (a heart). No text anywhere under it, so a card's own background never counts (Kleinanzeigen and Vinted, 12 Dec). */
+private fun UiNode.pictureLike(w: Int): Boolean {
+    fun texty(n: UiNode): Boolean = !n.text.isNullOrBlank() || n.children.any(::texty)
+    val image = cls?.contains("Image") == true || words().isEmpty()
+    return image && !texty(this) && !editable && bounds[2] - bounds[0] >= w * 15 / 100 && bounds[3] - bounds[1] >= w * 10 / 100 &&
+        children.all { it.bounds.area() * 100 < bounds.area() * 15 }
+}
+
 private fun UiNode.photoLike(w: Int) = children.isEmpty() && words().isEmpty() && !editable && bounds[2] - bounds[0] >= w * 15 / 100 && bounds[3] - bounds[1] >= w * 10 / 100
 
 /**
@@ -110,7 +120,10 @@ private fun look(root: UiNode, at: IntArray, w: Int, h: Int): Triple<IntArray, I
     val title = blocks(tile, min).firstOrNull()?.let(::wordsRect) ?: at
     val t = tile.bounds
     fun leaves(n: UiNode): List<UiNode> = if (n.children.isEmpty()) listOf(n) else n.children.flatMap(::leaves)
-    val photo = leaves(tile).filter { it.words().isEmpty() && !it.editable && it.bounds[2] - it.bounds[0] >= min && it.bounds[3] - it.bounds[1] >= w * 10 / 100 && it.bounds.overlap(title) * 10 <= it.bounds.area() }
+    fun all(n: UiNode): List<UiNode> = listOf(n) + n.children.flatMap(::all)
+    // A label as big as the tile is the row's screen-reader text laid over everything, not words drawn over the photo (Kleinanzeigen).
+    val overlay = title.area() * 10 >= t.area() * 9
+    val photo = all(tile).filter { it !== tile && it.pictureLike(w) && (overlay || it.bounds.overlap(title) * 10 <= it.bounds.area()) }
         .maxByOrNull { it.bounds.area() }?.bounds
     if (photo != null) return Triple(t, photo, cut(root, photo, w, h, clip))
     // A tile whose parts are several clickable blocks (title, rating, price, basket) reads as many things above. Then it is the smallest
@@ -127,6 +140,8 @@ private fun look(root: UiNode, at: IntArray, w: Int, h: Int): Triple<IntArray, I
     }
     // No picture node in the tree (some apps draw them without one): the part of the tile above its words.
     val above = intArrayOf(t[0], t[1], t[2], title[1]).takeIf { it[2] - it[0] >= min && it[3] - it[1] >= min }
+    // ponytail: a thing's own page (Vinted: one gallery image above the title, its own subtree) finds no photo here: no price can't be a
+    // wrong price, no photo can't be another thing's. A screen-wide "only big image" guess lent banners to listings (Codex, three rounds), so none.
     return Triple(t, above, above != null && cut(root, above, w, h, clip))
 }
 

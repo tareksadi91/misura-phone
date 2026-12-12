@@ -26,13 +26,12 @@ private fun wordsRect(n: UiNode): IntArray? {
 }
 
 /** Same test the photo search uses: a childless node with no words, at least 15% of the screen wide and 10% (of the width) tall. */
-/** A picture node that photoLike misses: an image whose only words are its alt text, or a wordless box whose children are only small
- *  buttons on it (a heart). No text anywhere under it, so a card's own background never counts (Kleinanzeigen and Vinted, 12 Dec). */
+/** A picture node that photoLike misses: a wordless box whose children are only small buttons on it (a heart), no text under it, so a
+ *  card's own background or a strip of labelled products never counts (Kleinanzeigen, 12 Dec; Codex). */
 private fun UiNode.pictureLike(w: Int): Boolean {
     fun texty(n: UiNode): Boolean = !n.text.isNullOrBlank() || n.children.any(::texty)
-    val image = cls?.contains("Image") == true || words().isEmpty()
-    return image && !texty(this) && !editable && bounds[2] - bounds[0] >= w * 15 / 100 && bounds[3] - bounds[1] >= w * 10 / 100 &&
-        children.all { it.bounds.area() * 100 < bounds.area() * 15 }
+    return words().isEmpty() && !texty(this) && !editable && bounds[2] - bounds[0] >= w * 15 / 100 && bounds[3] - bounds[1] >= w * 10 / 100 &&
+        children.all { it.clickable && it.bounds.area() * 100 < bounds.area() * 15 } // only buttons on it, never small labelled products (Codex)
 }
 
 private fun UiNode.photoLike(w: Int) = children.isEmpty() && words().isEmpty() && !editable && bounds[2] - bounds[0] >= w * 15 / 100 && bounds[3] - bounds[1] >= w * 10 / 100
@@ -122,7 +121,8 @@ private fun look(root: UiNode, at: IntArray, w: Int, h: Int): Triple<IntArray, I
     fun leaves(n: UiNode): List<UiNode> = if (n.children.isEmpty()) listOf(n) else n.children.flatMap(::leaves)
     fun all(n: UiNode): List<UiNode> = listOf(n) + n.children.flatMap(::all)
     // A label as big as the tile is the row's screen-reader text laid over everything, not words drawn over the photo (Kleinanzeigen).
-    val overlay = title.area() * 10 >= t.area() * 9
+    // One label node that big, not several labels added up (a carousel's product names: Codex).
+    val overlay = all(tile).any { it.words().isNotEmpty() && it.bounds.area() * 10 >= t.area() * 9 }
     val photo = all(tile).filter { it !== tile && it.pictureLike(w) && (overlay || it.bounds.overlap(title) * 10 <= it.bounds.area()) }
         .maxByOrNull { it.bounds.area() }?.bounds
     if (photo != null) return Triple(t, photo, cut(root, photo, w, h, clip))

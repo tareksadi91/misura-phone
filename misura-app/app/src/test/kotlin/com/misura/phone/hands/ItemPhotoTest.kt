@@ -181,6 +181,13 @@ class ItemPhotoTest {
         p.list() shouldBe b(21, 1506, 441, 1832).list()
     }
 
+    /** Codex, 12 Dec: a wordless strip of small labelled products is no photo, and several labels added up are no tile-wide overlay. */
+    @Test fun aStripOfLabelledProductsIsNoPhoto() {
+        val strip = n(b(0, 400, w, 950), kids = Array(4) { i -> n(b(20 + i * 260, 500, 220 + i * 260, 700), desc = "Product $i", cls = "android.widget.ImageView") })
+        val tile = n(b(0, 400, w, 1100), clickable = true, kids = arrayOf(strip, n(b(40, 1000, 600, 1060), "Blue lamp")))
+        photoOf(root(n(b(0, 300, w, 2000), kids = arrayOf(tile))), b(40, 1000, 600, 1060), w, h)!!.second shouldBe null
+    }
+
     /** A web list (clips at 180..2256) with one row: photo left, words right. [top] is the row's top, [ph] the photo's height. */
     private fun webRow(top: Int, ph: Int = 370): Pair<UiNode, IntArray> {
         val row = n(b(24, top, 1056, top + ph), kids = arrayOf(

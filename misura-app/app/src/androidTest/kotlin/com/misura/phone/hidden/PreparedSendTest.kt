@@ -224,8 +224,8 @@ class PreparedSendTest {
      *  The yes goes the voice's way (ControllerVoiceSends) with the screen asleep: Send lights the parked screen again and posts once. */
     @Test fun aVoiceYesAfterTheScreenWentDarkSendsOnce() {
         val was = ScreenHold.wanted
-        val ui = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().uiAutomation
-        fun shell(c: String) { ui.executeShellCommand(c).close() }
+        // The class's shell(): a plain uiAutomation suppresses other accessibility services, Misura's included (12 Dec: the hand said
+        // "accessibility is off" and the card never came).
         try {
             val r = Rig(Script(useAppCall("send see you soon to FriendB")), Hand("see you soon"))
             runBlocking { r.agent.start("tell FriendB see you soon", TurnOrigin.OWNER, voice = true) } // as the voice hands it over

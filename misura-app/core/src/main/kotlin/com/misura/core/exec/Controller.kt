@@ -34,8 +34,8 @@ interface OperationHand : Hand {
         operation.withLock { checkAdmitted(attemptId, p, dispatchedAt) }
 }
 
-/** Delays between checks after an uncertain send: +5 s, +20 s, +60 s from the send. */
-val RECONCILE_DELAYS_MS = listOf(5_000L, 15_000L, 40_000L)
+/** Delays between checks after an uncertain send: +1.5 s, +5 s, +20 s, +60 s from the send (apps often show it within a second). */
+val RECONCILE_DELAYS_MS = listOf(1_500L, 3_500L, 15_000L, 40_000L)
 
 /**
  * Owns every task and every side effect (spec §6.1). The model proposes, cards display,

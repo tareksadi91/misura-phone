@@ -13,6 +13,22 @@ private val COMMIT = setOf(
 private val DELETE = setOf("delete", "remove", "löschen", "entfernen")
 fun deleteWord(words: String): String? = Regex("[\\p{L}]+").findAll(words.lowercase()).map { it.value }.firstOrNull { it in DELETE }
 
+/**
+ * What a gated tap may do, said plainly on its question card (owner, 11 Dec: "Amazon: tap 'Buy New'?" did not say why it asked).
+ * Code's words from the button's own commit word, never the model's: a page could steer the model into a reassuring reason (Astra).
+ * Always "may": the word only shows the kind of effect ("View post" also matches), never that it will happen (Codex review).
+ * None for a delete (its word says it) or Enter (it may only add a line; the card shows the typed words).
+ */
+fun effectOf(label: String): String? = if (label == "Enter" || deleteWord(label) != null) null else when (commitWord(label)) {
+    "send", "senden", "absenden" -> "This may send something."
+    "pay", "buy", "purchase", "order", "checkout", "bezahlen", "zahlen", "kaufen", "bestellen" -> "This may buy or pay."
+    "book", "buchen" -> "This may book something."
+    "submit", "post", "publish", "posten", "veröffentlichen" -> "This may post or submit something."
+    "transfer", "überweisen" -> "This may move money."
+    "call", "anrufen" -> "This may start a call."
+    else -> null
+}
+
 /** The commit word on a button, or null. Whole words only ("Sender" and "Bookmarks" don't count). Reads the visible text and the hidden label, so an arrow-only send button counts. */
 fun commitWord(words: String): String? = Regex("[\\p{L}]+").findAll(words.lowercase()).map { it.value }.firstOrNull { it in COMMIT }
 

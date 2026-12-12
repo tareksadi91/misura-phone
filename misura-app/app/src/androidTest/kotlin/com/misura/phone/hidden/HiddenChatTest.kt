@@ -1272,11 +1272,19 @@ class HiddenChatTest {
         hand.stopped(); gone() shouldBe true
     }
 
+    /** The card says what the tap does in code's words (owner, 11 Dec: "tap Buy New?" did not say why it asked). Red before: the line ended at the question mark. */
+    @Test fun aPayCardSaysWhatTheTapDoes(): Unit = runBlocking {
+        val hand = parkHand(page("Gate page"), { t -> "tap" to args("i" to nth(t, "Pay", 0)) })
+        prim(hand.run(parkGoal("look at the price of item a"))["askUser"] as JsonObject, "line") shouldBe "testapp: tap “Pay”? This may buy or pay."
+        statusOnScreen() shouldBe "Status: none"
+        hand.stopped(); gone() shouldBe true
+    }
+
     /** "Submit" past the first 120 characters of a label still counts, and the card names it. */
     @Test fun aLongLabelStillAsksBeforeSubmitting(): Unit = runBlocking {
         val hand = parkHand(page("Gate page"), { t -> "tap" to args("i" to at(t, LONG)) })
         val r = hand.run(parkGoal("look at the gate page"))
-        prim(r["askUser"] as JsonObject, "line") shouldBe "testapp: tap “Submit”?"
+        prim(r["askUser"] as JsonObject, "line") shouldBe "testapp: tap “Submit”? This may post or submit something."
         statusOnScreen() shouldBe "Status: none"
         hand.stopped(); gone() shouldBe true
     }
@@ -1308,11 +1316,11 @@ class HiddenChatTest {
     /** A plain "Go" inside a "Send invite" control, and a wordless control whose "Post" sits off its centre: both ask (Codex review). */
     @Test fun theControlThatTakesTheTapIsWhatIsJudged(): Unit = runBlocking {
         val inside = parkHand(page("Gate page"), { t -> "tap" to args("i" to at(t, "Go")) })
-        prim(inside.run(parkGoal("look at the gate page"))["askUser"] as JsonObject, "line") shouldBe "testapp: tap “Send invite”?"
+        prim(inside.run(parkGoal("look at the gate page"))["askUser"] as JsonObject, "line") shouldBe "testapp: tap “Send invite”? This may send something."
         statusOnScreen() shouldBe "Status: none"
         inside.stopped(); gone() shouldBe true
         val wordless = parkHand(page("Gate page"), { t -> "tap" to args("i" to nth(t, "", 0)) })
-        prim(wordless.run(parkGoal("look at the gate page again"))["askUser"] as JsonObject, "line") shouldBe "testapp: tap “Post”?"
+        prim(wordless.run(parkGoal("look at the gate page again"))["askUser"] as JsonObject, "line") shouldBe "testapp: tap “Post”? This may post or submit something."
         statusOnScreen() shouldBe "Status: none"
         wordless.stopped(); gone() shouldBe true
     }
@@ -1349,7 +1357,7 @@ class HiddenChatTest {
         val del = { t: String -> "tap" to args("i" to nth(t, "Delete", 0)) }
         val hand = parkHand(page("Gate page"), del, del)
         val r = hand.run(parkGoal("delete item a"))
-        prim(r["askUser"] as JsonObject, "line") shouldBe "testapp: tap “Delete”? · Item B"
+        prim(r["askUser"] as JsonObject, "line") shouldBe "testapp: tap “Delete”? · Item B" // a delete names its item; the word says what it does
         statusOnScreen() shouldBe "Status: deleted A"
         hand.stopped(); gone() shouldBe true
     }

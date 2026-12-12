@@ -5,6 +5,15 @@ import org.junit.Test
 import com.misura.phone.hands.UseApp
 
 class CommitGateTest {
+    /** The card's plain line comes from the button's own commit word, always as "may" (owner, 11 Dec; Codex review); a delete, Enter or an unknown word adds none. */
+    @Test fun aGatedTapSaysWhatItMayDo() {
+        assertEquals("This may buy or pay.", effectOf("Buy New"))
+        assertEquals("This may book something.", effectOf("Jetzt buchen"))
+        assertEquals("This may send something.", effectOf(" / Send message"))
+        assertEquals(null, effectOf("Enter"))
+        assertEquals(null, effectOf("Delete post")) // a delete asks as a delete: no "post" sentence
+        assertEquals(null, effectOf("Preview"))
+    }
     @Test fun wordsThatCommit() {
         assertEquals("send", commitWord("Send"))
         assertEquals("send", commitWord(" / Send message")) // an arrow button's hidden label

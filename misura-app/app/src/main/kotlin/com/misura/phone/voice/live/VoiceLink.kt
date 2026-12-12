@@ -15,6 +15,8 @@ internal class VoiceLink(
     /** Ends the conversation, with a word for the log. Called at most once. */
     private val ended: (String) -> Unit,
     private val onStep: (String) -> Unit = {},
+    /** A new socket after a lost one in the same conversation: once ready, the voice says it is back before anything else. */
+    private val back: Boolean = false,
 ) {
     private val lock = Any()
     private var socket: VoiceSocket? = null
@@ -44,13 +46,19 @@ internal class VoiceLink(
     fun message(text: String) {
         val events = synchronized(lock) { if (closed) return; codec.parse(text).also { for (m in codec.due()) socket?.send(m) } }
         for (e in events) when (e) {
-            is VoiceEvent.Ready -> synchronized(lock) { if (!ready && !closed) { ready = true; onStep("ready"); early.forEach { socket?.send(codec.audio(it)) }; early.clear(); desk.ready() } }
+            is VoiceEvent.Ready -> synchronized(lock) { if (!ready && !closed) {
+                ready = true; onStep("ready"); early.forEach { socket?.send(codec.audio(it)) }; early.clear()
+                if (back) send { codec.tell(BACK) }
+                desk.ready()
+            } }
             is VoiceEvent.Audio -> { lastActivity = System.currentTimeMillis(); if (!isClosed()) out.play(e.itemId, e.pcm) }
             is VoiceEvent.Interrupted -> { val cut = out.interrupt(); if (cut.isNotEmpty()) { onStep("talked over"); desk.talkedOver(cut.keys); cut.forEach { (id, ms) -> send { codec.interrupted(id, ms) } } } }
             is VoiceEvent.Failed -> { onStep("provider: ${e.code}"); if (FATAL.containsMatchIn(e.code)) synchronized(lock) { end("service ${e.code}") } }
             else -> { if (e !is VoiceEvent.SpeechDone) lastActivity = System.currentTimeMillis(); desk.on(e) }
         }
     }
+    /** The provider took the setup. */
+    val isReady get() = synchronized(lock) { ready }
     /** Over, by either side: a socket failure after this is the conversation ending, not a drop. */
     fun isClosed() = synchronized(lock) { closed }
     fun failed(why: String) = synchronized(lock) { end(why) }
@@ -61,5 +69,8 @@ internal class VoiceLink(
     /** The conversation is over; running work goes on to its card. */
     fun close() = synchronized(lock) { if (!closed) shut() }
 
-    private companion object { const val EARLY = 50; val FATAL = Regex("key|quota|expired|auth|permission|billing") }
+    companion object {
+        private const val EARLY = 50; private val FATAL = Regex("key|quota|expired|auth|permission|billing")
+        const val BACK = "The connection dropped for a moment and is back. Say only: I'm back, I may have missed that."
+    }
 }

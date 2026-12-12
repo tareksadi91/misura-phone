@@ -49,7 +49,7 @@ class VoiceRouteTest {
         val work = VoiceWork(scope, { agent }, store::load, store::turns, { clock })
         init { agent = Agent(store, brain, listOf(tool("look"), tool("remember"), tool("routine"), tool("shortcut")), { 0 }, scope, onSettled = work.joined { others += it.id }) }
         /** A click: a new conversation on the same phone. */
-        fun connect() = VoiceLink(OpenAiVoice("k"), object : VoiceOut { override fun play(itemId: String, pcm: ByteArray) { played += itemId }; override fun interrupt() = cuts }, { reply -> work.open(reply) }, { ends += it })
+        fun connect(back: Boolean = false) = VoiceLink(OpenAiVoice("k"), object : VoiceOut { override fun play(itemId: String, pcm: ByteArray) { played += itemId }; override fun interrupt() = cuts }, { reply -> work.open(reply) }, { ends += it }, back = back)
             .also { it.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() { sent += "CLOSE" } }) }
         var link = connect()
         fun heard(t: String) { link.message("""{"type":"input_audio_buffer.committed","item_id":"$t"}"""); link.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"$t","transcript":"$t"}""") }
@@ -215,6 +215,22 @@ class VoiceRouteTest {
         (r.sent.indexOfFirst { com.misura.core.voice.VoiceDesk.ROSTER in it } in 0 until r.sent.indexOf(told.single())) shouldBe true
         r.sent.last() shouldBe """{"type":"response.create"}"""
         r.results().shouldBeEmpty() // no call of the new conversation is answered with it
+        r.link.close(); advanceUntilIdle()
+    }
+    /** 12 Dec walk: the line dropped mid-work. The new socket in the same conversation says it is back first, then the result, once, on its thread. */
+    @Test fun aLostLineComesBackSaysSoAndThenTheResult() = runTest {
+        val r = Rig(this, says("Closes at two."))
+        val gate = CompletableDeferred<Unit>().also { r.hold = it }
+        r.heard("when does the castle close"); r.call("c1"); runCurrent()
+        r.link.close(); r.clock += 3_000 // VoiceService: the socket failed, the link is closed quietly, a new one opens
+        r.link = r.connect(back = true); gate.complete(Unit); runCurrent()
+        r.sent.none { VoiceLink.BACK in it } shouldBe true // not before the voice is ready
+        r.link.message("""{"type":"session.updated","session":{}}"""); advanceUntilIdle()
+        val back = r.sent.indexOfFirst { VoiceLink.BACK in it }; val told = r.told()
+        (back >= 0) shouldBe true
+        told.size shouldBe 1; told.single() shouldContain "Closes at two."; told.single() shouldContain "[thread 1]"
+        (back < r.sent.indexOf(told.single())) shouldBe true
+        r.store.s.size shouldBe 1 // nothing asked again
         r.link.close(); advanceUntilIdle()
     }
     @Test fun aResultDoneBeforeTheNextClickIsSaidWhenTheVoiceIsReady() = runTest {

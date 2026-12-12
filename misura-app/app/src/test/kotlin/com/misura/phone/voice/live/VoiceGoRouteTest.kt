@@ -102,11 +102,14 @@ class VoiceGoRouteTest {
         init { agent = Agent(store, brain, emptyList(), { scope.testScheduler.currentTime }, scope, drafter = drafter, onSettled = work.joined {})
             if (carriesOn) controller.onSent = { t -> scope.launch { agent.taskSent(t.id) } } }
         val sent = mutableListOf<String>()
-        val link = VoiceLink(codec, object : VoiceOut {
+        private fun open(c: VoiceCodec, back: Boolean) = VoiceLink(c, object : VoiceOut {
             override fun play(itemId: String, pcm: ByteArray) {}
             override fun interrupt() = emptyMap<String, Long>()
-        }, { speaker -> work.open(speaker) }, {}).also { it.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() {} }) }
+        }, { speaker -> work.open(speaker) }, {}, back = back).also { it.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() {} }) }
+        var link = open(codec, false)
         init { if (codec is OpenAiVoice) link.message("""{"type":"session.updated"}""") }
+        /** The line dropped: VoiceService closes the link and opens a new socket in the same conversation, which becomes ready. */
+        fun reconnect() { link.close(); link = open(OpenAiVoice("k", { 0L }), true); link.message("""{"type":"session.updated"}""") }
         /** The owner speaks one item: start, stop, committed, transcript. */
         fun owner(item: String, words: String) { starts(item); ends(item, words) }
         fun starts(item: String) = link.message("""{"type":"input_audio_buffer.speech_started","item_id":"$item"}""")
@@ -139,6 +142,19 @@ class VoiceGoRouteTest {
         r.hand.sent shouldBe listOf("Dinner at 8"); r.task().state shouldBe TaskState.DONE
         r.results().last() shouldBe ("a1" to "Sent.")
         r.brainCalls shouldBe calls // nothing prepared again
+    }
+
+    /** 12 Dec walk: the line can drop while a yes is sending. The message goes once, never again, and the new line says where it stands. */
+    @Test fun aLineLostWhileAYesSendsSendsOnceAndTheNewLineSaysWhereItStands() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), handMs = 5_000); offered(r)
+        r.owner("u2", "send it"); r.answers("a1", true); runCurrent()
+        val before = r.sent.size
+        r.reconnect(); advanceUntilIdle()
+        r.hand.sent shouldBe listOf("Dinner at 8")
+        r.task().state shouldBe TaskState.DONE
+        val after = r.sent.drop(before)
+        after.any { VoiceLink.BACK in it } shouldBe true
+        after.any { VoiceDesk.EARLIER in it } shouldBe true // where the message stands, said on the new line
     }
 
     /** Phone, 11 Dec: one thread with a message and more after it. What Misura does once the yes sent the message is said too. */

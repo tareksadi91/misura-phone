@@ -115,7 +115,7 @@ class VoiceDesk(
     /** The provider took the setup: before that, anything told is lost (Codex P2: a result done while the socket still connects). */
     private var voiceReady = false
     /** What this conversation still owes when it closes, for the next one if it carries on. ponytail: read after [close], no lock. */
-    val unanswered: Map<String, List<String>> get() = (pending.keys + owed + continuing.keys).associateWith { ours[it].orEmpty().toList() }
+    val unanswered: Map<String, List<String>> get() = (pending.keys + owed + continuing.keys + sendingIn).associateWith { ours[it].orEmpty().toList() }
     @Volatile private var calls = 0
     val busy get() = calls > 0 || held.isNotEmpty() || continuing.values.any { it == null }
     /** Sessions with a follow-up turn still running, and sessions being opened. */
@@ -153,6 +153,8 @@ class VoiceDesk(
     private var offer: Offer? = null
     /** Messages a yes is sending now: not read back again meanwhile. */
     private val sending = HashSet<String>()
+    /** Their sessions: a conversation that closes mid-send (its line dropped) owes the next one what became of them. */
+    private val sendingIn = HashSet<String>()
     /** Which session state the last answer beside a waiting card was said from (id, revision): each turn's answer is said, even the same words twice. */
     private var asideSaid: Pair<String, Int>? = null
 
@@ -167,11 +169,11 @@ class VoiceDesk(
             if (still.size != o.msgs.size) { offer = null; onStep("answer to a gone readback"); reply(call, NOTHING_ASKED); return }
             offer = Offer(o.session, still); onStep("answer not first: read again"); reply(call, READ + readback(still)); return
         }
-        offer = null; sending += o.msgs.map { it.taskId }; onStep(if (send) "spoken go: sending" else "spoken no")
+        offer = null; sending += o.msgs.map { it.taskId }; sendingIn += o.session; onStep(if (send) "spoken go: sending" else "spoken no")
         scope.launch {
             runCatching { if (send) sends!!.send(o.msgs) else decline(o.session, o.msgs.map { it.taskId to it.digest }) }
             val line = runCatching { sends!!.outcome(o.msgs) }.getOrDefault(NOT_CONFIRMED)
-            work.trySend { sending -= o.msgs.map { it.taskId }.toSet(); if (send && line == SENT) continuing[o.session] = null; onStep("spoken outcome"); reply(call, line); look() }
+            work.trySend { sending -= o.msgs.map { it.taskId }.toSet(); sendingIn -= o.session; if (send && line == SENT) continuing[o.session] = null; onStep("spoken outcome"); reply(call, line); look() }
         }
     }
 

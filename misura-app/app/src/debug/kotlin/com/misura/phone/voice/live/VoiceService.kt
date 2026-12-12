@@ -156,60 +156,28 @@ class VoiceService : Service() {
         }, "misura-voice-in").start()
     }
 
-    /** Owns the microphone and the socket until something ends the conversation. */
+    /** One socket and its link (a desk that carries the conversation on). */
+    private class Conn(val link: VoiceLink, val ws: WebSocket)
+
+    /** A socket lost without an answer from the provider (no network, DNS, a missed pong): the conversation reconnects instead of ending. */
+    @Volatile private var dropped: String? = null
+
+    /**
+     * Owns the microphone and the conversation until something ends it. Sockets come and go inside it (12 Dec walk: Wi-Fi gone as the owner
+     * left home, then a missed pong on mobile, each ended the conversation mid-talk). A lost socket is replaced within [RECONNECT_MS]; the
+     * new link's desk carries the conversation on (threads, transcript, owed results) as a second click does, and the voice says it is back.
+     */
     private fun listen(): String {
-        val codec = MisuraGraph.voiceCodec() ?: return "no voice key"
-        // The sign-in may ask the network: on its own thread, so a click ends the conversation at once and nothing opens afterwards.
-        val signIn = java.util.concurrent.FutureTask { codec.headers() }
-        Thread(signIn, "misura-voice-key").apply { isDaemon = true }.start()
-        while (!signIn.isDone) { stopWhy?.let { return it }; Thread.sleep(50) }
-        val headers = try { signIn.get() } catch (e: java.util.concurrent.ExecutionException) { return "sign-in ${e.cause?.javaClass?.simpleName}" }
-        stopWhy?.let { return it }
-        val request = Request.Builder().url(codec.url).apply { headers.forEach { (k, v) -> header(k, v) } }.build()
+        val first = MisuraGraph.voiceCodec() ?: return "no voice key"
         val out = HeadsetOut(audio, { active && linked }, { paused }) { why -> if (active && stopWhy == null) stopWhy = why }
         this.out = out
         val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).pingInterval(15, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
-        val link = VoiceLink(codec, out, { reply -> MisuraGraph.voice.open(reply, ::log) }, { why -> if (active && stopWhy == null) stopWhy = why }, ::log)
         var rec: AudioRecord? = null
-        var ws: WebSocket? = null
+        var conn: Conn? = null
+        dropped = null
         try {
-            log("voice $codec")
-            // For the log when the connection drops (2 Dec: one drop, cause unknown): when the last message came in and how long its handling
-            // took. Protocol pongs never reach onMessage, so these show the provider's messages, not the ping exchange.
-            val since = SystemClock.elapsedRealtime()
-            val lastIn = java.util.concurrent.atomic.AtomicLong(0); val inSince = java.util.concurrent.atomic.AtomicLong(0)
-            fun take(text: String) { val t = SystemClock.elapsedRealtime(); lastIn.set(t); inSince.set(t); try { link.message(text) } finally { inSince.set(0) } }
-            val logged = java.util.concurrent.atomic.AtomicBoolean(false)
-            // A refused send ends the conversation under the link's lock: only the reason is kept there; the socket's failure that follows the close logs it.
-            val sendLost = java.util.concurrent.atomic.AtomicReference<String?>(null)
-            // Once per conversation. The snapshot is taken before anything waits on the link's lock; the log line can never stop or delay the end.
-            fun lost(what: String, w: WebSocket, t: Throwable?, end: () -> Unit) {
-                val li = lastIn.get(); val ins = inSince.get(); val q = w.queueSize()
-                // The reason is read after the closed check: a send refused while this waited on the lock has set it by then (Codex re-check).
-                val open = !link.isClosed(); val sl = sendLost.get()
-                val real = open || sl != null // closed already, with no refused send = the conversation ending, not a drop
-                end()
-                if (real && logged.compareAndSet(false, true)) runCatching { drop(if (sl != null) "$sl, then $what" else what, q, since, li, ins, t) }
-            }
-            ws = client.newWebSocket(request, object : WebSocketListener() {
-                override fun onOpen(w: WebSocket, r: Response) = link.opened(object : VoiceSocket {
-                    // A socket that cannot keep up (1 MB queued, over 15 s of audio) is a lost connection.
-                    override fun send(text: String): Boolean {
-                        val q = w.queueSize()
-                        if (q >= 1_000_000) { sendLost.compareAndSet(null, "send queue full ($q B)"); return false }
-                        return w.send(text).also { if (!it) sendLost.compareAndSet(null, "send refused") }
-                    }
-                    override fun close() = w.cancel()
-                })
-                override fun onMessage(w: WebSocket, text: String) = take(text)
-                override fun onMessage(w: WebSocket, bytes: ByteString) = take(bytes.utf8())
-                override fun onFailure(w: WebSocket, t: Throwable, r: Response?) =
-                    lost("failed ${t.javaClass.simpleName}: ${t.message} (cause ${t.cause?.javaClass?.simpleName}, http ${r?.code})", w, t) {
-                        link.failed("connection failed ${r?.code ?: t.javaClass.simpleName}")
-                    }
-                override fun onClosing(w: WebSocket, code: Int, reason: String) =
-                    lost("closed by the provider $code ${reason.take(120)}", w, null) { link.failed("connection closed $code") }
-            })
+            log("voice $first")
+            conn = connect(first, client, out, back = false).let { (c, why) -> c ?: return why ?: "no connection" }
             val mic = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, VOICE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, VOICE_RATE * 2).also { rec = it }
             if (mic.state != AudioRecord.STATE_INITIALIZED) return "microphone unavailable"
             audio.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }?.let { mic.preferredDevice = it }
@@ -218,25 +186,96 @@ class VoiceService : Service() {
             val from = SystemClock.elapsedRealtime()
             val frame = ByteArray(VOICE_RATE / 10 * 2)
             var off = 0; var onHeadset = false
+            // While a socket is being replaced: since when, how many tries, when the next one goes.
+            var downSince = 0L; var tries = 0; var nextTry = 0L
             while (true) {
                 stopWhy?.let { return it }
                 if (audio.mode == AudioManager.MODE_IN_CALL || audio.mode == AudioManager.MODE_RINGTONE) return "phone call"
-                if (SystemClock.elapsedRealtime() - from > CAP_MS) return "time limit"
-                if (!paused && out.idle && !link.busy && System.currentTimeMillis() - maxOf(link.lastActivity, resumedAt) > QUIET_MS) return "quiet"
+                val now = SystemClock.elapsedRealtime()
+                if (now - from > CAP_MS) return "time limit"
+                dropped?.let { why ->
+                    dropped = null; conn?.let { runCatching { it.ws.cancel() } }; conn = null
+                    // The voice's half-said reply is gone with its socket: not played on.
+                    if (downSince == 0L) { downSince = now; tries = 0; nextTry = now; out.interrupt(); log("reconnecting after $why") }
+                    else nextTry = now + minOf(4_000L, 500L shl ++tries)
+                }
+                if (conn == null && now >= nextTry) {
+                    if (now - downSince > RECONNECT_MS) return "connection lost"
+                    val codec = MisuraGraph.voiceCodec() ?: return "no voice key"
+                    val (c, why) = connect(codec, client, out, back = true)
+                    stopWhy?.let { return it }
+                    if (c != null) conn = c else { log("reconnect: $why"); nextTry = now + minOf(4_000L, 500L shl ++tries) }
+                }
+                val link = conn?.link
+                if (downSince != 0L && link?.isReady == true) { log("reconnected in ${now - downSince} ms"); downSince = 0L }
+                if (downSince == 0L && link != null && !paused && out.idle && !link.busy && System.currentTimeMillis() - maxOf(link.lastActivity, resumedAt) > QUIET_MS) return "quiet"
                 val k = mic.read(frame, 0, frame.size)
                 if (k <= 0) return "microphone $k"
                 stopWhy?.let { return it }
+                // While the line is down the owner's words go nowhere: five seconds of old speech must not start the new socket.
+                val feed = if (downSince == 0L) link else null
                 // Paused: silence keeps the link's clock going; the owner's words while another app speaks are not sent, and the mic may be off the headset meanwhile.
-                if (paused) { off = 0; link.mic(ByteArray(k)); continue }
+                if (paused) { off = 0; feed?.mic(ByteArray(k)); continue }
                 // At the start and the end the microphone falls back to the phone's own for a moment: that audio is dropped.
                 if (!linked || mic.routedDevice?.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO) { if (++off > if (onHeadset) 20 else 50) return "headset microphone not in use"; continue }
                 onHeadset = true; off = 0
-                link.mic(frame.copyOf(k))
+                feed?.mic(frame.copyOf(k))
             }
         } finally {
-            this.out = null; link.close(); out.stop(); ws?.cancel(); client.dispatcher.executorService.shutdown()
+            this.out = null; conn?.link?.close(); out.stop(); conn?.ws?.cancel(); client.dispatcher.executorService.shutdown()
             rec?.let { runCatching { it.stop() }; it.release() }
         }
+    }
+
+    /** Signs in and opens one socket with a fresh link. Null and why when it cannot; a lost socket later sets [dropped]. */
+    private fun connect(codec: VoiceCodec, client: OkHttpClient, out: HeadsetOut, back: Boolean): Pair<Conn?, String?> {
+        // The sign-in may ask the network: on its own thread, so a click ends the conversation at once and nothing opens afterwards.
+        val signIn = java.util.concurrent.FutureTask { codec.headers() }
+        Thread(signIn, "misura-voice-key").apply { isDaemon = true }.start()
+        while (!signIn.isDone) { stopWhy?.let { return null to it }; Thread.sleep(50) }
+        val headers = try { signIn.get() } catch (e: java.util.concurrent.ExecutionException) { return null to "sign-in ${e.cause?.javaClass?.simpleName}" }
+        stopWhy?.let { return null to it }
+        val request = Request.Builder().url(codec.url).apply { headers.forEach { (k, v) -> header(k, v) } }.build()
+        val link = VoiceLink(codec, out, { reply -> MisuraGraph.voice.open(reply, ::log) }, { why -> if (active && stopWhy == null) stopWhy = why }, ::log, back)
+        // For the log when the connection drops (2 Dec: one drop, cause unknown): when the last message came in and how long its handling
+        // took. Protocol pongs never reach onMessage, so these show the provider's messages, not the ping exchange.
+        val since = SystemClock.elapsedRealtime()
+        val lastIn = java.util.concurrent.atomic.AtomicLong(0); val inSince = java.util.concurrent.atomic.AtomicLong(0)
+        fun take(text: String) { val t = SystemClock.elapsedRealtime(); lastIn.set(t); inSince.set(t); try { link.message(text) } finally { inSince.set(0) } }
+        val logged = java.util.concurrent.atomic.AtomicBoolean(false)
+        // A refused send ends the conversation under the link's lock: only the reason is kept there; the socket's failure that follows the close logs it.
+        val sendLost = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        // Once per socket. The snapshot is taken before anything waits on the link's lock; the log line can never stop or delay the end.
+        fun lost(what: String, w: WebSocket, t: Throwable?, end: () -> Unit) {
+            val li = lastIn.get(); val ins = inSince.get(); val q = w.queueSize()
+            // The reason is read after the closed check: a send refused while this waited on the lock has set it by then (Codex re-check).
+            val open = !link.isClosed(); val sl = sendLost.get()
+            val real = open || sl != null // closed already, with no refused send = the conversation ending, not a drop
+            end()
+            if (real && logged.compareAndSet(false, true)) runCatching { drop(if (sl != null) "$sl, then $what" else what, q, since, li, ins, t) }
+        }
+        val ws = client.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(w: WebSocket, r: Response) = link.opened(object : VoiceSocket {
+                // A socket that cannot keep up (1 MB queued, over 15 s of audio) is a lost connection.
+                override fun send(text: String): Boolean {
+                    val q = w.queueSize()
+                    if (q >= 1_000_000) { sendLost.compareAndSet(null, "send queue full ($q B)"); return false }
+                    return w.send(text).also { if (!it) sendLost.compareAndSet(null, "send refused") }
+                }
+                override fun close() = w.cancel()
+            })
+            override fun onMessage(w: WebSocket, text: String) = take(text)
+            override fun onMessage(w: WebSocket, bytes: ByteString) = take(bytes.utf8())
+            // No answer from the provider (no network, DNS, a missed pong): the socket is replaced. An HTTP answer (a refused key) ends it.
+            override fun onFailure(w: WebSocket, t: Throwable, r: Response?) =
+                lost("failed ${t.javaClass.simpleName}: ${t.message} (cause ${t.cause?.javaClass?.simpleName}, http ${r?.code})", w, t) {
+                    if (r == null) { if (!link.isClosed()) { link.close(); dropped = t.javaClass.simpleName } }
+                    else link.failed("connection failed ${r.code}")
+                }
+            override fun onClosing(w: WebSocket, code: Int, reason: String) =
+                lost("closed by the provider $code ${reason.take(120)}", w, null) { link.failed("connection closed $code") }
+        })
+        return Conn(link, ws) to null
     }
 
     /** A short tone in the headset, never elsewhere: silent unless Android routed it there. */
@@ -336,5 +375,7 @@ class VoiceService : Service() {
         private const val NOTE = 41
         private const val CAP_MS = 20 * 60_000L
         private const val QUIET_MS = 60_000L
+        /** How long a lost socket may take to come back, ready, before the conversation ends as it did before (12 Dec walk). */
+        private const val RECONNECT_MS = 20_000L
     }
 }

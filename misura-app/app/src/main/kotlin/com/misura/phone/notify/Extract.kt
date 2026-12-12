@@ -30,7 +30,9 @@ fun extract(sbn: StatusBarNotification): Captured {
     val msgs = if (style != null) {
         val group = style.isGroupConversation
         style.messages.map { m ->
-            val self = m.person == null || (m.person?.key != null && m.person?.key == style.user.key)
+            // Android's own rule (SystemUI does the same): no sender, or the conversation's user. Person equality compares keys when
+            // either has one, else name and the rest; WhatsApp marks the owner's lines with a key-less Person equal to the user (12 Dec).
+            val self = m.person == null || m.person == style.user
             val sender = if (self) style.user.name?.toString() ?: "me" else m.person?.name?.toString() ?: "?"
             Msg("${sbn.key}|${m.timestamp}|$sender", sbn.packageName, conv, sender, self, group, m.text?.toString().orEmpty(), m.timestamp)
         }

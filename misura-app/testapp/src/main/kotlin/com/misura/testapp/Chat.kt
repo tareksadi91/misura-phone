@@ -32,7 +32,9 @@ object Chat {
 
     fun replied(ctx: Context, conv: String, text: String) {
         val c = convs[conv] ?: return
-        c.lines += Line(true, "Me", text, System.currentTimeMillis())
+        // "whatsapp": like WhatsApp after a reply (phone, 12 Dec): the chat shows only the owner's line, stamped 0.9 s before the send.
+        if (c.mode == "whatsapp") c.lines.clear()
+        c.lines += Line(true, "Me", text, System.currentTimeMillis() - if (c.mode == "whatsapp") 926 else 0)
         post(ctx, c)
         if (c.autoAnswer > 0) {
             val h = Handler(Looper.getMainLooper())
@@ -44,8 +46,10 @@ object Chat {
         val nm = ctx.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Chat", NotificationManager.IMPORTANCE_DEFAULT))
         val other = Person.Builder().setName(c.sender).setKey(c.key).build()
-        val style = NotificationCompat.MessagingStyle(me).setConversationTitle(c.sender)
-        c.lines.forEach { style.addMessage(it.text, it.at, if (it.fromSelf) null else other) }
+        // "whatsapp": the user and the owner's own lines are one key-less Person, never a null sender.
+        val user = if (c.mode == "whatsapp") Person.Builder().setName("Me").build() else me
+        val style = NotificationCompat.MessagingStyle(user).setConversationTitle(c.sender)
+        c.lines.forEach { style.addMessage(it.text, it.at, if (!it.fromSelf) other else if (c.mode == "whatsapp") Person.Builder().setName("Me").build() else null) }
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or if (c.mode == "immutable") PendingIntent.FLAG_IMMUTABLE else PendingIntent.FLAG_MUTABLE
         val pi = PendingIntent.getBroadcast(ctx, c.key.hashCode(), Intent(ctx, ReplyReceiver::class.java).putExtra("conv", c.key), flags)
         val action = NotificationCompat.Action.Builder(0, "Reply", pi)

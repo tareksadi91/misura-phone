@@ -188,6 +188,14 @@ fun stillShows(root: UiNode, bounds: IntArray, words: String): Boolean {
     return words.isNotBlank() && walk(root)
 }
 
+/** The price as the tile spells it: the model's words, or the same amount with comma and point swapped ("53.00 €" for a shown
+ *  "53,00 €": the model rewrites the separator, Vinted 12 Dec). Null = not on the tile. onTile's digit guard still keeps 153,00 € apart. */
+fun priceOnTile(root: UiNode, tile: IntArray, price: String, also: String = ""): String? {
+    if (onTile(root, tile, price, also)) return price
+    val swapped = price.map { when (it) { '.' -> ','; ',' -> '.'; else -> it } }.joinToString("")
+    return swapped.takeIf { it != price && onTile(root, tile, it, also) }
+}
+
 /** [also] = the words of the element the model pointed at: it is the thing even when its label sits outside the tile (Kleinanzeigen, 11 Dec). */
 fun onTile(root: UiNode, tile: IntArray, what: String, also: String = ""): Boolean {
     val want = norm(what); val all = norm((tileWords(root, tile) + also).joinToString(" "))

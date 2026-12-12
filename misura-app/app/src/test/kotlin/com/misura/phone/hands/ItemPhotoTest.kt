@@ -153,6 +153,15 @@ class ItemPhotoTest {
         onTile(r, t.bounds, "0,00 €") shouldBe false
     }
 
+    @Test fun aPriceWithTheOtherDecimalSeparatorIsTheShownPrice() {
+        val t = n(b(40, 400, 520, 1100), kids = arrayOf(n(b(60, 890, 500, 950), "Nothing Ear (3)"), n(b(60, 960, 500, 1010), "153,00 € · 53,00 €")))
+        val r = root(t)
+        priceOnTile(r, t.bounds, "53.00 €") shouldBe "53,00 €"   // the model wrote a point; the card keeps the screen's comma
+        priceOnTile(r, t.bounds, "53,00 €") shouldBe "53,00 €"
+        priceOnTile(r, t.bounds, "3.00 €") shouldBe null         // still a whole amount only
+        priceOnTile(r, t.bounds, "54.00 €") shouldBe null
+    }
+
     /** A web list (clips at 180..2256) with one row: photo left, words right. [top] is the row's top, [ph] the photo's height. */
     private fun webRow(top: Int, ph: Int = 370): Pair<UiNode, IntArray> {
         val row = n(b(24, top, 1056, top + ph), kids = arrayOf(

@@ -585,14 +585,17 @@ class UseApp(
         suspend fun recordItem(c: ToolCall, root: UiNode, seen: List<Seen>, lap: (String, Long) -> Unit): String {
             val e = (c.args["i"] as? JsonPrimitive)?.intOrNull?.let(seen::getOrNull) ?: return "no such element"
             val title = c.args.str("title") ?: return "not recorded: item needs title"
-            val price = c.args.str("price")
+            val said = c.args.str("price")
             var tt = System.nanoTime()
             val (tile, photo) = (photoOf(root, e.bounds, W, H) ?: return "not recorded: element ${e.index} is not part of one thing; pass an element inside it").also { lap("photoOf", tt) }
             tt = System.nanoTime()
             val also = if (stillShows(root, e.bounds, e.words)) e.words else ""
-            val onT = onTile(root, tile, title, also) && (price == null || onTile(root, tile, price, also)); lap("onTile", tt)
-            // Geometry only (numbers, never words): where the thing was pointed at and the tile it was checked against (trace, 11 Dec).
-            if (!onT) log("use_app item refused target=${e.bounds.joinToString(",")} tile=${tile.joinToString(",")} pointed=${also.isNotEmpty()}")
+            // The card keeps the screen's spelling of the price.
+            val titleOk = onTile(root, tile, title, also); val price = said?.let { priceOnTile(root, tile, it, also) }
+            val priceOk = said == null || price != null
+            val onT = titleOk && priceOk; lap("onTile", tt)
+            // Geometry and yes/no only (never words): where the thing was pointed at, the tile it was checked against, which part failed (trace, 11-12 Dec).
+            if (!onT) log("use_app item refused target=${e.bounds.joinToString(",")} tile=${tile.joinToString(",")} pointed=${also.isNotEmpty()} title=$titleOk price=$priceOk")
             if (!onT) return "not recorded: use the title and price exactly as shown on screen for element ${e.index}. That thing shows: ${tileText(root, tile, also)}"
             if (photo == null && photoCutOff(root, e.bounds, W, H)) return CUT_OFF
             // Two different listings can share title and price, so the same thing is title + price + detail. Seen again, the

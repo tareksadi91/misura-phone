@@ -41,6 +41,7 @@ import io.kotest.matchers.string.shouldNotContain
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -138,9 +139,9 @@ class PreparedSendTest {
     }
 
     /** The production wiring of MisuraGraph for this route: UseApp's stopped message → ChatDrafter.prepared → Controller → AppSendHand. */
-    private inner class Rig(val main: Script, val hand: Hand, tap: (suspend (DisplaySession, Int, Int) -> Boolean?)? = null, val hints: com.misura.phone.hands.RouteHints? = null, parkMs: Long = 5 * 60_000) {
+    private inner class Rig(val main: Script, val hand: Hand, tap: (suspend (DisplaySession, Int, Int) -> Boolean?)? = null, val hints: com.misura.phone.hands.RouteHints? = null, parkMs: Long = 5 * 60_000, handBrain: Brain = hand) {
         val store = RoomSessionStore(db); val tasks = RoomTaskStore(db)
-        val useApp = UseApp(screen, hand, maxActions = 6, scope = scope, parkMs = parkMs, log = { android.util.Log.i("MisuraAgent", it) }).also { hands += it }
+        val useApp = UseApp(screen, handBrain, maxActions = 6, scope = scope, parkMs = parkMs, log = { android.util.Log.i("MisuraAgent", it) }).also { hands += it }
         val sendHand = if (tap == null) AppSendHand(useApp) else AppSendHand(useApp, tap = tap)
         val controller = Controller(tasks, listOf(sendHand), System::currentTimeMillis, scope, reconcileDelays = listOf(300L, 300L))
         val drafter = ChatDrafter({ emptyList() }, { "Testchat" }, tasks, controller, System::currentTimeMillis, { emptyList() }, hints = hints)
@@ -416,6 +417,32 @@ class PreparedSendTest {
         hints().of("friendb").map { it.pkg to it.count } shouldBe listOf(TEST_PKG to 1)
         chatNow("learned route") shouldBe (1 to "")
         prefs.edit().clear().commit()
+    }
+
+    /** The walk, 12 Dec: a spoken go waited 9 s while another app run thought between its steps. A run in another app that is waiting
+     *  on its model holds no screen: Send on the waiting message goes through then, once, and the other run carries on afterwards. */
+    @Test fun aSendGoesWhileAnotherAppRunWaitsOnItsModel() {
+        val hand = Hand("right away")
+        val thinking = kotlinx.coroutines.CompletableDeferred<Unit>(); val think = kotlinx.coroutines.CompletableDeferred<Unit>()
+        // After the message's rounds the same hand works another app: its first step waits on the model until [think] completes.
+        val brain = object : Brain {
+            override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
+                if (hand.rounds < 3) return hand.next(system, turns, tools)
+                thinking.complete(Unit); think.await()
+                return BrainReply.Calls(buildJsonObject {}, listOf(ToolCall(null, "done", buildJsonObject { put("result", "looked") })))
+            }
+        }
+        val r = Rig(Script(useAppCall("send right away to FriendB")), hand, handBrain = brain)
+        r.home()
+        ask("tell FriendB right away"); rule.waitUntil(30_000) { r.message()?.state == TaskState.NEEDS_APPROVAL }; waitText("Send")
+        val other = scope.async { r.useApp.run(buildJsonObject { put("app", "com.android.settings"); put("goal", "look around") }) {} }
+        runBlocking { kotlinx.coroutines.withTimeout(30_000) { thinking.await() } }
+        rule.onNodeWithText("Send", substring = true).performClick()
+        try {
+            rule.waitUntil(10_000) { r.message()?.state == TaskState.DONE } // before the other run's model answers
+        } finally { think.complete(Unit) }
+        runBlocking { kotlinx.coroutines.withTimeout(30_000) { other.await() } }["error"] shouldBe null
+        chatNow("right away") shouldBe (1 to "")
     }
 
     companion object {

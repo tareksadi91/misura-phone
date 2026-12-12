@@ -593,7 +593,7 @@ class HiddenChatTest {
         }
         val r = useApp(brain()).run(goal("count" to 2))
         calls shouldBe 2
-        check("Record 2 things, then you are done." in goalLine) { goalLine }
+        check("Record up to 2 things." in goalLine) { goalLine }
         prim(r, "result") shouldBe "recorded 2 things"
         r["error"] shouldBe null
         itemsOf(r).size shouldBe 2

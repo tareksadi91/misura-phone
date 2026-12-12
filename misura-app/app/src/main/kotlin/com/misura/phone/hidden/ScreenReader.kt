@@ -51,19 +51,22 @@ object SideKey {
     /** The kept Home shortcut a double press runs (its id), or null: Off, the default. */
     fun double(ctx: android.content.Context): String? = prefs(ctx).getString("double", null)
     fun setDouble(ctx: android.content.Context, id: String?) = prefs(ctx).edit().apply { if (id == null) remove("double") else putString("double", id) }.apply()
-    private var lastUp = 0L
+    private var lastDown = 0L
+    private var lastTap = 0L
     private var doubled = false
-    /** A second press within Android's double-tap time runs the shortcut instead of listening. The first press still did what a
-     *  press does (no wait before talking, owner 12 Dec): Misura may show for a moment before the shortcut opens. */
+    /** A short press, then a second press within Android's double-tap time, runs the shortcut instead of listening; a hold (talking)
+     *  never counts as the first. The first press still did what a press does (no wait before talking, owner 12 Dec): Misura may
+     *  show for a moment before the shortcut opens. A removed shortcut takes nothing: the press talks as usual. */
     fun press(ctx: android.content.Context, down: Boolean, now: Long = android.os.SystemClock.uptimeMillis()) {
-        if (!down && doubled) { doubled = false; lastUp = 0; return }
-        if (down) double(ctx)?.let { id ->
-            if (now - lastUp <= android.view.ViewConfiguration.getDoubleTapTimeout()) {
+        val quick = android.view.ViewConfiguration.getDoubleTapTimeout()
+        if (!down && doubled) { doubled = false; lastTap = 0; return }
+        if (down) double(ctx)?.takeIf { now - lastTap in 0..quick }?.let { id ->
+            if (com.misura.phone.shortcut.ShortcutStore(ctx).all().any { it.id == id }) {
                 doubled = true; held = false
                 com.misura.phone.shortcut.SideKeyShortcut.run(ctx, id); return
             }
         }
-        if (!down) lastUp = now
+        if (down) lastDown = now else lastTap = if (now - lastDown <= quick) now else 0
         held = down
         if (!seen) { seen = true; prefs(ctx).edit().putBoolean("side", true).apply() }
         val l = listener

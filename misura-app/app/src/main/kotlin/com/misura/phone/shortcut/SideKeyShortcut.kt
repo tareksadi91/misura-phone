@@ -28,11 +28,10 @@ object SideKeyShortcut {
             // A shortcut removed since it was picked: nothing runs (settings then shows Off).
             val sc = g.shortcuts.all().firstOrNull { it.id == id } ?: return@launch
             val opened = sc.target?.let { t -> runCatching { g.openTarget(app, t) }.getOrDefault(false) } ?: false
-            if (!opened) {
-                val home = Intent(app, HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                // No saved words and the target won't open: Home comes up, so a press never does nothing.
-                sc.prompt?.let { home.putExtra("session", g.agent.start(it, com.misura.core.agent.TurnOrigin.SHORTCUT)) }
-                app.startActivity(home)
+            // The target won't open: its saved words start a task, shown on Home. With none, nothing more: the first press already brought Misura up.
+            if (!opened) sc.prompt?.let { words ->
+                val session = g.agent.start(words, com.misura.core.agent.TurnOrigin.SHORTCUT)
+                app.startActivity(Intent(app, HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("session", session))
             }
             try { g.shortcuts.used(sc.id, System.currentTimeMillis()) } catch (_: com.misura.phone.store.StorageUnavailableException) {} // it ran
         }

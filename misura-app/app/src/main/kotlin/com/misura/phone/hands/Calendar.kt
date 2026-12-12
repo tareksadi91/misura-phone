@@ -76,7 +76,7 @@ class Calendar(private val ctx: Context, private val gate: CalendarGate = Calend
                     val to = args.s("to")?.let { local(it, zone) } ?: from.atZone(zone).plusDays(1).toInstant()
                     require(from < to) { "from must be before to" }
                     if (action == "events") events(from, to, zone) else {
-                        val slots = freeSlots(from, to, instances(from, to, busyOnly = true).map { CalendarBusy(it.start, it.end) }, zone,
+                        val slots = freeSlots(from, to, instances(from, to, zone, busyOnly = true).map { CalendarBusy(it.start, it.end) }, zone,
                             args.minutes(), args.s("dayStart")?.let(LocalTime::parse) ?: LocalTime.of(8, 0),
                             args.s("dayEnd")?.let(LocalTime::parse) ?: LocalTime.of(20, 0))
                         buildJsonObject {
@@ -106,7 +106,10 @@ class Calendar(private val ctx: Context, private val gate: CalendarGate = Calend
 
     private data class Instance(val id: Long, val title: String, val start: Instant, val end: Instant, val allDay: Boolean, val location: String, val calendar: String, val description: String = "")
 
-    private fun instances(from: Instant, to: Instant, busyOnly: Boolean = false, limit: Int? = null): List<Instance> {
+    /** All-day events are stored at UTC midnight, so they match by calendar date: the local days [from, to) touch. */
+    private fun instances(from: Instant, to: Instant, zone: ZoneId, busyOnly: Boolean = false, limit: Int? = null): List<Instance> {
+        val firstDay = from.atZone(zone).toLocalDate()
+        val endDay = to.atZone(zone).let { if (it.toLocalTime() == LocalTime.MIDNIGHT) it.toLocalDate() else it.toLocalDate().plusDays(1) }
         val uri = Instances.CONTENT_URI.buildUpon().also {
             ContentUris.appendId(it, from.toEpochMilli()); ContentUris.appendId(it, to.toEpochMilli())
         }.build()
@@ -118,6 +121,7 @@ class Calendar(private val ctx: Context, private val gate: CalendarGate = Calend
                 arrayOf(to.toEpochMilli().toString(), from.toEpochMilli().toString()), "${Instances.BEGIN} ASC, ${Instances.EVENT_ID} ASC"))
             cursor.use { c ->
                 while ((limit == null || size < limit) && c.moveToNext()) {
+                    if (c.getInt(4) != 0 && (utcDay(c.getLong(2)) >= endDay || utcDay(c.getLong(3)) <= firstDay)) continue
                     add(Instance(c.getLong(0), c.getString(1).orEmpty(), Instant.ofEpochMilli(c.getLong(2)), Instant.ofEpochMilli(c.getLong(3)),
                         c.getInt(4) != 0, c.getString(5).orEmpty(), c.getString(6).orEmpty(), c.getString(7).orEmpty()))
                 }
@@ -157,7 +161,7 @@ class Calendar(private val ctx: Context, private val gate: CalendarGate = Calend
     }
 
     private fun events(from: Instant, to: Instant, zone: ZoneId): JsonObject {
-        val found = instances(from, to, limit = 30)
+        val found = instances(from, to, zone, limit = 30)
         val who = attendees(found.map { it.id }.toSet())
         return buildJsonObject {
             put("events", buildJsonArray { found.forEach { e -> add(buildJsonObject { details(e, zone, who[e.id].orEmpty(), cut = 300, people = 10) }) } })
@@ -245,6 +249,7 @@ class Calendar(private val ctx: Context, private val gate: CalendarGate = Calend
         // shortcut: an ambiguous local time uses the earlier offset; add an offset argument if users need the second occurrence.
         return local.atZone(zone).toInstant()
     }
+    private fun utcDay(ms: Long) = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()
     private fun stamp(time: Instant, zone: ZoneId) = time.atZone(zone).toOffsetDateTime().toString()
     private fun error(message: String) = buildJsonObject { put("error", message) }
     private fun permissionError(): JsonObject {

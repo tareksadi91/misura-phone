@@ -156,6 +156,18 @@ class SheetKeyboardTest {
         assertTrue(owner.engaged) // Hiding the keyboard never closes the sheet.
     }
 
+    /** Owner, 12 Dec: after a build the app list's keyboard came up but typing went nowhere until the sheet was closed and opened
+     *  again. A focus "held" from an earlier opening must not skip the next opening's own request. Red before: 1 focus. */
+    @Test fun eachOpeningAsksForFocusAgain() = runTest {
+        val platform = Platform()
+        val clock = BroadcastFrameClock()
+        var focuses = 0
+        val owner = SheetKeyboard(platform.view, CoroutineScope(coroutineContext + clock), Animatable(0f), { focuses++ }, {})
+        owner.beginOpen(); owner.fieldReady(); runCurrent(); clock.sendFrame(1L); runCurrent()
+        owner.beginOpen(); owner.fieldReady(); runCurrent(); clock.sendFrame(2L); runCurrent() // opened again without closing first
+        assertEquals(2, focuses)
+    }
+
     @Test fun cancellationWaitsForTargetAndBackFinishesActiveControlWithoutExtraHide() = runTest {
         val platform = Platform()
         val clock = BroadcastFrameClock()

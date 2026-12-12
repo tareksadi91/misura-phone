@@ -1,16 +1,24 @@
 # Misura Phone
 
+<p align="center"><a href="https://misuraphone.com"><img src="docs/readme/banner.png" alt="Misura: your phone, without the staring." width="100%"></a></p>
+
 Misura is an Android home screen that is an agent: you say what you want, and it works the apps for you on a hidden screen. Approval cards are meant to stop sends, payments and other commits until you confirm; the gate is label-based and has known gaps (below), so it is not a complete barrier.
 
 ## What it can do today
+
+<p align="center"><img src="docs/readme/skills.png" alt="Uses your apps, asks before it sends, remembers you." width="100%"></p>
 
 - Find places and show map cards with details from Places.
 - Open and drive any installed app with a launch screen on a hidden display, when its screen is readable. Success varies by app.
 - Record things found in apps as cards, with titles, prices and cropped photos; open their pages when tapped.
 - Send messages through any unblocked chat app with a reply button behind an approval card (one-to-one MessagingStyle notification with an app-owned chat id); otherwise use the app on the hidden screen. New cross-app behavior and real Telegram/Signal/SMS replies remain unverified.
 - Take voice input through a learned side key, or Hold to talk on phones without one.
+- Keep up to six shortcuts on Home. Ask Misura to keep one; a tap then opens the app, one of the app's own shortcuts, a Settings page or a copied Spotify link directly. A double press of the learned side key can run one of them.
+- Show your next train, flight, car rental, call or place from your calendar as a tile on Home, with one tap to open it (the journey list, the call, or the route).
+- Answer from your calendar (events with their description and attendees, free time) and your contacts. Adding an event needs a tap on its card.
+- Run a request at a set time every day or on chosen weekdays (see the end of this page).
 - Show an app list with search and saved pins. Swipe down on home to open it.
-- Keep dated notes from things you tell it. Ask it to remember or forget something; there is no notes screen yet.
+- Keep dated notes from things you tell it. Ask it to remember or forget something. Debug builds have a Notes screen to search, edit and delete the notes you asked it to write down; release builds have none yet.
 
 ## How it works
 
@@ -24,10 +32,12 @@ Visible conversation history can continue after a provider change. Each provider
 
 The intended safety rule: sending, paying or booking requires an approval card; deleting on the phone does not (owner, 1 Dec 2026). This prototype has known limits:
 
-- Messages also accept an exact spoken “go” through Hold to talk, followed by three seconds of Undo. Real-voice go/no recognition is **UNVERIFIED**.
+- Messages also accept an exact spoken “go” through Hold to talk, followed by three seconds of Undo. Over a headset (OpenAI voice, debug builds), Misura reads the message back from the saved draft, and one clear yes as your first answer sends it once. Like Siri and Gemini, a yes said to someone else right after the readback also sends, and the voice model may hear a mumble as yes.
+- When a run is only collecting results (shopping, a list of things), a tap the commit gate recognizes as buying, paying, sending or booking is refused outright instead of asked. Controls the gate doesn't recognize can still slip through, as below.
+- A Home shortcut to an app's own shortcut runs that app's action right away (for example, starting a recording), with no approval card. The app decides what that action does.
 - The commit gate checks button words and labels, and Enter with typed text is gated. It can still miss unlabeled controls, page-supplied labels such as “Search” or “Continue” that actually commit, and web editors Android does not mark editable. Do not treat it as a complete barrier. Banking and payments are out of scope.
 - **Protected apps.** The agent never operates Shizuku, Misura itself, or the authenticator and password-manager apps on its built-in list. Banking and payment apps on its built-in list are off until you turn one on in **Misura settings → Apps Misura can use**, where you can also block any other app that has a launcher icon. Lists are exact package names (Android has no finance category), so an app missing from them is not protected until you block it. Enforced when the agent opens an app, starts or resumes work on the hidden screen, moves a screen to the front, replies or sends through an app, reads notifications or offers chats. Not enforced: an allowed app that redirects into a protected one mid-task (links, share sheets, login handoffs), Contacts/Calendar provider data, saved history from before a block, and a hidden task already running when you block its app (it finishes; the next one is refused). Notification switches below are separate: they stop reading, not app control. You can still open every app yourself.
-- Memory changes are authorized in a separate model call using only your own utterances and the current date. Outside text, model replies, briefing and learned notes are excluded from that authorization across turns. Forgetting/correcting an old note can use a separate read-only match; interpreting your words and selecting the right old note still depend on the model. No notes screen yet.
+- Memory changes are authorized in a separate model call using only your own utterances and the current date. Outside text, model replies, briefing and learned notes are excluded from that authorization across turns. Forgetting/correcting an old note can use a separate read-only match; interpreting your words and selecting the right old note still depend on the model.
 
 Screen reading happens locally through Android accessibility. Screen text is then sent to the selected model provider for decisions, so this is not an offline assistant. Item photos are cropped and stored locally. Briefing and notes are included in model prompts; web look-ups send the question/date to the selected search service, or to the selected model provider for native search.
 
@@ -39,7 +49,7 @@ Probe logging is debug-only metadata (package, time, message count and reply fla
 
 ## Status
 
-Early prototype, tested on one Nothing Phone (3a), Android 16. Misura uses no root and these instructions do not unlock the bootloader; Shizuku runs over wireless debugging. The test phone's bootloader is unlocked, so operation on a locked phone is not yet tested.
+Early prototype, tested on one Nothing Phone (3a), Android 17, with a locked bootloader. Misura uses no root and these instructions do not unlock the bootloader; Shizuku runs over wireless debugging.
 
 Build and sideload an APK for testing. Store distribution and current accessibility policies have not been reviewed for release. The [setup page](https://misuraphone.com/install.html) has copy-paste instructions for a coding agent.
 

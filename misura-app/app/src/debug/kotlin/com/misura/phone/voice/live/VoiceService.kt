@@ -199,12 +199,14 @@ class VoiceService : Service() {
                     if (downSince == 0L) { downSince = now; tries = 0; nextTry = now; out.interrupt(); log("reconnecting after $why") }
                     else nextTry = now + minOf(4_000L, 500L shl ++tries)
                 }
+                // Until a new socket is ready, not just open (Codex P2: one that opens and never gets ready held the mic).
+                if (downSince != 0L && now - downSince > RECONNECT_MS) return "connection lost"
                 if (conn == null && now >= nextTry) {
-                    if (now - downSince > RECONNECT_MS) return "connection lost"
                     val codec = MisuraGraph.voiceCodec() ?: return "no voice key"
                     val (c, why) = connect(codec, client, out, back = true)
+                    if (c != null) conn = c // owned before any return, so the cleanup closes it (Codex P3)
                     stopWhy?.let { return it }
-                    if (c != null) conn = c else { log("reconnect: $why"); nextTry = now + minOf(4_000L, 500L shl ++tries) }
+                    if (c == null) { log("reconnect: $why"); nextTry = now + minOf(4_000L, 500L shl ++tries) }
                 }
                 val link = conn?.link
                 if (downSince != 0L && link?.isReady == true) { log("reconnected in ${now - downSince} ms"); downSince = 0L }
@@ -257,10 +259,13 @@ class VoiceService : Service() {
         val ws = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(w: WebSocket, r: Response) = link.opened(object : VoiceSocket {
                 // A socket that cannot keep up (1 MB queued, over 15 s of audio) is a lost connection.
+                // A send the socket refuses is the same lost line (Codex P2: a missed pong can show here before onFailure): replaced, not ended.
                 override fun send(text: String): Boolean {
                     val q = w.queueSize()
-                    if (q >= 1_000_000) { sendLost.compareAndSet(null, "send queue full ($q B)"); return false }
-                    return w.send(text).also { if (!it) sendLost.compareAndSet(null, "send refused") }
+                    val lostWhy = if (q >= 1_000_000) "send queue full ($q B)" else if (!w.send(text)) "send refused" else return true
+                    sendLost.compareAndSet(null, lostWhy)
+                    if (!link.isClosed()) { link.close(); dropped = lostWhy }
+                    return false
                 }
                 override fun close() = w.cancel()
             })

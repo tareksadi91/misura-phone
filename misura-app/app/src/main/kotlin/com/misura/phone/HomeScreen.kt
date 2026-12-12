@@ -1175,7 +1175,7 @@ private fun NextUpMark(pkg: String) {
 
 /** A shortcut's sign: its app's one-colour mark in text-2, else the line icon a step in that app shows. 16 u, centred on the 14 u sign column. */
 @Composable
-private fun ShortcutSign(app: String?) = Box(Modifier.requiredSize(16.u), contentAlignment = androidx.compose.ui.Alignment.Center) {
+internal fun ShortcutSign(app: String?) = Box(Modifier.requiredSize(16.u), contentAlignment = androidx.compose.ui.Alignment.Center) {
     val mark = app?.let { com.misura.phone.screen.rememberAppMark(it) }
     if (mark != null) androidx.compose.foundation.Image(mark, null, Modifier.size(16.u), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(M.text2))
     else com.misura.phone.screen.LineIcon(when (app) {

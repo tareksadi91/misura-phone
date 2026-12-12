@@ -1,5 +1,10 @@
 package com.misura.phone.setup
 
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -73,7 +78,8 @@ internal fun Group(name: String?, note: String? = null, content: @Composable Col
  */
 @Composable
 internal fun SRow(text: String, value: String? = null, sub: String? = null, needsYou: Boolean = false, chevron: Boolean = false,
-    minHeight: Dp = 37.u, onClick: (() -> Unit)? = null, modifier: Modifier = Modifier, trailing: (@Composable () -> Unit)? = null) {
+    minHeight: Dp = 37.u, onClick: (() -> Unit)? = null, modifier: Modifier = Modifier, valueMark: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null) {
     Row(modifier.fillMaxWidth().heightIn(min = maxOf(minHeight, 48.dp)).background(M.surface)
         .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
         .padding(horizontal = rowPad, vertical = 6.u), verticalAlignment = Alignment.CenterVertically) {
@@ -82,8 +88,26 @@ internal fun SRow(text: String, value: String? = null, sub: String? = null, need
             Text(text, style = rowText)
             if (sub != null) Text(sub, style = rowValue, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.u))
         }
-        if (value != null) Text(value, style = rowValue, maxLines = 1, modifier = Modifier.padding(start = 8.u))
+        if (valueMark != null) Box(Modifier.padding(start = 8.u)) { valueMark() } // the value's app mark (a shortcut), as on Home
+        if (value != null) Text(value, style = rowValue, maxLines = 1, modifier = Modifier.padding(start = if (valueMark != null) 5.u else 8.u))
         if (trailing != null) Box(Modifier.padding(start = 8.u)) { trailing() }
         if (chevron) Text("›", style = rowText.copy(color = M.text2), modifier = Modifier.padding(start = 6.u))
     }
 }
+
+/** Hold talks (shown, fixed); Double press picks one kept Home shortcut from the same menu Look uses, or Off. A removed one reads as Off. */
+@Composable
+internal fun SideKeyGroup(kept: List<com.misura.core.shortcut.Shortcut>, chosen: String?, onPick: (String?) -> Unit) =
+    Group("Side key", note = "Double press runs one of your Home shortcuts.") {
+        SRow("Hold", value = "Talk to Misura")
+        val pick = kept.firstOrNull { it.id == chosen }
+        var open by remember { mutableStateOf(false) }
+        Box {
+            SRow("Double press", value = pick?.title ?: "Off", chevron = true, onClick = { open = true },
+                valueMark = pick?.let { { com.misura.phone.ShortcutSign(it.app) } })
+            androidx.compose.material3.DropdownMenu(open, onDismissRequest = { open = false }) {
+                (listOf(null) + kept).forEach { sc -> androidx.compose.material3.DropdownMenuItem(text = { Text(sc?.title ?: "Off") },
+                    leadingIcon = sc?.let { { com.misura.phone.ShortcutSign(it.app) } }, onClick = { open = false; onPick(sc?.id) }) }
+            }
+        }
+    }

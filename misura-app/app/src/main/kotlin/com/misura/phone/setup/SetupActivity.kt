@@ -177,6 +177,12 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                             }))
                     }
                 }
+                // A phone whose side key Misura has seen (the Essential Key on Nothing phones): hold talks, a double press runs one kept shortcut.
+                if (com.misura.phone.hidden.SideKey.seen) {
+                    val kept = remember { runCatching { com.misura.phone.MisuraGraph.shortcuts.all() }.getOrDefault(emptyList()) }
+                    var chosen by remember { mutableStateOf(com.misura.phone.hidden.SideKey.double(activity)) }
+                    SideKeyGroup(kept, chosen) { chosen = it; com.misura.phone.hidden.SideKey.setDouble(activity, it) }
+                }
                 Group("Setup") {
                     SRow("Apps and notifications", chevron = true, onClick = { page = Page.APPS })
                     SRow("Phone access", value = if (phoneMissing == 0) "All on" else "${phoneRequired - phoneMissing} of $phoneRequired", chevron = true, onClick = { page = Page.PHONE })

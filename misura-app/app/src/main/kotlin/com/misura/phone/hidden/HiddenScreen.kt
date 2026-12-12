@@ -2,6 +2,7 @@ package com.misura.phone.hidden
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -17,12 +18,26 @@ private fun msSince(t: Long) = (System.nanoTime() - t) / 1_000_000
 /** Serializes whole hand operations; individual shell calls still use their own I/O lock. */
 internal val hiddenOperation = Mutex()
 
+/**
+ * Held while a screen is actually worked (opened, read, tapped, closed). A hand run holds it throughout except while it waits on its model
+ * ([offScreen]), so a prepared message's Send, which takes only this, goes in that gap instead of waiting out the whole run (walk 12 Dec: 9 s).
+ */
+internal val screenTurn = Mutex()
+private object HiddenRun
+
 @Volatile private var admittedPackage: String? = null
 
-/** Both hands hold hiddenOperation here, from before display setup through final cleanup. */
-internal suspend fun <T> withHiddenPackage(pkg: String?, block: suspend () -> T): T {
+/** Both hands hold hiddenOperation here, from before display setup through final cleanup; the screen turn too, but for model waits. */
+internal suspend fun <T> withHiddenPackage(pkg: String?, block: suspend () -> T): T = screenTurn.withLock(HiddenRun) {
     admittedPackage = pkg
-    return try { block() } finally { admittedPackage = null }
+    try { block() } finally { admittedPackage = null }
+}
+
+/** A hand run's model wait: the screen turn is lent out meanwhile and taken back before the run touches a screen again. */
+internal suspend fun <T> offScreen(block: suspend () -> T): T {
+    if (!screenTurn.holdsLock(HiddenRun)) return block()
+    screenTurn.unlock(HiddenRun)
+    try { return block() } finally { withContext(NonCancellable) { screenTurn.lock(HiddenRun) } }
 }
 
 interface HiddenScreen {

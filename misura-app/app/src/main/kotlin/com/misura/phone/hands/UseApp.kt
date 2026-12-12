@@ -419,12 +419,15 @@ class UseApp(
             }
             if (!acquired) continue
             try {
-                dropPrepared(pkg, "app opened by the user") // a typed message waiting on its card is not handed over: its Send then fails visibly
-                val p = synchronized(lock) { parked?.takeIf { it.pkg == pkg }?.also { parked = null } } ?: return false
-                p.timer?.cancel()
-                val moved = runCatching { hidden.moveToMain(p.s, pkg) }.getOrDefault(false)
-                release(p, if (moved) "shown to the user" else "app opened elsewhere")
-                return moved
+                // The screen turn too: a Send under way (it holds only that) finishes and closes its screen before the app is handed over (Codex P2).
+                return com.misura.phone.hidden.screenTurn.withLock {
+                    dropPrepared(pkg, "app opened by the user") // a typed message waiting on its card is not handed over: its Send then fails visibly
+                    val p = synchronized(lock) { parked?.takeIf { it.pkg == pkg }?.also { parked = null } } ?: return@withLock false
+                    p.timer?.cancel()
+                    val moved = runCatching { hidden.moveToMain(p.s, pkg) }.getOrDefault(false)
+                    release(p, if (moved) "shown to the user" else "app opened elsewhere")
+                    moved
+                }
             } finally {
                 hiddenOperation.unlock()
             }
@@ -1234,9 +1237,9 @@ internal fun meters(d: String): Double? = DISTANCE.find(d)?.let { m ->
 
 /** One hand model call ([UseApp]): a network blip is tried once more after 1.5 s; no reply in time (code "timeout") is not repeated.
  *  Returns the reply (null = the run's own deadline passed) or the step line the run ends with, so what it recorded goes back. Sign-in
- *  and other 4xx errors throw, as before. Outside work(): that method is at the JVM size limit. */
+ *  and other 4xx errors throw, as before. Outside work(): that method is at the JVM size limit. The call holds no screen ([offScreen]). */
 internal suspend fun askHand(call: suspend () -> BrainReply?): Pair<BrainReply?, String?> {
-    for (attempt in 0..1) try { return call() to null } catch (e: BrainError) {
+    for (attempt in 0..1) try { return com.misura.phone.hidden.offScreen(call) to null } catch (e: BrainError) {
         if (e.code == "timeout") return null to "The model didn't reply in time"
         if (!e.blip) throw e
         if (attempt == 0) delay(1500) else return null to "Misura can't reach the model (${e.code})"

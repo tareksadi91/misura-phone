@@ -10,7 +10,7 @@ import com.misura.phone.hidden.ScreenReader
 import com.misura.phone.hidden.ShizukuBridge
 import com.misura.phone.hidden.ShizukuHiddenScreen
 import com.misura.phone.hidden.count
-import com.misura.phone.hidden.hiddenOperation
+import com.misura.phone.hidden.screenTurn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -86,10 +86,11 @@ class AppSendHand(
     private val tap: suspend (DisplaySession, Int, Int) -> Boolean? = HiddenInput::tap,
     private val now: () -> Long = System::nanoTime,
 ) : OperationHand {
-    override val operation get() = hiddenOperation
+    /** Only the screen turn, not the whole-run lock: Send goes while another run waits on its model (walk 12 Dec). */
+    override val operation get() = screenTurn
     override val id = "app_send"
     override val channel = APP_SEND
-    override val lock = "hidden_screen"
+    override val lock = "screen_turn"
     /** In-process evidence when no preferences were given (tests); the app passes preferences so a restart keeps it. */
     private val seen = java.util.concurrent.ConcurrentHashMap<String, String>()
 

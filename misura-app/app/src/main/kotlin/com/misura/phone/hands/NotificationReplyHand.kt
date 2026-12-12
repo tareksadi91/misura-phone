@@ -65,9 +65,10 @@ class NotificationReplyHand(
         AppAccess.refusal(pkg)?.let { return HandResult.Uncertain(it) }
         val l = listener() ?: return HandResult.Uncertain("listener not connected")
         val recipient = p["recipient"] ?: return HandResult.Uncertain("no recipient")
-        // A chat that now shows someone else never confirms: the outcome stays unknown, never failed, never resent.
-        val hit = l.liveFrom(pkg).asSequence().map { extract(it) }.filter { matches(it, p, recipient) && p["name"].let { n -> n == null || it.otherNames() == listOf(n) } }
-            .flatMap { it.msgs }.any { it.senderIsSelf && it.text == p["content"] && it.sentAt >= dispatchedAt }
+        // A chat that now shows someone else never confirms: the outcome stays unknown, never failed, never resent. A chat showing only
+        // the owner's own line (WhatsApp right after a reply, 12 Dec) is still that chat: its id matched.
+        val hit = l.liveFrom(pkg).asSequence().map { extract(it) }.filter { matches(it, p, recipient) && p["name"].let { n -> n == null || it.otherNames().let { o -> o.isEmpty() || o == listOf(n) } } }
+            .flatMap { it.msgs }.any { it.senderIsSelf && it.text == p["content"] && it.sentAt >= dispatchedAt - CLOCK_GRACE_MS }
         return if (hit) HandResult.Ok("self message \"${p["content"]}\" in $recipient") else HandResult.Uncertain("not seen yet")
     }
 
@@ -76,4 +77,10 @@ class NotificationReplyHand(
         if (p["name"] != null) c.isChat(recipient) else c.isConversation(recipient)
 
     override suspend fun cancel(attemptId: String) = HandResult.Unavailable("a sent message can't be recalled")
+
+    companion object {
+        /** An app may stamp its own line a little before Misura's clock read the send (WhatsApp: 0.9 s, 12 Dec). */
+        // ponytail: fixed grace; the same words sent twice within it would confirm the second from the first (accepted limit).
+        const val CLOCK_GRACE_MS = 2_000L
+    }
 }

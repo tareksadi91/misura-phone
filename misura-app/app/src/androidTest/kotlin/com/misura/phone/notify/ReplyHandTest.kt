@@ -191,6 +191,31 @@ class ReplyHandTest {
         hand.check("confirm", p, t0).shouldBeInstanceOf<HandResult.Uncertain>()
     }
 
+    /** WhatsApp after a reply (phone, 12 Dec): the chat shows only the owner's line, from a key-less Person equal to the user, stamped
+     *  0.9 s before the send. The voice's route (drafted with a name, approved, executed, reconciled) must confirm it: sent, not unknown. */
+    @Test fun aWhatsAppStyleReplyIsConfirmed() = runBlocking<Unit> {
+        val conv = "wa-" + System.nanoTime(); val friend = "FriendW" + System.nanoTime() % 100000
+        post(conv, friend, "ping $conv", mode = "whatsapp", shortcut = conv)
+        val db = db(); val tasks = com.misura.phone.store.RoomTaskStore(db)
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+        val c = com.misura.core.exec.Controller(tasks, listOf(hand), System::currentTimeMillis, scope, reconcileDelays = listOf(1_500L, 3_000L))
+        val drafter = com.misura.phone.hands.ChatDrafter({ MisuraListener.instance!!.chatsAll() }, { it }, tasks, c, System::currentTimeMillis, { MisuraListener.instance!!.chatPackages() })
+        val d = drafter.draft(friend, "pong $conv").shouldBeInstanceOf<com.misura.core.agent.Draft.Ready>()
+        c.approve(d.taskId, tasks.load(d.taskId)!!.payload!!.digest())!!
+        c.execute(d.taskId)
+        try { waitFor(8_000) { runBlocking { tasks.load(d.taskId)!!.state } == com.misura.core.task.TaskState.DONE } }
+        finally { scope.coroutineContext[kotlinx.coroutines.Job]!!.cancelAndJoin(); db.close() }
+    }
+
+    /** The other side repeating the owner's words is not the owner's line: it never confirms. */
+    @Test fun theirEchoOfTheWordsNeverConfirms() = runBlocking<Unit> {
+        val conv = "echo-" + System.nanoTime(); val friend = "FriendE" + System.nanoTime() % 100000
+        post(conv, friend, "hello $conv", mode = "whatsapp", shortcut = conv)
+        val t0 = System.currentTimeMillis()
+        post(conv, friend, "ok $conv", mode = "whatsapp", shortcut = conv)
+        hand.check("echo", Payload(mapOf("channel" to "testchat", "recipient" to conv, "name" to friend, "content" to "ok $conv")), t0).shouldBeInstanceOf<HandResult.Uncertain>()
+    }
+
     /** Recovery after a possible send in a now-blocked app: never looks again, so the outcome stays unknown instead of being confirmed by reading the app. */
     @Test fun recoveryNeverLooksIntoABlockedApp() = runBlocking<Unit> {
         post("recconv", "FriendF", "hello")

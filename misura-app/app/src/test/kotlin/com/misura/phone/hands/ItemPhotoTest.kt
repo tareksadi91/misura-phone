@@ -188,6 +188,19 @@ class ItemPhotoTest {
         photoOf(root(n(b(0, 300, w, 2000), kids = arrayOf(tile))), b(40, 1000, 600, 1060), w, h)!!.second shouldBe null
     }
 
+    /** Vinted results, 12 Dec (real tree): each tile is one node with one label and no parts; the photo is drawn on its top. */
+    @Test fun aOneNodeTileGivesItsTopSquare() {
+        fun tile(l: Int, t: Int, label: String) = n(b(l, t, l + 508, t + 965), kids = arrayOf(n(b(l, t, l + 508, t + 965), desc = label)))
+        val r = root(n(b(0, 400, w, 2200), cls = "androidx.recyclerview.widget.RecyclerView", kids = arrayOf(
+            tile(21, 501, "Bluetooth Kopfhörer, marke: Nothing, zustand: Neu, mit Etikett, 55.00 €, 58.45 €."),
+            tile(551, 501, "Nothing buds a, marke: Nothing, zustand: Sehr gut, 50.00 €, 53.20 €."))))
+        val (t, p) = photoOf(r, b(21, 501, 529, 1466), w, h)!!
+        t.list() shouldBe b(21, 501, 529, 1466).list()
+        p.list() shouldBe b(21, 501, 529, 1009).list()
+        onTile(r, t, "Bluetooth Kopfhörer") shouldBe true
+        onTile(r, t, "Nothing buds a") shouldBe false
+    }
+
     /** A web list (clips at 180..2256) with one row: photo left, words right. [top] is the row's top, [ph] the photo's height. */
     private fun webRow(top: Int, ph: Int = 370): Pair<UiNode, IntArray> {
         val row = n(b(24, top, 1056, top + ph), kids = arrayOf(

@@ -139,6 +139,13 @@ private fun look(root: UiNode, at: IntArray, w: Int, h: Int): Triple<IntArray, I
         }
     }
     // No picture node in the tree (some apps draw them without one): the part of the tile above its words.
+    // One tall node with no parts, maybe in same-size wrappers (Vinted's results tile, 12 Dec): the app draws photo and words inside it and names it all in one label.
+    // The photo is on top: its top square is this thing's own picture, never a neighbour's. ponytail: a tall card with words on top would
+    // crop words; add a pixel check if one turns up.
+    if (all(tile).all { it.bounds.contentEquals(t) } && all(tile).any { it.words().isNotEmpty() } && t[3] - t[1] >= (t[2] - t[0]) * 14 / 10 && t[2] - t[0] >= min) {
+        val top = intArrayOf(t[0], t[1], t[2], t[1] + (t[2] - t[0]))
+        return Triple(t, top, cut(root, top, w, h, clip))
+    }
     val above = intArrayOf(t[0], t[1], t[2], title[1]).takeIf { it[2] - it[0] >= min && it[3] - it[1] >= min }
     // ponytail: a thing's own page (Vinted: one gallery image above the title, its own subtree) finds no photo here: no price can't be a
     // wrong price, no photo can't be another thing's. A screen-wide "only big image" guess lent banners to listings (Codex, three rounds), so none.

@@ -314,6 +314,16 @@ class ControllerTest {
         checkResults.apply { clear(); addAll(checks) }
     }
 
+    /** Phone, 12 Dec: WhatsApp showed the owner's reply at +0.3 s, but the first check waited until +5 s ("Sent." at +5.7 s). */
+    @Test fun `a send already visible is confirmed within two seconds and an unseen one is still checked until a minute`() = runTest {
+        val store = InMemoryTaskStore(); val hand = FakeHand("n").uncertainThen(HandResult.Ok("seen"))
+        seed(store); val c = controller(store, hand); c.approveSeen(store, "t1")
+        c.execute("t1").state shouldBe OUTCOME_UNKNOWN
+        advanceTimeBy(2_000); runCurrent()
+        store.load("t1")!!.state shouldBe DONE
+        RECONCILE_DELAYS_MS.sum() shouldBe 60_000L
+    }
+
     @Test fun `a task is checking while reconcile runs and not after`() = runTest {
         val store = InMemoryTaskStore(); val hand = FakeHand("n").uncertainThen(HandResult.Uncertain("not yet"), HandResult.Ok("seen"))
         seed(store); val c = controller(store, hand); c.approveSeen(store, "t1")

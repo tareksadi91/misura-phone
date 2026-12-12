@@ -72,6 +72,10 @@ internal class SheetKeyboard(
         fieldApplied = false
         showPending = false
         focusJob?.cancel()
+        // Each opening asks for focus itself (still once): a "held" left from an earlier opening (one that didn't close through
+        // settled(false), or whose first request landed before the window had focus right after an install) skipped the request,
+        // so the keyboard came up and typing went nowhere (owner, 12 Dec).
+        focusHeld = false
     }
 
     /** Called after the field has applied its keyboard options and local controller. */

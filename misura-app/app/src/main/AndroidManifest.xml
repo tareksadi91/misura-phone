@@ -76,6 +76,13 @@
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/misura_accessibility" />
         </service>
         <activity
+            android:name=".shortcut.UnlockThenRun"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="com.misura.phone.unlock"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity
             android:name=".sleep.SleepActivity"
             android:exported="false"
             android:excludeFromRecents="true"

@@ -48,7 +48,22 @@ object SideKey {
         }
         return e.scanCode == scan
     }
-    fun press(ctx: android.content.Context, down: Boolean) {
+    /** The kept Home shortcut a double press runs (its id), or null: Off, the default. */
+    fun double(ctx: android.content.Context): String? = prefs(ctx).getString("double", null)
+    fun setDouble(ctx: android.content.Context, id: String?) = prefs(ctx).edit().apply { if (id == null) remove("double") else putString("double", id) }.apply()
+    private var lastUp = 0L
+    private var doubled = false
+    /** A second press within Android's double-tap time runs the shortcut instead of listening. The first press still did what a
+     *  press does (no wait before talking, owner 12 Dec): Misura may show for a moment before the shortcut opens. */
+    fun press(ctx: android.content.Context, down: Boolean, now: Long = android.os.SystemClock.uptimeMillis()) {
+        if (!down && doubled) { doubled = false; lastUp = 0; return }
+        if (down) double(ctx)?.let { id ->
+            if (now - lastUp <= android.view.ViewConfiguration.getDoubleTapTimeout()) {
+                doubled = true; held = false
+                com.misura.phone.shortcut.SideKeyShortcut.run(ctx, id); return
+            }
+        }
+        if (!down) lastUp = now
         held = down
         if (!seen) { seen = true; prefs(ctx).edit().putBoolean("side", true).apply() }
         val l = listener

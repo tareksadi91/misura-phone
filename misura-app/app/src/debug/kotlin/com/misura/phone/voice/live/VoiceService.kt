@@ -38,6 +38,7 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import java.util.concurrent.TimeUnit
 import kotlin.math.PI
+import kotlin.math.exp
 import kotlin.math.min
 import kotlin.math.sin
 
@@ -182,7 +183,7 @@ class VoiceService : Service() {
             if (mic.state != AudioRecord.STATE_INITIALIZED) return "microphone unavailable"
             audio.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }?.let { mic.preferredDevice = it }
             mic.startRecording()
-            tone(500.0, 1000.0)
+            tone(START_HZ)
             val from = SystemClock.elapsedRealtime()
             val frame = ByteArray(VOICE_RATE / 10 * 2)
             var off = 0; var onHeadset = false
@@ -288,14 +289,19 @@ class VoiceService : Service() {
      * A short tone in the headphones, never elsewhere: silent unless Android routed it there. On the headset link (SCO) while it is open,
      * else on the headphones' music route (the link is already closed when the owner's click ends the conversation).
      */
-    private fun tone(from: Double, to: Double, onLink: Boolean = true) {
+    private fun tone(hz: Double, gain: Double = 1.0, onLink: Boolean = true) {
         val types = if (onLink) setOf(AudioDeviceInfo.TYPE_BLUETOOTH_SCO) else setOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET)
         val device = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type in types } ?: return
         // On the music route a longer lead: headphones swallow the first moment while that route comes back.
-        val n = VOICE_RATE * 3 / 10; val lead = if (onLink) VOICE_RATE / 10 else VOICE_RATE * 4 / 10
+        val n = VOICE_RATE * 7 / 10; val lead = if (onLink) VOICE_RATE / 10 else VOICE_RATE * 4 / 10
         val pcm = ShortArray(n + lead)
-        var phase = 0.0
-        for (i in 0 until n) { phase += 2 * PI * (from + (to - from) * i / n) / VOICE_RATE; pcm[lead + i] = (6000 * sin(phase) * min(1.0, min(i, n - i) / 80.0)).toInt().toShort() }
+        // A glass chime (owner picked it, 12 Dec, over the plain sweep): the note, a slightly detuned twin for shimmer, a short bright
+        // overtone, a 4 ms attack and a soft decay. All below the call link's ~7 kHz, so the headset hears what was designed.
+        for (i in 0 until n) {
+            val t = i.toDouble() / VOICE_RATE
+            val v = sin(2 * PI * hz * t) + .5 * sin(2 * PI * hz * 1.003 * t) + .12 * sin(2 * PI * hz * 2.76 * t) * exp(-t / .05)
+            pcm[lead + i] = (3_700 * gain * v * min(1.0, t / .004) * exp(-t / .2)).toInt().toShort()
+        }
         runCatching {
             // The assistant's own sound, not a system sound: a phone on silent mutes system sounds (1 Dec: tone played, ringer stream muted).
             val attrs = if (onLink) HeadsetOut.ATTRS else android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
@@ -316,15 +322,15 @@ class VoiceService : Service() {
         log("conversation $run ended: $why")
         val talked = active
         active = false; VoiceWork.running = false; waiting = false
-        // The falling tone mirrors the rising one at the start (owner, 1 Dec: no sound at the end). On the link while it is open, then the
+        // The end chime, lower and softer, answers the one at the start (owner, 1 Dec: no sound at the end; 12 Dec: chimes, not sweeps). On the link while it is open, then the
         // link closes; after the owner's click the link is gone, so on the music route once Android has switched back to it.
         // Both delayed steps belong to this conversation only: a new one started meanwhile keeps its link and gets no tone (Codex P2).
         val d = device; val ended = run
         val mine = { ended == run && !active && !waiting }
-        if (talked && linked) { tone(1000.0, 500.0); main.postDelayed({ if (mine()) runCatching { d?.let { headset?.stopVoiceRecognition(it) } } }, 450) }
+        if (talked && linked) { tone(END_HZ, END_GAIN); main.postDelayed({ if (mine()) runCatching { d?.let { headset?.stopVoiceRecognition(it) } } }, 650) }
         else {
             runCatching { d?.let { headset?.stopVoiceRecognition(it) } }
-            if (talked) main.postDelayed({ if (mine()) tone(1000.0, 500.0, onLink = false) }, 700)
+            if (talked) main.postDelayed({ if (mine()) tone(END_HZ, END_GAIN, onLink = false) }, 700)
         }
         focus?.let { audio.abandonAudioFocusRequest(it) }; focus = null
         // Another app took the audio for good (2 Dec walk: Spotify, started by Misura itself): the conversation ended without a word and the
@@ -382,5 +388,9 @@ class VoiceService : Service() {
         private const val QUIET_MS = 60_000L
         /** How long a lost socket may take to come back, ready, before the conversation ends as it did before (12 Dec walk). */
         private const val RECONNECT_MS = 20_000L
+        /** Start and end chimes: C6, then G5 a little softer. */
+        private const val START_HZ = 1_046.5
+        private const val END_HZ = 784.0
+        private const val END_GAIN = .8
     }
 }

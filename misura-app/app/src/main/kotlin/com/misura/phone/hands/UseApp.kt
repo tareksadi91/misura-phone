@@ -582,7 +582,7 @@ class UseApp(
             r == CUT_OFF -> "cut"; "no such element" in r -> "no_element"; "needs title" in r -> "no_title"; "not part of one thing" in r -> "not_one_thing"
             "exactly as shown" in r -> "words_not_on_tile"; r.startsWith("already recorded") -> "already"; "recorded already" in r -> "full"; "enough" in r -> "enough"; else -> "other" }
         /** Records one thing from the frame [root] (read just now, also the one the photo is cut from). Facts come off the screen, not from the model. */
-        suspend fun recordItem(c: ToolCall, root: UiNode, seen: List<Seen>, lap: (String, Long) -> Unit): String {
+        suspend fun recordItem(c: ToolCall, root: UiNode, seen: List<Seen>, priceless: Boolean = true, lap: (String, Long) -> Unit): String {
             val e = (c.args["i"] as? JsonPrimitive)?.intOrNull?.let(seen::getOrNull) ?: return "no such element"
             val title = c.args.str("title") ?: return "not recorded: item needs title"
             val said = c.args.str("price")
@@ -593,9 +593,13 @@ class UseApp(
             // The card keeps the screen's spelling of the price.
             val titleOk = onTile(root, tile, title, also); val price = said?.let { priceOnTile(root, tile, it, also) }
             val priceOk = said == null || price != null
-            val onT = titleOk && priceOk; lap("onTile", tt)
+            // A price the tile doesn't show is left off rather than refusing the thing: on a listing's own page the price sits outside the
+            // tile and every save was refused (Kleinanzeigen, 12 Dec). No price can't be a wrong price.
+            // Not after a scroll repair: that finds the thing again by title alone, and only the price tells two same-titled listings apart (Codex P2).
+            val onT = titleOk && (priceless || priceOk); lap("onTile", tt)
             // Geometry and yes/no only (never words): where the thing was pointed at, the tile it was checked against, which part failed (trace, 11-12 Dec).
             if (!onT) log("use_app item refused target=${e.bounds.joinToString(",")} tile=${tile.joinToString(",")} pointed=${also.isNotEmpty()} title=$titleOk price=$priceOk")
+            if (onT && !priceOk) log("use_app item without price tile=${tile.joinToString(",")}")
             if (!onT) return "not recorded: use the title and price exactly as shown on screen for element ${e.index}. That thing shows: ${tileText(root, tile, also)}"
             if (photo == null && photoCutOff(root, e.bounds, W, H)) return CUT_OFF
             // Two different listings can share title and price, so the same thing is title + price + detail. Seen again, the
@@ -617,7 +621,7 @@ class UseApp(
             // ("Pool 25 m" is a name, not how far it is); only the title is cut, a line "Gym · 400 m" keeps its distance (Codex P2).
             val fresh = flatten(root, W, H).filter { w -> w.bounds[0] >= tile[0] && w.bounds[1] >= tile[1] && w.bounds[2] <= tile[2] && w.bounds[3] <= tile[3] }.flatMap { it.words.split(" / ") }
             things += Thing(id, title, price, detail, file?.absolutePath, if (DISTANCE.containsMatchIn(title)) null else tileDistance(fresh.map { it.replace(title, " ", ignoreCase = true) }))
-            return "recorded item: $title"
+            return "recorded item: $title" + if (priceOk) "" else " (without a price: it isn't on that thing's tile)"
         }
         /**
          * An item refused only because its photo is cut off: the code scrolls that tile into view itself (a swipe inside the list, never a tap)
@@ -642,7 +646,7 @@ class UseApp(
                 if (tiles.size != 1) return done(CUT_OFF, tries)
                 val e = hits.first()
                 val args = buildJsonObject { c.args.forEach { (k, v) -> put(k, v) }; put("i", e.index) }
-                val r = recordItem(ToolCall(c.id, c.name, args), root, seen) { _, _ -> }
+                val r = recordItem(ToolCall(c.id, c.name, args), root, seen, priceless = false) { _, _ -> }
                 if (r != CUT_OFF || tries == 2) return done(r, tries)
                 val nudge = nudgeFor(root, e.bounds, W, H) ?: return done(CUT_OFF, tries)
                 if (late() || synchronized(lock) { heard.size > shown }) return done(CUT_OFF, tries)

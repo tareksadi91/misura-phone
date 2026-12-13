@@ -52,10 +52,14 @@ internal class ShopTool(private val read: Boolean, private val offers: ExaOffers
 /** What one page's text gives: a price read by code (the model never sees or supplies it), what kind of page, and the page's own words for condition and place. */
 internal class Priced(val price: String, val kind: String, val detail: String? = null, val condition: String? = null, val place: String? = null)
 
+// A per-unit amount ("25,73 €/Mon.") and a range ("40–90 €") are never a price. An amount right after "<digit> " ("1 299,99 €", "Ear 3 149 €")
+// is never read: thousands or a model number, it can't be told apart, so no card (Codex P2).
 private const val NUM = """(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d{1,2})?"""
-private val AMOUNT = Regex("""(?<![\d.,])($NUM)\s?(?:€|EUR\b)""")
+private const val PER = """(?!\s?/)"""
+private val RANGE = Regex("""$NUM\s?[–-]\s?$NUM\s?€""")
+private val AMOUNT = Regex("""(?<![\d.,])(?<!\d\s)($NUM)\s?(?:€|EUR\b)$PER""")
 private val HEAD_PRICE = Regex("""^#{1,6}\s*($NUM\s?€(?:\s?VB)?)(?:\s+$NUM\s?€(?:\s?VB)?)?\s*$""")
-private val FROM_PRICE = Regex("""^[^\p{L}\p{N}]*(ab|from)\s+($NUM\s?€)""", RegexOption.IGNORE_CASE)
+private val FROM_PRICE = Regex("""^[^\p{L}\p{N}]*(ab|from)\s+($NUM\s?€)$PER""", RegexOption.IGNORE_CASE)
 private val COUNT = Regex("""(\d+)\s+Angebote""")
 private val CONDITION = Regex("""(?:Zustand|Condition)\s*:?\s*(\p{L}+)""")
 private val PLACE = Regex("""^\d{5}\s+\p{L}[\p{L} .\-]{1,50}$""")
@@ -74,12 +78,14 @@ private fun cents(m: MatchResult): Long {
 internal fun priceOf(text: String): Priced? {
     val lines = text.lines().map { it.trim() }
     val condition = CONDITION.find(text)?.groupValues?.get(1)
-    lines.firstNotNullOfOrNull { HEAD_PRICE.find(it) }?.let { m ->
-        return Priced(m.groupValues[1].replace(Regex("\\s+"), " "), KIND_OFFER, condition = condition, place = lines.firstOrNull { PLACE.matches(it) })
-    }
+    // One listing has one price heading; a page with several (two products, or a list) is no card.
+    val heads = lines.mapNotNull { HEAD_PRICE.find(it)?.groupValues?.get(1)?.replace(Regex("\\s+"), " ") }.distinct()
+    if (heads.size > 1) return null
+    heads.firstOrNull()?.let { return Priced(it, KIND_OFFER, condition = condition, place = lines.firstOrNull { l -> PLACE.matches(l) }) }
     lines.firstNotNullOfOrNull { FROM_PRICE.find(it) }?.let { m ->
         return Priced(m.groupValues[1].lowercase() + " " + m.groupValues[2].replace(Regex("\\s+"), " "), KIND_COMPARISON, detail = COUNT.find(text)?.let { "${it.groupValues[1]} Angebote" })
     }
+    if (RANGE.containsMatchIn(text)) return null
     val all = AMOUNT.findAll(text).toList()
     if (all.map(::cents).distinct().size != 1) return null
     return Priced(all.first().groupValues[1] + " €", KIND_OFFER, condition = condition, place = lines.firstOrNull { PLACE.matches(it) })
@@ -114,12 +120,16 @@ internal class ExaOffers(private val key: String, private val origin: String, pr
         }))
     }
 
-    /** Links on the same host, deeper in the path than the results page, in page order, at most ten. */
+    /** Links on the same host in the largest first-path-segment family, in page order, at most ten. */
     private fun listingLinks(page: String, result: JsonObject): List<String> {
-        fun depth(u: String) = runCatching { URI(u).path.split('/').count { it.isNotEmpty() } }.getOrDefault(0)
+        // Listings are the biggest family of same-host links by first path segment (a results page is mostly listings), not "deeper" links:
+        // a city results page is as deep as its listings (Codex P2).
+        fun first(u: String) = runCatching { URI(u).path.split('/').firstOrNull { it.isNotEmpty() } }.getOrNull().orEmpty()
         val found = Regex("""\]\((https://[^)\s]+)\)""").findAll(result.field("text").orEmpty()).map { it.groupValues[1] } +
             ((result["extras"] as? JsonObject)?.get("links") as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
-        return found.map(::destination).filter { httpsPage(it) != null && host(it) == host(page) && depth(it) > depth(page) && it != destination(page) }.distinct().take(10).toList()
+        val same = found.map(::destination).filter { httpsPage(it) != null && host(it) == host(page) && it != destination(page) }.distinct().toList()
+        val family = same.groupingBy(::first).eachCount().maxByOrNull { it.value }?.key ?: return emptyList()
+        return same.filter { first(it) == family }.take(10)
     }
 
     private suspend fun post(path: String, body: JsonObject) = searchPost(origin + path, mapOf("x-api-key" to key), body)

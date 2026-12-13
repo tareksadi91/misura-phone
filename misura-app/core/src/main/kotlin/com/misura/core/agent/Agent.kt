@@ -382,7 +382,8 @@ class Agent(
         // A web find opens its own page, ahead of the session's queue (a running hand never holds the tap) and without a model turn.
         val url = item.url
         if (url != null && item.pkg == null) return scope.launch {
-            try { openUrl(url) } catch (_: Exception) { enqueue(sessionId) { fail(sessionId, "Couldn't open it.") } }
+            // ponytail: a page no app will open does nothing (every browser blocked); never fail(): its Try again and cleared approvals belong to the task (Codex P2).
+            runCatching { openUrl(url) }
         }
         return openApp(sessionId, item)
     }

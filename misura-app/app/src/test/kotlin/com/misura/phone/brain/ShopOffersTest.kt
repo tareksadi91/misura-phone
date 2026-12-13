@@ -112,6 +112,35 @@ class ShopOffersTest {
         }
     }
 
+    // Live check 13 Dec + Codex P2s: a monthly rate, two products' headings, a range, and an amount after "<digit> " are never a card's price.
+    @Test fun aMonthlyRateTwoHeadingsARangeOrASplitNumberIsNeverAPrice() = runBlocking<Unit> {
+        val results = listOf(
+            page("https://compare.example.test/c/lamp", "Lamp prices", "Lamp prices\n\nAb 25,73 €/Mon.\n\n149,00 €\n\n155,00 €"),
+            page("https://shop.example.test/two", "Two lamps", "# Lamp A\n\n## 40 €\n\n# Lamp B\n\n## 90 €"),
+            page("https://shop.example.test/range", "Lamps", "Lamps from our range 40–90 €"),
+            page("https://shop.example.test/split", "Lamp 3", "Fixture Lamp 3 149 €"))
+        TinyHttp { 200 to exa(results) }.use { http ->
+            val ran = ask(http, tmp(), "shop_search", buildJsonObject { put("query", "lamp") })
+            ran.items shouldBe emptyMap()
+            ran.result.getValue("leads").jsonArray.size shouldBe 4
+        }
+    }
+
+    // Codex P2: a city results page is as deep as its listings ("/s-city/lamps/k0" vs "/l/lamp-1/ID-1"); its listings are still read.
+    @Test fun aResultsPageAsDeepAsItsListingsStillGivesItsListings() = runBlocking<Unit> {
+        val resultsPage = "https://market.example.test/s-city/lamps/k0"
+        val links = (1..3).map { "https://market.example.test/l/lamp-$it/ID-$it" }
+        val text = "# Lamps\n\n[Help](https://market.example.test/help)\n" + links.joinToString("\n") { "[Lamp]($it)" }
+        TinyHttp { r ->
+            val urls = Json.parseToJsonElement(r.body).jsonObject.urls()
+            200 to if (urls == listOf(resultsPage)) exa(listOf(page(resultsPage, "Lamps", text)))
+                else exa(urls.map { u -> page(u, "Lamp", "# Lamp\n\n## 20 € VB") })
+        }.use { http ->
+            val ran = ask(http, tmp(), "read_listings", buildJsonObject { put("url", resultsPage) })
+            ran.items.values.map { it.url }.toSet() shouldBe links.toSet()
+        }
+    }
+
     @Test fun listingsReadFromAResultsPageKeepTheirOwnPriceLinkAndPhotoWhateverTheOrder() = runBlocking<Unit> {
         imageServer { p -> Regex("/(\\d+)\\.jpg").matchEntire(p)?.let { jpeg(it.groupValues[1]) } }.use { img ->
         val listing = { n: Int -> "https://market.example.test/l/lamp-$n/ID-$n" }

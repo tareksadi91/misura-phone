@@ -248,15 +248,18 @@ class ItemsTest {
         gate.complete(Unit); advanceUntilIdle()
         store.turns(id).any { it.content.toString().contains("Open the item with id") } shouldBe false
     }
-    @Test fun aWebCardThatCannotOpenShowsAProblem() = runTest {
+    // Codex P2: fail() put a Try again on the task (it reruns the request) and cleared its approvals. A page no app opens now leaves the task alone.
+    @Test fun aWebCardThatCannotOpenLeavesTheTaskAlone() = runTest {
         val web = """{"items":[{"id":"w1","title":"Fixture lamp","url":"https://shop.example.test/a/1"}]}"""
         val store = InMemorySessionStore()
         val brain = ScriptedBrain(call("shop_search"), call("show_items", j("""{"itemIds":["w1"]}""")))
         val agent = Agent(store, brain, listOf(FakeTool(ToolSpec("shop_search", "x", JsonObject(emptyMap()))) { j(web) }),
             clock = { testScheduler.currentTime }, scope = this, openUrl = { throw SecurityException("blocked") })
         val id = agent.start("a lamp", TurnOrigin.OWNER); advanceUntilIdle()
+        val before = store.load(id)!!
         agent.openItem(id, itemFacts(store.turns(id)).getValue("w1")); advanceUntilIdle()
-        store.load(id)!!.say shouldBe Say.Problem("Couldn't open it.")
+        store.load(id)!!.say shouldBe before.say
+        brain.seen.size shouldBe 2
     }
     @Test fun anItemWithoutItsAppIsOpenedByTheModel() = runTest {
         val noApp = """{"items":[{"id":"i1","title":"Blue jacket"},{"id":"i2","title":"Boots"}]}"""

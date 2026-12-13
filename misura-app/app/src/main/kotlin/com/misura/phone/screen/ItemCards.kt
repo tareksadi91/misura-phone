@@ -156,9 +156,14 @@ fun ItemCard(i: ItemFact, isPick: Boolean, photo: Boolean = i.photo != null, onO
             Text(i.price.orEmpty(), style = T.src.copy(color = M.text), maxLines = 1, modifier = Modifier.padding(vertical = 1.u))
         }
         Text(i.detail.orEmpty(), style = T.msg, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(i.app.orEmpty(), style = T.src, maxLines = 1)
+        Text(itemSourceLine(i), style = T.src, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
+
+/** The card's last line: an app find names its app; a web find (page, no app) says "source · condition · place" and, when it was read fresh, "checked HH:mm". */
+fun itemSourceLine(i: ItemFact, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String =
+    if (i.url == null || i.pkg != null) i.app.orEmpty()
+    else listOfNotNull(i.source, i.condition, i.place, i.checked?.let { "checked " + java.time.format.DateTimeFormatter.ofPattern("HH:mm").format(java.time.Instant.ofEpochMilli(it).atZone(zone)) }).joinToString(" · ")
 
 /**
  * The item's JPEG off its file, read off the main thread and sampled down to about [px] wide; null while loading or when it can't be read.

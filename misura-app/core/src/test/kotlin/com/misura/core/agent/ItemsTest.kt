@@ -214,6 +214,50 @@ class ItemsTest {
         brain.seen.last().last().content.toString().contains("what is the shipping cost") shouldBe true
         brain.seen.last().last().content.toString().contains("shipping 4 €") shouldBe true // what the step found reaches the model
     }
+    // Shopping PR1: web finds carry their page, source, condition, place, kind and the time they were read.
+    @Test fun webFactsAreParsedAndBadOnesDropped() {
+        val f = itemFacts(listOf(response("shop_search", """{"items":[
+            {"id":"w1","title":"Fixture lamp","price":"90 € VB","url":"https://shop.example.test/a/1","source":"shop.example.test","condition":"Gut","checked":1700000000000,"kind":"offer","place":"12345 Examplestadt"},
+            {"id":"w2","title":"Insecure","url":"http://shop.example.test/a/2"},
+            {"id":"w3","title":"Script","url":"javascript:alert(1)","kind":"bogus","checked":"soon"},
+            {"id":"w4","title":"Compare","price":"ab 139,75 €","url":"https://cmp.example.test/p","kind":"comparison","checked":-5},
+            {"id":"w5","title":"Spaces","url":"https://shop.example.test/a b"},
+            {"id":"w6","title":"Long","url":"https://shop.example.test/${"x".repeat(600)}","condition":"${"c".repeat(60)}","place":"${"p".repeat(100)}","source":"${"s".repeat(100)}"}]}""")))
+        f.getValue("w1") shouldBe ItemFact("w1", "Fixture lamp", "90 € VB", url = "https://shop.example.test/a/1", source = "shop.example.test",
+            condition = "Gut", checked = 1700000000000, kind = KIND_OFFER, place = "12345 Examplestadt")
+        f.getValue("w2").url shouldBe null
+        f.getValue("w3").let { listOf(it.url, it.kind, it.checked) } shouldBe listOf(null, null, null)
+        f.getValue("w4").let { listOf(it.kind, it.checked, it.price) } shouldBe listOf(KIND_COMPARISON, null, "ab 139,75 €")
+        f.getValue("w5").url shouldBe null
+        f.getValue("w6").let { listOf(it.url, it.condition!!.length, it.place!!.length, it.source!!.length) } shouldBe listOf(null, 24, 60, 40)
+        itemFacts(listOf(response("use_app", found))).getValue("i1").let { listOf(it.url, it.kind, it.source) } shouldBe listOf(null, null, null)
+    }
+    // A web card opens its page in code, ahead of the session's queue: a running hand never holds the tap, and no model turn is spent.
+    @Test fun aWebCardTapOpensItsPageWhileAHandIsRunning() = runTest {
+        val web = """{"items":[{"id":"w1","title":"Fixture lamp","price":"90 € VB","url":"https://shop.example.test/a/1","source":"shop.example.test","kind":"offer"}]}"""
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val opened = mutableListOf<String>()
+        val store = InMemorySessionStore()
+        val brain = ScriptedBrain(call("shop_search"), call("show_items", j("""{"itemIds":["w1"],"line":"One lamp."}""")), call("use_app"), text("Done."))
+        val agent = Agent(store, brain, listOf(FakeTool(ToolSpec("shop_search", "x", JsonObject(emptyMap()))) { j(web) }, FakeTool(useApp) { gate.await(); j("""{"result":"ok"}""") }),
+            clock = { testScheduler.currentTime }, scope = this, openUrl = { opened += it })
+        val id = agent.start("a lamp", TurnOrigin.OWNER); advanceUntilIdle()
+        agent.followUp(id, "also look in the app"); testScheduler.runCurrent()   // the hand now runs and waits on the gate
+        agent.openItem(id, itemFacts(store.turns(id)).getValue("w1")); testScheduler.runCurrent()
+        opened shouldBe listOf("https://shop.example.test/a/1")
+        gate.complete(Unit); advanceUntilIdle()
+        store.turns(id).any { it.content.toString().contains("Open the item with id") } shouldBe false
+    }
+    @Test fun aWebCardThatCannotOpenShowsAProblem() = runTest {
+        val web = """{"items":[{"id":"w1","title":"Fixture lamp","url":"https://shop.example.test/a/1"}]}"""
+        val store = InMemorySessionStore()
+        val brain = ScriptedBrain(call("shop_search"), call("show_items", j("""{"itemIds":["w1"]}""")))
+        val agent = Agent(store, brain, listOf(FakeTool(ToolSpec("shop_search", "x", JsonObject(emptyMap()))) { j(web) }),
+            clock = { testScheduler.currentTime }, scope = this, openUrl = { throw SecurityException("blocked") })
+        val id = agent.start("a lamp", TurnOrigin.OWNER); advanceUntilIdle()
+        agent.openItem(id, itemFacts(store.turns(id)).getValue("w1")); advanceUntilIdle()
+        store.load(id)!!.say shouldBe Say.Problem("Couldn't open it.")
+    }
     @Test fun anItemWithoutItsAppIsOpenedByTheModel() = runTest {
         val noApp = """{"items":[{"id":"i1","title":"Blue jacket"},{"id":"i2","title":"Boots"}]}"""
         val brain = ScriptedBrain(call("use_app"), showI1("This jacket"), call("use_app"), text("Opened."))

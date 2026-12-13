@@ -445,6 +445,26 @@ class PreparedSendTest {
         chatNow("right away") shouldBe (1 to "")
     }
 
+    /**
+     * The light is for work (13 Dec, Codex review): a message waiting for Send is not work. Another app's run that ends while it waits
+     * leaves nothing holding the screen, so a power press afterwards keeps the phone dark.
+     */
+    @Test fun aWaitingMessageKeepsNoLightAfterAnotherRunEnds() {
+        val hand = Hand("right away")
+        val brain = object : Brain {
+            override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply =
+                if (hand.rounds < 3) hand.next(system, turns, tools)
+                else BrainReply.Calls(buildJsonObject {}, listOf(ToolCall(null, "done", buildJsonObject { put("result", "looked") })))
+        }
+        val r = Rig(Script(useAppCall("send right away to FriendB")), hand, handBrain = brain)
+        r.home()
+        ask("tell FriendB right away"); rule.waitUntil(30_000) { r.message()?.state == TaskState.NEEDS_APPROVAL }; waitText("Send")
+        ScreenHold.held shouldBe false
+        runBlocking { r.useApp.run(buildJsonObject { put("app", "com.android.settings"); put("goal", "look around") }) {} }["error"] shouldBe null
+        ScreenHold.held shouldBe false
+        r.message()?.state shouldBe TaskState.NEEDS_APPROVAL
+    }
+
     companion object {
         const val TEST_PKG = "com.misura.testapp"
         const val A11Y = "com.misura.phone/com.misura.phone.hidden.MisuraAccessibility"

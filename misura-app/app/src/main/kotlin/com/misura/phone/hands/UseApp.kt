@@ -760,7 +760,7 @@ class UseApp(
                 // No readable screen usually means a system prompt (a permission question) is covering the app: back closes it, once.
                 hidden.key(s, 4); did += "${did.size + 1}. a system prompt covered the app; pressed back to close it"; l0 = screen(s, tries = 15)
             }
-            var look = l0 ?: return err("the app's screen can't be read (${ScreenReader.describe(s.displayId)})")
+            var look = l0 ?: return err(if (com.misura.phone.hidden.ScreenHold.dark) "the screen went off and I couldn't wake it" else "the app's screen can't be read (${ScreenReader.describe(s.displayId)})")
             backed = false; resumed = false
             // A queued step finds its element on the screen as it is now (a new page may still be loading: up to 3 s, inside the budget).
             // The frame it was found on is the one the round acts on, so the element number and the fresh tap check agree (Codex P1).
@@ -1051,8 +1051,8 @@ class UseApp(
     /** How every run ends (one call: a finally is copied into each of work()'s many exits, and work() sits at the JVM method-size limit). */
     private suspend fun endRun(heard: MutableList<String>, keep: Parked?, s: DisplaySession) {
         synchronized(lock) { if (added === heard) added = null }
-        withContext(NonCancellable) { keep?.let { park(it); com.misura.phone.hidden.ScreenHold.closed() /* nothing works on a parked screen: no light for it */ }
-            ?: if (prepared.holds(s)) com.misura.phone.hidden.ScreenHold.closed() else runCatching { hidden.close(s) } }
+        withContext(NonCancellable) { keep?.let { park(it); com.misura.phone.hidden.ScreenHold.done(s.sessionId) /* nothing works on a parked screen: no light for it */ }
+            ?: if (prepared.holds(s)) com.misura.phone.hidden.ScreenHold.done(s.sessionId) else runCatching { hidden.close(s) } }
     }
 
     /** The app's screen, waiting up to 10 s for a window to exist. */

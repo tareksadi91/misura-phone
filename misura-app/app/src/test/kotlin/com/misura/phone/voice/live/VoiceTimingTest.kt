@@ -46,12 +46,13 @@ class VoiceTimingTest {
         val out = mutableListOf<String>()
         val stat = MicStat(0) { out += it }
         val loud = ByteArray(320).also { it[0] = 0x00; it[1] = 0x40 }   // 16384 = -6 dBFS
-        stat.tick(100); stat.fed(loud, loud.size)
+        stat.tick(100); stat.frame(loud, loud.size, fedToLink = true)
         stat.tick(200); stat.off++
         stat.tick(1_000); stat.off++   // this frame belongs to the next line, with where it went
         out shouldBe listOf("mic t=1000 read=2 fed=1 off=1 paused=0 unsent=0 peak=-6dB")
-        stat.tick(1_500); stat.tick(2_000)
-        out.last() shouldBe "mic t=2000 read=2 fed=0 off=1 paused=0 unsent=0 peak=-infdB"
+        stat.tick(1_500); stat.frame(loud, loud.size, fedToLink = false)   // speech while the line is down still shows its level
+        stat.tick(2_000)
+        out.last() shouldBe "mic t=2000 read=2 fed=0 off=1 paused=0 unsent=1 peak=-6dB"
     }
 
     // Codex P2 on the first version: a response's status lines moved the link's activity clock, so a reply that never spoke could keep a

@@ -225,7 +225,7 @@ class VoiceService : Service() {
                 // At the start and the end the microphone falls back to the phone's own for a moment: that audio is dropped.
                 if (!linked || mic.routedDevice?.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO) { stat.off++; if (++off > if (onHeadset) 20 else 50) return "headset microphone not in use"; continue }
                 onHeadset = true; off = 0
-                if (feed != null) stat.fed(frame, k) else stat.unsent++
+                stat.frame(frame, k, fedToLink = feed != null)
                 feed?.mic(frame.copyOf(k))
             }
         } finally {

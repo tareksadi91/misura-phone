@@ -13,8 +13,9 @@ internal class MicStat(private val from: Long, private val out: (String) -> Unit
     private var peak = 0
     private var last = from
 
-    fun fed(pcm: ByteArray, n: Int) {
-        fed++
+    /** A headset frame: [fed] to the link, or read while the line was down; either way its level counts (Codex re-check P3). */
+    fun frame(pcm: ByteArray, n: Int, fedToLink: Boolean) {
+        if (fedToLink) fed++ else unsent++
         var i = 0
         while (i + 1 < n) { val v = abs(((pcm[i + 1].toInt() shl 8) or (pcm[i].toInt() and 0xFF)).toShort().toInt()); if (v > peak) peak = v; i += 2 }
     }

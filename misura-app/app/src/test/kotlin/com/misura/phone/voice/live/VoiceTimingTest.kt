@@ -35,7 +35,7 @@ class VoiceTimingTest {
         ).forEach(link::message)
 
         val timed = lines.filter { it.startsWith("t=") }.map { it.substringAfter(' ') }
-        timed shouldBe listOf("ready", "speech started", "interrupted", "response created", "response done cancelled turn_detected calls=1", "speech stopped",
+        timed shouldBe listOf("ready", "speech started", "response created", "response done cancelled turn_detected calls=1", "speech stopped",
             "committed", "heard ${secret.length} chars", "response created", "first audio", "said ${"On it, looking up $secret".length} chars",
             "hand-over call words=transcript", "speech done", "response done completed calls=1")
         lines.none { "hotel" in it || "looking" in it } shouldBe true
@@ -48,9 +48,24 @@ class VoiceTimingTest {
         val loud = ByteArray(320).also { it[0] = 0x00; it[1] = 0x40 }   // 16384 = -6 dBFS
         stat.tick(100); stat.fed(loud, loud.size)
         stat.tick(200); stat.off++
-        stat.tick(1_000)
-        out shouldBe listOf("mic t=1000 read=3 sent=1 off=1 paused=0 unsent=0 peak=-6dB")
+        stat.tick(1_000); stat.off++   // this frame belongs to the next line, with where it went
+        out shouldBe listOf("mic t=1000 read=2 fed=1 off=1 paused=0 unsent=0 peak=-6dB")
         stat.tick(1_500); stat.tick(2_000)
-        out.last() shouldBe "mic t=2000 read=2 sent=0 off=0 paused=0 unsent=0 peak=-infdB"
+        out.last() shouldBe "mic t=2000 read=2 fed=0 off=1 paused=0 unsent=0 peak=-infdB"
+    }
+
+    // Codex P2 on the first version: a response's status lines moved the link's activity clock, so a reply that never spoke could keep a
+    // quiet conversation open past its 60 s end. The log must not change when a conversation ends.
+    @Test fun aStatusLineNeverKeepsAQuietConversationOpen() {
+        val work = VoiceWork(TestScope(), { error("no agent in this test") }, { null }, { emptyList() }, { 0L })
+        val link = VoiceLink(OpenAiVoice("k"), object : VoiceOut { override fun play(itemId: String, pcm: ByteArray) {}; override fun interrupt() = emptyMap<String, Long>() },
+            { reply -> work.open(reply) }, {})
+        link.opened(object : VoiceSocket { override fun send(text: String) = true; override fun close() {} })
+        link.message("""{"type":"session.updated"}""")
+        val before = link.lastActivity
+        Thread.sleep(20)
+        link.message("""{"type":"response.created"}""")
+        link.message("""{"type":"response.done","response":{"status":"cancelled","output":[]}}""")
+        link.lastActivity shouldBe before
     }
 }

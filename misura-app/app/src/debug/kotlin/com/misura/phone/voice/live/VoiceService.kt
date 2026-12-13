@@ -187,7 +187,7 @@ class VoiceService : Service() {
             val from = SystemClock.elapsedRealtime()
             val frame = ByteArray(VOICE_RATE / 10 * 2)
             var off = 0; var onHeadset = false
-            // Once a second (every 5 s after the first minute), word-free: frames read, sent on, dropped off the headset, paused; loudest level.
+            // Once a second (every 5 s after the first minute), word-free: frames read, handed to the link, dropped off the headset, paused; loudest level.
             val stat = MicStat(from) { log(it) }
             // While a socket is being replaced: since when, how many tries, when the next one goes.
             var downSince = 0L; var tries = 0; var nextTry = 0L

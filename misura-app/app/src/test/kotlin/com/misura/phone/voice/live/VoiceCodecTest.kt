@@ -47,13 +47,14 @@ class OpenAiVoiceTest {
         val done = buildJsonObject { put("type", "response.done"); putJsonObject("response") { put("status", "completed"); putJsonArray("output") {
             addJsonObject { put("type", "function_call"); put("name", "do_work"); put("call_id", "c1"); put("arguments", "{\"thread\":2,\"words\":\"send it\"}") }
             addJsonObject { put("type", "function_call"); put("name", "do_work"); put("call_id", "c2"); put("arguments", "{\"thread\":1.0,\"words\":\"start the navigation\"}") } } } }.toString()
-        c.parse(done) shouldBe listOf(VoiceEvent.HandOver("c1", 2, "send it"), VoiceEvent.HandOver("c2", 1, "start the navigation"), VoiceEvent.SpeechDone)
+        c.parse(done) shouldBe listOf(VoiceEvent.HandOver("c1", 2, "send it"), VoiceEvent.HandOver("c2", 1, "start the navigation"), VoiceEvent.SpeechDone,
+            VoiceEvent.Status("response done completed calls=2"))
     }
     @Test fun eventsAsSent() {
         c.parse("""{"type":"session.updated","session":{}}""") shouldBe listOf(VoiceEvent.Ready)
         c.parse("""{"type":"input_audio_buffer.speech_started"}""") shouldBe listOf(VoiceEvent.SpeechStarted, VoiceEvent.Interrupted)
         c.parse("""{"type":"input_audio_buffer.speech_stopped"}""") shouldBe listOf(VoiceEvent.SpeechStopped)
-        c.parse("""{"type":"input_audio_buffer.committed","item_id":"i1"}""") shouldBe listOf(VoiceEvent.Heard("i1", "", false))
+        c.parse("""{"type":"input_audio_buffer.committed","item_id":"i1"}""") shouldBe listOf(VoiceEvent.Status("committed"), VoiceEvent.Heard("i1", "", false))
         c.parse("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"i1","transcript":"play jazz"}""") shouldBe listOf(VoiceEvent.Heard("i1", "play jazz", true))
         c.parse("""{"type":"conversation.item.input_audio_transcription.failed","item_id":"i1"}""") shouldBe listOf(VoiceEvent.Heard("i1", "", true))
         val a = c.parse("""{"type":"response.output_audio.delta","item_id":"o1","delta":"AQI="}""").single() as VoiceEvent.Audio
@@ -61,9 +62,10 @@ class OpenAiVoiceTest {
     }
     @Test fun aFinishedCallHandsOverAndACancelledOneDoesNot() {
         fun done(status: String, name: String = "do_work") = """{"type":"response.done","response":{"status":"$status","output":[{"type":"message"},{"type":"function_call","name":"$name","call_id":"c1","arguments":"{\"x\":\"buy\"}"}]}}"""
-        c.parse(done("completed")) shouldBe listOf(VoiceEvent.HandOver("c1"), VoiceEvent.SpeechDone)
-        c.parse(done("cancelled")).shouldBeEmpty()
-        c.parse(done("completed", "other")) shouldBe listOf(VoiceEvent.SpeechDone)
+        c.parse(done("completed")) shouldBe listOf(VoiceEvent.HandOver("c1"), VoiceEvent.SpeechDone, VoiceEvent.Status("response done completed calls=1"))
+        // Cancelled: no hand-over, no speech done; only the word-free status for the timing log.
+        c.parse(done("cancelled")) shouldBe listOf(VoiceEvent.Status("response done cancelled calls=1"))
+        c.parse(done("completed", "other")) shouldBe listOf(VoiceEvent.SpeechDone, VoiceEvent.Status("response done completed calls=1"))
     }
     @Test fun aResultAsksForSpeechOnlyWhenNothingIsBeingSaid() {
         c.result("c1", "Rain").last() shouldBe create

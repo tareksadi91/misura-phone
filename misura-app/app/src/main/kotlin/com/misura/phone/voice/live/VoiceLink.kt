@@ -59,7 +59,8 @@ internal class VoiceLink(
             is VoiceEvent.Audio -> { lastActivity = System.currentTimeMillis(); if (!isClosed()) out.play(e.itemId, e.pcm) }
             is VoiceEvent.Interrupted -> { val cut = out.interrupt(); if (cut.isNotEmpty()) { onStep("talked over"); desk.talkedOver(cut.keys); cut.forEach { (id, ms) -> send { codec.interrupted(id, ms) } } } }
             is VoiceEvent.Failed -> { onStep("provider: ${e.code}"); if (FATAL.containsMatchIn(e.code)) synchronized(lock) { end("service ${e.code}") } }
-            else -> { if (e !is VoiceEvent.SpeechDone) lastActivity = System.currentTimeMillis(); desk.on(e) }
+            // A Status is the log's only: it must not keep a quiet conversation open (Codex P2).
+            else -> { if (e !is VoiceEvent.SpeechDone && e !is VoiceEvent.Status) lastActivity = System.currentTimeMillis(); desk.on(e) }
         }
     }
     private fun timing(e: VoiceEvent) = when (e) {
@@ -74,7 +75,8 @@ internal class VoiceLink(
         is VoiceEvent.Answer -> mark("answer")
         is VoiceEvent.Failed -> mark("failed")
         is VoiceEvent.Status -> mark(e.what)
-        is VoiceEvent.Interrupted -> mark("interrupted")
+        // Every speech start is an Interrupted here; only a real cut is news, and that one logs "talked over" below (Codex P3).
+        is VoiceEvent.Interrupted -> Unit
         // The first audio of each spoken item: when the owner could first hear something.
         is VoiceEvent.Audio -> if (voiced.add(e.itemId)) mark("first audio") else Unit
     }

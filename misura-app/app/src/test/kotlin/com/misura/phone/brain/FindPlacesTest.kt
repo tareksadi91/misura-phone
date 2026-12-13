@@ -237,4 +237,59 @@ class FindPlacesTest {
             }
         } finally { com.misura.phone.hands.NearYou.clock = clock }
     }
+
+    // 13 Dec walk: a hotel by name took five grounded searches (11-23 s each). A named place is one Places text search: no Gemini, no details;
+    // every branch comes back with its distance, so "which one?" can be asked once.
+    private val twoBranches = 200 to """{"places":[
+        {"id":"ChIJpark1","displayName":{"text":"Park Hotel"},"formattedAddress":"Main Street 1, Exampletown","location":{"latitude":48.1000,"longitude":11.5000},"googleMapsUri":"https://maps.google.com/?cid=1"},
+        {"id":"ChIJpark2","displayName":{"text":"Park Hotel"},"formattedAddress":"Station Square 9, Exampletown","location":{"latitude":48.1300,"longitude":11.5000},"googleMapsUri":"https://maps.google.com/?cid=2"}]}"""
+
+    @Test fun aNamedPlaceIsOneQuickLookupWithEveryBranchAndItsDistance() = runBlocking<Unit> {
+        TinyHttp { r -> if (r.path.endsWith("places:searchText")) twoBranches else 404 to "{}" }.use { http ->
+            val r = tool(http, here = { 48.0990 to 11.5000 }).run(JsonObject(mapOf("query" to JsonPrimitive("Park Hotel"), "exact" to JsonPrimitive(true))))
+            http.requests.map { it.path } shouldBe listOf("/v1/places:searchText")
+            val body = Json.parseToJsonElement(http.requests.single().body).jsonObject
+            body["pageSize"]!!.jsonPrimitive.content shouldBe "5"
+            body["locationBias"] shouldNotBe null
+            r.places().map { it.s("placeId") } shouldBe listOf("ChIJpark1", "ChIJpark2")
+            r.places().map { it.s("distanceMeters") } shouldBe listOf("110", "3450")
+            r.places()[1].s("address") shouldBe "Station Square 9, Exampletown"
+        }
+    }
+
+    // The production route: Agent -> find_places (exact) -> directions with that placeId; the place's own coordinates reach Maps.
+    @Test fun aNamedPlaceGoesStraightFromTheLookupToDirections() = runBlocking<Unit> {
+        TinyHttp { r -> if (r.path.endsWith("places:searchText")) twoBranches else 404 to "{}" }.use { http ->
+            val opened = mutableListOf<String>()
+            fun call(n: String, a: Map<String, kotlinx.serialization.json.JsonElement>): com.misura.core.agent.BrainReply {
+                val args = JsonObject(a)
+                val content = kotlinx.serialization.json.buildJsonObject { put("role", JsonPrimitive("model")); put("parts", kotlinx.serialization.json.buildJsonArray { add(callPart(null, n, args)) }) }
+                return com.misura.core.agent.BrainReply.Calls(content, listOf(com.misura.core.agent.ToolCall(null, n, args)))
+            }
+            val replies = ArrayDeque(listOf(
+                call("find_places", mapOf("query" to JsonPrimitive("Park Hotel"), "exact" to JsonPrimitive(true))),
+                call("directions", mapOf("placeId" to JsonPrimitive("ChIJpark1"), "mode" to JsonPrimitive("walking"), "preview" to JsonPrimitive(true))),
+                com.misura.core.agent.BrainReply.Text(kotlinx.serialization.json.buildJsonObject { put("role", JsonPrimitive("model")); put("parts", kotlinx.serialization.json.buildJsonArray { add(kotlinx.serialization.json.buildJsonObject { put("text", JsonPrimitive("Route shown in Maps.")) }) }) }, "Route shown in Maps.")))
+            val brain = object : com.misura.core.agent.Brain { override suspend fun next(system: String, turns: List<com.misura.core.agent.Turn>, tools: List<com.misura.core.agent.ToolSpec>) = replies.removeFirst() }
+            val store = Mem()
+            val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+            val agent = com.misura.core.agent.Agent(store, brain, listOf(tool(http, here = { 48.0990 to 11.5000 }), com.misura.core.agent.Directions({ opened += it })), System::currentTimeMillis, scope)
+            val id = agent.start("take me to the Park Hotel", com.misura.core.agent.TurnOrigin.OWNER)
+            kotlinx.coroutines.withTimeout(10_000) { while (store.load(id)?.status == com.misura.core.agent.SessionStatus.THINKING || replies.isNotEmpty()) kotlinx.coroutines.delay(10) }
+            kotlinx.coroutines.withTimeout(5_000) { while (store.load(id)?.status == com.misura.core.agent.SessionStatus.THINKING) kotlinx.coroutines.delay(10) }
+            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            http.requests.none { it.path.contains("generateContent") } shouldBe true
+            opened.single() shouldContain "destination_place_id=ChIJpark1"
+        }
+    }
+
+    private class Mem : com.misura.core.agent.SessionStore {
+        val s = mutableMapOf<String, com.misura.core.agent.Session>(); val t = mutableMapOf<String, MutableList<com.misura.core.agent.Turn>>()
+        override suspend fun load(id: String) = s[id]
+        override suspend fun save(x: com.misura.core.agent.Session) { s[x.id] = x }
+        override suspend fun turns(id: String) = t[id].orEmpty().toList()
+        override suspend fun append(id: String, x: com.misura.core.agent.Turn) { t.getOrPut(id) { mutableListOf() } += x }
+        override suspend fun delete(id: String) { s -= id; t -= id }
+        override suspend fun recent(limit: Int) = s.values.take(limit)
+    }
 }

@@ -23,6 +23,7 @@ import kotlinx.serialization.json.putJsonObject
 import java.time.LocalDate
 import java.time.format.TextStyle
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * Real places via Gemini's Google Maps grounding, then coordinates (and hours if missing) from Places details.
@@ -40,8 +41,10 @@ class FindPlaces(
     override val app = "com.google.android.apps.maps" // Maps grounding + Places: the step shows the Maps mark
     override val spec = ToolSpec(
         "find_places",
-        "Find real places (restaurants, cafés, shops…) with a short why, opening hours for a day plus the whole week when known, Google place id and Maps link. Returns at most 10.",
-        schema("query" to "string", "near" to "string", "day" to "string", required = listOf("query")),
+        "Find real places (restaurants, cafés, shops…) with a short why, opening hours for a day plus the whole week when known, Google place id and Maps link. Returns at most 10. " +
+            "exact = true when the user named one specific place they want (a hotel, shop or venue by its name), not recommendations: a quick lookup (about 1 s instead of 10-20 s) " +
+            "returning up to 5 places with that name, each with address, placeId and distanceMeters from the phone when known.",
+        schema("query" to "string", "near" to "string", "day" to "string", "exact" to "boolean", required = listOf("query")),
     )
 
     override fun label(args: JsonObject): String {
@@ -69,6 +72,8 @@ class FindPlaces(
         val near = (args["near"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeUnless { it.isEmpty() || isHere(it) }
         val at = if (near == null) here() else null
         val day = (args["day"] as? JsonPrimitive)?.content ?: LocalDate.now().dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
+        // A named place (13 Dec walk: a hotel by name took five grounded searches, 11-23 s each): one Places text search, no Gemini, no details.
+        if ((args["exact"] as? JsonPrimitive)?.content == "true") return exact(token, project, query, near, at)
         val places = grounded(token, project, query, near, at, day)
         // Diagnostics (10 Dec walk): where the search ran and how many places came back. No query text, no coordinates.
         runCatching { android.util.Log.i("MisuraPlaces", "search near=${if (near != null) "named" else if (at != null) "phone" else "unknown"} places=${places.size}") } // plain-JVM tests have no Log
@@ -122,6 +127,39 @@ class FindPlaces(
         }.take(10) // matches "up to 10" in the prompt: the agent ranks the whole set by taste
     }
 
+    /**
+     * Up to 5 places for a name, straight from Places text search (biased to the phone when no place was named), with the distance from the
+     * phone's fix. Every branch is kept, so "which one?" can be asked once with distances (Astra: first-hit-only would hide a second branch).
+     */
+    private suspend fun exact(token: String, project: String, query: String, near: String?, at: Pair<Double, Double>?): JsonObject {
+        val body = buildJsonObject {
+            put("textQuery", query + (near?.let { " $it" } ?: "")); put("pageSize", 5)
+            at?.let { (lat, lng) -> putJsonObject("locationBias") { putJsonObject("circle") { putJsonObject("center") { put("latitude", lat); put("longitude", lng) }; put("radius", 20_000.0) } } }
+        }
+        val (code, text) = http("POST", "$placesBase/places:searchText", googleHeaders(token, project) +
+            ("X-Goog-FieldMask" to "places.id,places.displayName,places.formattedAddress,places.location,places.googleMapsUri"), body.toString())
+        if (code == 401) throw BrainError("401", auth = true, code = "401")
+        if (code >= 400) throw BrainError("places search $code", code = "places $code")
+        val found = (Json.parseToJsonElement(text).jsonObject["places"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.take(5)
+        return buildJsonObject {
+            put("query", query)
+            put("searchedNear", near ?: if (at != null) "where the phone is now" else "unknown: the phone's location is off, not allowed or not found")
+            putJsonArray("places") {
+                found.forEach { o ->
+                    val name = ((o["displayName"] as? JsonObject)?.get("text") as? JsonPrimitive)?.content ?: return@forEach
+                    val loc = o["location"] as? JsonObject
+                    val lat = (loc?.get("latitude") as? JsonPrimitive)?.doubleOrNull; val lng = (loc?.get("longitude") as? JsonPrimitive)?.doubleOrNull
+                    add(buildJsonObject {
+                        put("label", name); o.str("formattedAddress")?.let { put("address", it) }
+                        o.str("id")?.let { put("placeId", it) }; o.str("googleMapsUri")?.let { put("mapsUri", it) }
+                        lat?.let { put("lat", it) }; lng?.let { put("lng", it) }
+                        if (at != null && lat != null && lng != null) put("distanceMeters", meters(at.first, at.second, lat, lng))
+                    })
+                }
+            }
+        }
+    }
+
     /** Takes the top text-search hit only when its name is the same as the grounded name (no guessing at a lookalike). */
     private suspend fun resolve(token: String, project: String, p: Place, near: String?, at: Pair<Double, Double>?) {
         val body = buildJsonObject {
@@ -158,6 +196,13 @@ class FindPlaces(
     }
 
     private fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.content
+
+    /** Straight-line metres (haversine), rounded to 10 m: enough to tell two branches apart. */
+    private fun meters(aLat: Double, aLng: Double, bLat: Double, bLng: Double): Int {
+        val r = 6_371_000.0; val dLat = Math.toRadians(bLat - aLat); val dLng = Math.toRadians(bLng - aLng)
+        val h = Math.sin(dLat / 2).let { it * it } + Math.cos(Math.toRadians(aLat)) * Math.cos(Math.toRadians(bLat)) * Math.sin(dLng / 2).let { it * it }
+        return (2 * r * Math.asin(Math.sqrt(h)) / 10).roundToInt() * 10
+    }
 
     private companion object {
         /** Index + 1 = the €-count we show; FREE and UNSPECIFIED show no price. */

@@ -852,6 +852,31 @@ class HiddenChatTest {
         } finally { ScreenHold.wanted = before; ScreenHold.closed() }
     }
 
+    /**
+     * Phone, 13 Dec: the owner asks, locks the phone with the power button and pockets it. The hidden display sleeps with the phone's
+     * screen, so the run stood still and failed. Now the work wakes the screen again (still locked) and the run carries on: the tap after
+     * the press lands and the next step sees the chat. Typed, not voice: every run needs it. The light goes once the run ends.
+     */
+    @Test fun aPowerPressMidRunWakesTheScreenAndTheRunCarriesOn(): Unit = runBlocking {
+        seedChat()
+        val power = ctx.getSystemService(android.os.PowerManager::class.java)
+        try {
+            var sawChat = false
+            val pressPower = { t: String ->
+                shell("input keyevent KEYCODE_SLEEP")
+                repeat(25) { if (power.isInteractive) Thread.sleep(100) }    // the screen went dark
+                repeat(30) { if (!power.isInteractive) Thread.sleep(100) }   // and the work lit it again
+                openFriend(t)
+            }
+            // A tap in the moment the app comes back can be lost; the model sees the same list and taps again, as it would live.
+            val chatOrTapAgain = { t: String -> if (Regex("""\[(\d+)] field""").containsMatchIn(t)) { sawChat = true; finish(t) } else openFriend(t) }
+            val hand = parkHand(pressPower, chatOrTapAgain)
+            hand.run(parkGoal("open the chat with FriendB"))["error"] shouldBe null
+            sawChat shouldBe true
+            ScreenHold.held shouldBe false
+        } finally { ScreenHold.closed(); shell("input keyevent KEYCODE_WAKEUP"); shell("wm dismiss-keyguard") }
+    }
+
     /** After your yes the follow-up run goes on on the same screen: no second launch, the typed words are there, one tap, one message. */
     @Test fun afterYesTheSendRunGoesOnWhereItStopped(): Unit = runBlocking {
         seedChat()

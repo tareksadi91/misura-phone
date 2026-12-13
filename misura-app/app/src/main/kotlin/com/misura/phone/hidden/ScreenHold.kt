@@ -21,11 +21,14 @@ internal object ScreenHold {
     private var until = 0L
     private var wake: (() -> Unit)? = null
     private var watcher: BroadcastReceiver? = null
+    /** The hidden screens doing work now; the hold lasts while any is (a draft waiting for Send is not working). */
+    private val working = mutableSetOf<String>()
 
     /** [wake] presses the wake key through the shell: an app may not turn the screen on by itself. */
     @Suppress("DEPRECATION") // the only lock that keeps a screen on without a window of ours in front
-    @Synchronized fun opened(ctx: Context, wake: () -> Unit) {
+    @Synchronized fun opened(ctx: Context, sessionId: String, wake: () -> Unit) {
         if (!wanted()) return
+        working += sessionId
         val app = ctx.applicationContext
         val power = app.getSystemService(PowerManager::class.java)
         if (!power.isInteractive) wake()
@@ -54,7 +57,11 @@ internal object ScreenHold {
     /** Work goes on but the screen stayed dark (the wake key did nothing): the run says so instead of waiting on a stopped app. */
     internal val dark @Synchronized get() = held && appCtx?.getSystemService(PowerManager::class.java)?.isInteractive == false
 
+    /** That screen's work stopped (parked, waiting for a yes, closed): the light goes once no other screen is working. */
+    @Synchronized fun done(sessionId: String) { if (working.remove(sessionId) && working.isEmpty()) closed() }
+
     @Synchronized fun closed() {
+        working.clear()
         lock?.let { if (it.isHeld) it.release() }
         wake = null
         watcher?.let { w -> runCatching { appCtx?.unregisterReceiver(w) } }

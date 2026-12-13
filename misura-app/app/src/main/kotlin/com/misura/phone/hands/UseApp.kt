@@ -1051,8 +1051,8 @@ class UseApp(
     /** How every run ends (one call: a finally is copied into each of work()'s many exits, and work() sits at the JVM method-size limit). */
     private suspend fun endRun(heard: MutableList<String>, keep: Parked?, s: DisplaySession) {
         synchronized(lock) { if (added === heard) added = null }
-        withContext(NonCancellable) { keep?.let { park(it); com.misura.phone.hidden.ScreenHold.closed() /* nothing works on a parked screen: no light for it */ }
-            ?: if (prepared.holds(s)) com.misura.phone.hidden.ScreenHold.closed() else runCatching { hidden.close(s) } }
+        withContext(NonCancellable) { keep?.let { park(it); com.misura.phone.hidden.ScreenHold.done(s.sessionId) /* nothing works on a parked screen: no light for it */ }
+            ?: if (prepared.holds(s)) com.misura.phone.hidden.ScreenHold.done(s.sessionId) else runCatching { hidden.close(s) } }
     }
 
     /** The app's screen, waiting up to 10 s for a window to exist. */

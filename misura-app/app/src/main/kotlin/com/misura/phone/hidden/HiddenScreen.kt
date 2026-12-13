@@ -61,15 +61,14 @@ open class ShizukuHiddenScreen(private val ctx: Context) : HiddenScreen {
 
     override suspend fun open(widthPx: Int, heightPx: Int, dpi: Int): DisplaySession = io {
         val svc = ShizukuBridge.bind(ctx)
-        ScreenHold.opened(ctx) { svc.exec(arrayOf("input", "keyevent", "KEYCODE_WAKEUP")) }
-        val id = try { svc.createDisplay("misura-hidden", widthPx, heightPx, dpi).also { check(it != 0) { "service returned the main display" } } }
-            catch (e: Exception) { if (synchronized(sessions) { sessions.isEmpty() }) ScreenHold.closed(); throw e }
+        val id = svc.createDisplay("misura-hidden", widthPx, heightPx, dpi).also { check(it != 0) { "service returned the main display" } }
         DisplaySession(UUID.randomUUID().toString(), id, System.currentTimeMillis())
             .also { synchronized(sessions) { sessions[it.sessionId] = ActiveDisplay(it.displayId) } }
+            .also { ScreenHold.opened(ctx, it.sessionId) { svc.exec(arrayOf("input", "keyevent", "KEYCODE_WAKEUP")) } }
     }
 
     /** A run carries on on a screen that was parked: the hold may be over and the phone dark again. */
-    suspend fun again(s: DisplaySession) = io { val svc = live(s); ScreenHold.opened(ctx) { svc.exec(arrayOf("input", "keyevent", "KEYCODE_WAKEUP")) } }
+    suspend fun again(s: DisplaySession) = io { val svc = live(s); ScreenHold.opened(ctx, s.sessionId) { svc.exec(arrayOf("input", "keyevent", "KEYCODE_WAKEUP")) } }
 
     override suspend fun launch(s: DisplaySession, pkg: String, activity: String?, deepLink: String?): Boolean = io {
         // Every hidden launch (first open, relaunch, scripted chat) passes here; a protected app is never started.
@@ -145,6 +144,7 @@ open class ShizukuHiddenScreen(private val ctx: Context) : HiddenScreen {
     private suspend fun closeLocked(s: DisplaySession) {
         val known = synchronized(sessions) { sessions[s.sessionId] } ?: return
         if (ShizukuBridge.alive()) runCatching { ShizukuBridge.bind(ctx).releaseDisplay(known.displayId) }
+        ScreenHold.done(s.sessionId)
         if (synchronized(sessions) { sessions.remove(s.sessionId); sessions.isEmpty() }) { ScreenHold.closed(); ShizukuBridge.unbind() }
     }
 

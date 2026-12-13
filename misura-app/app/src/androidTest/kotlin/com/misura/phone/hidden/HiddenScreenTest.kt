@@ -131,7 +131,8 @@ class HiddenScreenTest {
             repeat(40) { if (root == null) { root = ScreenReader.read(s); if (root == null) delay(250) } }
             (root != null) shouldBe true
             keyguard.isDeviceLocked shouldBe true
-            // A parked screen: dark again by the time a later run carries on (Codex review).
+            // A parked screen: dark again by the time a later run carries on (Codex review). Parking lets the hold go, as UseApp does.
+            ScreenHold.done(s.sessionId)
             shell("input keyevent KEYCODE_SLEEP"); repeat(25) { if (power.isInteractive) delay(200) }
             power.isInteractive shouldBe false
             // The old tree stays readable while the app is stopped, so its state is what counts.

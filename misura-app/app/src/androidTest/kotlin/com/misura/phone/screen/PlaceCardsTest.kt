@@ -58,7 +58,7 @@ class PlaceCardsTest {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
                 MisuraSurface { androidx.compose.foundation.layout.Box(Modifier.width(320.dp).height(700.dp)) {
-                    DecisionScreen(cards, "P1", null, index, { index = it }, {}, oneBitmap)
+                    DecisionScreen(cards, "P1", index, { index = it }, {}, oneBitmap)
                 } }
             }
         }
@@ -77,10 +77,10 @@ class PlaceCardsTest {
         rule.onNodeWithText(missing.label, substring = true).fetchSemanticsNode().layoutInfo.height shouldBe first
     }
 
-    private fun decision(places: List<PlaceFact>, pick: String? = "P1", photos: PhotoLoader? = null, opened: MutableList<String> = mutableListOf(), line: String? = null) =
+    private fun decision(places: List<PlaceFact>, pick: String? = "P1", photos: PhotoLoader? = null, opened: MutableList<String> = mutableListOf()) =
         rule.setContent { MisuraSurface {
             var index by remember { mutableIntStateOf(0) }
-            DecisionScreen(places, pick, line, index, { index = it }, { opened += it }, photos)
+            DecisionScreen(places, pick, index, { index = it }, { opened += it }, photos)
         } }
 
     @Test fun carouselShowsPickTagOnPick() { decision(listOf(namsan, kimchi)); rule.onNodeWithText("PICK").assertExists() }
@@ -135,13 +135,6 @@ class PlaceCardsTest {
         rule.setContent { MisuraSurface { PlaceDetail(namsan, null) } }
         rule.onNodeWithText("4.6 (812)", substring = true, useUnmergedTree = true).assertExists()
         rule.onNodeWithText("Korean restaurant · €€", substring = true, useUnmergedTree = true).assertExists()
-    }
-
-    @Test fun pickCardsReasonIsMisurasLine() {
-        decision(listOf(namsan, kimchi), line = "The stone bowl arrives still crackling")
-        rule.onNodeWithText("The stone bowl arrives still crackling", substring = true, useUnmergedTree = true).assertExists()
-        rule.onNodeWithText("Quiet room", substring = true, useUnmergedTree = true).assertDoesNotExist() // the search blurb gives way on the pick
-        rule.onNodeWithText("Lively and late", substring = true, useUnmergedTree = true).assertExists() // other cards keep theirs
     }
 
     @Test fun creditsFitOneLine() {

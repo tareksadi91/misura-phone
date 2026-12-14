@@ -31,7 +31,7 @@ class DecisionFitTest {
 
     private fun photoHeight(screen: Int): Float {
         rule.setContent { MisuraSurface { Box(Modifier.width(411.dp).height(screen.dp)) {
-            DecisionScreen(places, "a", null, 0, {}, {}, photos = { _, _ -> null })
+            DecisionScreen(places, "a", 0, {}, {}, photos = { _, _ -> null })
         } } }
         rule.waitForIdle()
         return rule.onAllNodesWithTag(MOSAIC_TAG, useUnmergedTree = true).fetchSemanticsNodes().first().let { n ->
@@ -47,7 +47,7 @@ class DecisionFitTest {
     /** Codex re-check: with less room than the card's text alone (keyboard + large text), its title must stay inside the screen. */
     @Test fun aTooShortScreenKeepsTheTitleInside() {
         rule.setContent { MisuraSurface { Box(Modifier.width(411.dp).height(120.dp)) {
-            DecisionScreen(places, "a", null, 0, {}, {}, photos = { _, _ -> null })
+            DecisionScreen(places, "a", 0, {}, {}, photos = { _, _ -> null })
         } } }
         rule.waitForIdle()
         val top = rule.onAllNodesWithText("Café a", useUnmergedTree = true).fetchSemanticsNodes().first().boundsInRoot.top

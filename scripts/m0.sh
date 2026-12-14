@@ -54,7 +54,7 @@ trap 'a settings put system screen_off_timeout "$old_timeout"' EXIT
   echo "APK: $(a dumpsys package com.misura.phone | grep -m1 lastUpdateTime | tr -d ' ')"; echo
   echo "| # | Task | Result |"; echo "|---|---|---|"; } > "$out"
 
-ask "Find a good cafe nearby"; places=$(a logcat -d -s MisuraPlaces | grep -o 'near=[a-z]* places=[0-9]*' | tail -1)
+ask "Find a good cafe nearby"; places=$(a logcat -d -s MisuraPlaces | grep -oE 'near=[a-z]* places=[0-9]*( path=[a-z]* ms=[0-9]*)?' | tail -1)
 # Location used and places found (MisuraPlaces log); the map and its blue "you" dot: look at task1.png (the map is GL, no text to read).
 adb -s "$ANDROID_SERIAL" exec-out screencap -p > "$dir/task1.png"
 row 1 Places "$(pass '[[ $tools == *find_places* && $places == "near=phone places="[1-9]* ]]') $tools; $places; map: task1.png"

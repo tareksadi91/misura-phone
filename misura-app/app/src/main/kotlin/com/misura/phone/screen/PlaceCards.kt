@@ -89,7 +89,7 @@ const val MOSAIC_TAG = "mosaic"
 /** Decision screen: map on top (only if some place has coordinates), Misura's line, place carousel at the bottom. */
 @Composable
 fun DecisionScreen(
-    places: List<PlaceFact>, pick: String?, line: String?, index: Int, onIndex: (Int) -> Unit, onOpen: (String) -> Unit,
+    places: List<PlaceFact>, pick: String?, index: Int, onIndex: (Int) -> Unit, onOpen: (String) -> Unit,
     photos: PhotoLoader?, onMapTap: () -> Unit = {}, modifier: Modifier = Modifier, expanded: Boolean = false, you: Pair<Double, Double>? = null,
 ) {
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -110,8 +110,8 @@ fun DecisionScreen(
                         .clip(RoundedCornerShape(if (expanded) 0.dp else LocalRadii.current.card)), you = you)
             if (!expanded) {
                 Spacer(Modifier.weight(1f))
-                // Misura's line is the pick's reason, on its card (design-system §4), not screen text over the map.
-                PlaceCarousel(places.map { if (it.id == pick && line != null) it.copy(why = line) else it }, pick, index, onIndex, onOpen, photos,
+                // Misura's line is the pick's reason, on its card (design-system §4): saved once with the places ([reasonedFacts]), so a later answer never replaces it.
+                PlaceCarousel(places, pick, index, onIndex, onOpen, photos,
                     // Measured at its own height, never the room's: a squeezed first frame (a card already docked) would otherwise be
                     // taken for the cards' full height (Codex review). Taller than the room only when even no photo fits (keyboard and
                     // large text): then it keeps its top, title and facts, and the end of the reason is cut (Codex re-check).
@@ -174,7 +174,7 @@ fun PlaceCard(p: PlaceFact, isPick: Boolean, photos: PhotoLoader?, photo: Pair<D
             if ((photos == null || noPhoto) && isPick) PickTag()
         }
         FactsRow(p, facts(p))
-        Why(p.why.orEmpty(), card = true)
+        p.why?.let { Why(it, card = true) }
     }
 }
 
@@ -200,7 +200,10 @@ private fun FactsRow(p: PlaceFact, rest: String?) = Row(verticalAlignment = Alig
 }
 
 private fun count(n: Int) = if (n >= 1000) "${n / 100 / 10.0}k".replace(".0k", "k") else "$n"
-private fun facts(p: PlaceFact) = listOfNotNull(p.kind, p.price?.let { "€".repeat(it) }).joinToString(" · ").ifEmpty { null }
+private fun facts(p: PlaceFact) = listOfNotNull(p.kind, p.price?.let { "€".repeat(it) }, p.distanceMeters?.let(::distance)).joinToString(" · ").ifEmpty { null }
+/** "650 m", from 1000 "1.2 km": straight line from the phone at search time. */
+internal fun distance(m: Int) = if (m >= 1000) "${(m / 100) / 10.0} km" else "$m m"
+
 
 @Composable
 private fun Why(text: String, card: Boolean = false) = Row(horizontalArrangement = Arrangement.spacedBy(6.u)) {

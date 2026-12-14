@@ -6,6 +6,8 @@ sealed interface Screen {
     data class Detail(val placeId: String) : Screen
     data object FullMap : Screen
     data object History : Screen
+    /** A later answer in a task that shows places: the answer in front, the cards one tap back (the root). */
+    data object Answer : Screen
     /** Debug builds only: the owner's notes, opened from Home beside Earlier (no task is open). */
     data object Notes : Screen
     data class Note(val id: String) : Screen
@@ -92,6 +94,7 @@ fun backLabel(s: Session, facts: Map<String, PlaceFact>, nav: Nav): String {
         is Screen.Detail -> facts[under.placeId]?.label ?: "Back"
         Screen.FullMap -> "Map"
         Screen.History -> "Steps"
+        Screen.Answer -> "Answer"
         Screen.Notes -> "Notes"
         is Screen.Note -> "Note"
     }

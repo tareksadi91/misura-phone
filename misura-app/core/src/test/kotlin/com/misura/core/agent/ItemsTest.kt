@@ -109,11 +109,11 @@ class ItemsTest {
         val showA = call("show_places", j("""{"placeIds":["A"]}"""))
         val (store, agent) = run(ScriptedBrain(call("find_places"), showA, call("use_app"), showI1(), showA), places, FakeTool(useApp) { j(found) })
         val id = agent.start("x", TurnOrigin.OWNER); advanceUntilIdle()
-        store.load(id)!!.let { it.places shouldBe Places(listOf("A"), "A"); it.items shouldBe null }
+        store.load(id)!!.let { it.places?.copy(turn = null) shouldBe Places(listOf("A"), "A"); it.items shouldBe null }
         agent.followUp(id, "and jackets"); advanceUntilIdle()
         store.load(id)!!.let { it.items shouldBe Items(listOf("i1", "i2"), "i1"); it.places shouldBe null }
         agent.followUp(id, "back to food"); advanceUntilIdle()
-        store.load(id)!!.let { it.places shouldBe Places(listOf("A"), "A"); it.items shouldBe null }
+        store.load(id)!!.let { it.places?.copy(turn = null) shouldBe Places(listOf("A"), "A"); it.items shouldBe null }
     }
     /**
      * Owner, 11 Dec (shopping rerun): found things are never lost at a turn's end. Three listings from one app, one from another, then a

@@ -59,6 +59,7 @@ import com.misura.core.agent.Step
 import com.misura.core.agent.StepState
 import com.misura.phone.cards.M
 import com.misura.phone.cards.ST
+import com.misura.phone.cards.T
 import com.misura.phone.cards.u
 
 const val STEPS_TAG = "steps"
@@ -288,9 +289,10 @@ fun Past(asked: String, steps: List<Step>, answer: String?, now: Long, modifier:
 /**
  * A sourced answer: small orange numbers where the provider placed a source in the text, one line of tags under it, and
  * the full title and address only in a sheet. Text the provider wrote (Exa's own "[n]") is shown as written.
+ * [aboveCards]: cards follow in the same exchange, so the answer is their caption: card body size whatever its length (14 Dec).
  */
 @Composable
-fun AnswerText(line: String, modifier: Modifier = Modifier, cited: Say.Answer? = null) {
+fun AnswerText(line: String, modifier: Modifier = Modifier, cited: Say.Answer? = null, aboveCards: Boolean = false) {
     val citations = cited?.takeIf { it.line == line }?.citations.orEmpty()
     val sources = remember(line, citations) { sourcesOf(citations, line) }
     // The sheet belongs to this answer: a new answer in the same place starts closed.
@@ -312,7 +314,7 @@ fun AnswerText(line: String, modifier: Modifier = Modifier, cited: Say.Answer? =
         append(line.substring(at))
     }
     Column(modifier) {
-        Text(text, style = when { line.length <= 24 -> ST.outcome; line.length <= 160 -> ST.said; else -> ST.echo.copy(color = M.text) })
+        Text(text, style = when { aboveCards -> T.msg; line.length <= 24 -> ST.outcome; line.length <= 160 -> ST.said; else -> ST.echo.copy(color = M.text) })
         if (sources.isNotEmpty()) SourceTags(sources, { sheet = it }, Modifier.padding(top = 5.u))
     }
     sheet?.let { SourceDetails(it, sources, onPick = { s -> sheet = SourceSheet.One(s) }, onClose = { sheet = null }) }

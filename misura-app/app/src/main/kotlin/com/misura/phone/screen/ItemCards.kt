@@ -58,14 +58,14 @@ import java.io.File
  */
 @Composable
 fun ItemScreen(items: List<ItemFact>, pick: String?, line: String?, index: Int, onIndex: (Int) -> Unit, onOpen: (ItemFact) -> Unit, modifier: Modifier = Modifier,
-    stale: Boolean = false, onDirections: ((String) -> Unit)? = null, you: Pair<Double, Double>? = null) {
+    stale: Boolean = false, onDirections: ((String) -> Unit)? = null, you: Pair<Double, Double>? = null, cantOpen: Map<String, String> = emptyMap()) {
     if (items.any { it.near }) return NearItems(items, pick, line, index, onIndex, onOpen, modifier, stale, onDirections, you)
     Column(modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(M.p)) {
         Spacer(Modifier.weight(1f))
         if (line != null) AnswerText(line, Modifier.padding(horizontal = M.gutter - M.m))
         // All or nothing per set (owner, 25 Nov): one card without a photo means no card shows one, so the set stays even.
         val photos = items.all { it.photo != null }
-        CardPager(items.size, index, onIndex, "item") { i -> ItemCard(items[i], items[i].id == pick, photos) { onOpen(items[i]) } }
+        CardPager(items.size, index, onIndex, "item") { i -> ItemCard(items[i], items[i].id == pick, photos, cantOpen[items[i].id]) { onOpen(items[i]) } }
     }
 }
 
@@ -140,7 +140,7 @@ fun NearItemCard(i: ItemFact, isPick: Boolean, line: String?, onOpen: () -> Unit
  * Every text slot keeps its height when empty, so cards in a set are the same height; a photo that doesn't load leaves its square empty.
  */
 @Composable
-fun ItemCard(i: ItemFact, isPick: Boolean, photo: Boolean = i.photo != null, onOpen: () -> Unit) = Column(
+fun ItemCard(i: ItemFact, isPick: Boolean, photo: Boolean = i.photo != null, cantOpen: String? = null, onOpen: () -> Unit) = Column(
     Modifier.fillMaxWidth().background(M.surface, RoundedCornerShape(LocalRadii.current.card))
         .clickable(role = Role.Button, onClickLabel = "Open ${i.title}", onClick = onOpen).padding(M.p),
     verticalArrangement = Arrangement.spacedBy(M.p),
@@ -153,17 +153,18 @@ fun ItemCard(i: ItemFact, isPick: Boolean, photo: Boolean = i.photo != null, onO
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.u)) {
             if (isPick) PickTag()
             // Same vertical padding as PickTag, so the row is as tall with or without it.
-            Text(i.price.orEmpty(), style = T.src.copy(color = M.text), maxLines = 1, modifier = Modifier.padding(vertical = 1.u))
+            Text(i.price ?: if (i.url != null && i.pkg == null) "No price shown" else "", style = T.src.copy(color = M.text), maxLines = 1, modifier = Modifier.padding(vertical = 1.u))
         }
-        Text(i.detail.orEmpty(), style = T.msg, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        // A web page that would not open says so here; the card stays the tap target, and the next tap tries the page again.
+        Text(cantOpen?.let { "Can't open it: $it. Tap to try again." } ?: i.detail.orEmpty(), style = T.msg, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Text(itemSourceLine(i), style = T.src, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
-/** The card's last line: an app find names its app; a web find (page, no app) says "source · condition · place" and, when it was read fresh, "checked HH:mm". */
+/** The card's last line: an app find names its app; a web find (page, no app) says its source and, when it was read fresh, "checked HH:mm". */
 fun itemSourceLine(i: ItemFact, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String =
     if (i.url == null || i.pkg != null) i.app.orEmpty()
-    else listOfNotNull(i.source, i.condition, i.place, i.checked?.let { "checked " + java.time.format.DateTimeFormatter.ofPattern("HH:mm").format(java.time.Instant.ofEpochMilli(it).atZone(zone)) }).joinToString(" · ")
+    else listOfNotNull(i.source, i.checked?.let { "checked " + java.time.format.DateTimeFormatter.ofPattern("HH:mm").format(java.time.Instant.ofEpochMilli(it).atZone(zone)) }).joinToString(" · ")
 
 /**
  * The item's JPEG off its file, read off the main thread and sampled down to about [px] wide; null while loading or when it can't be read.

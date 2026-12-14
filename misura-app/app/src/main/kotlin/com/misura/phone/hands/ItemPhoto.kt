@@ -192,7 +192,6 @@ fun nudgeFor(root: UiNode, at: IntArray, w: Int, h: Int): Nudge? {
 /** True when the thing has a photo but the screen cuts it off: the model is told to scroll it fully into view. */
 fun photoCutOff(root: UiNode, at: IntArray, w: Int, h: Int) = look(root, at, w, h)?.third == true
 
-/** True when [what] is in the words shown inside [tile] (lowercase, spaces collapsed). A price counts only as a whole token: "20,00 €" is not in "120,00 €" (Codex P2). */
 /** The words shown on one thing's tile, in screen order, for a refused save to copy from (at most [max] characters). */
 fun tileText(root: UiNode, tile: IntArray, also: String = "", max: Int = 300): String = (tileWords(root, tile) + also).filter { it.isNotBlank() }.distinct().joinToString(" · ").take(max)
 
@@ -212,15 +211,24 @@ fun stillShows(root: UiNode, bounds: IntArray, words: String): Boolean {
 
 /** The price as the tile spells it: the model's words, or the same amount with comma and point swapped ("53.00 €" for a shown
  *  "53,00 €": the model rewrites the separator, Vinted 12 Dec). Null = not on the tile. onTile's digit guard still keeps 153,00 € apart. */
-fun priceOnTile(root: UiNode, tile: IntArray, price: String, also: String = ""): String? {
-    if (onTile(root, tile, price, also)) return price
+fun priceOnTile(root: UiNode, tile: IntArray, price: String, also: String = ""): String? = priceIn(tileAll(root, tile, also), price)
+
+/** True when [what] is in the words shown inside [tile] (see [wordsIn]). [also] = the words of the element the model pointed at: it is the thing even when its label sits outside the tile (Kleinanzeigen, 11 Dec). */
+fun onTile(root: UiNode, tile: IntArray, what: String, also: String = ""): Boolean = wordsIn(tileAll(root, tile, also), what)
+
+private fun tileAll(root: UiNode, tile: IntArray, also: String) = (tileWords(root, tile) + also).joinToString(" ")
+
+/** The same price rule on any text (a tile's words, a web results block): [price] as written or with comma and point swapped; null = not there.
+ *  [keep] can still turn down one occurrence by what is right before and after it (normalised). */
+fun priceIn(text: String, price: String, keep: (before: String, after: String) -> Boolean = { _, _ -> true }): String? {
+    if (wordsIn(text, price, keep)) return price
     val swapped = price.map { when (it) { '.' -> ','; ',' -> '.'; else -> it } }.joinToString("")
-    return swapped.takeIf { it != price && onTile(root, tile, it, also) }
+    return swapped.takeIf { it != price && wordsIn(text, it, keep) }
 }
 
-/** [also] = the words of the element the model pointed at: it is the thing even when its label sits outside the tile (Kleinanzeigen, 11 Dec). */
-fun onTile(root: UiNode, tile: IntArray, what: String, also: String = ""): Boolean {
-    val want = norm(what); val all = norm((tileWords(root, tile) + also).joinToString(" "))
+/** [what] in [text], lowercase and spaces collapsed, as a whole token: "20,00 €" is not in "120,00 €" (Codex P2). */
+fun wordsIn(text: String, what: String, keep: (before: String, after: String) -> Boolean = { _, _ -> true }): Boolean {
+    val want = norm(what); val all = norm(text)
     if (want.isEmpty()) return false
     var from = all.indexOf(want)
     while (from >= 0) {
@@ -228,7 +236,7 @@ fun onTile(root: UiNode, tile: IntArray, what: String, also: String = ""): Boole
         // Not glued to a digit on the left (also not "1.20" or "1,20" with its first part cut), nor to a digit on the right.
         val leftOk = before == null || !(before.isDigit() || (before == '.' || before == ',') && all.getOrNull(from - 2)?.isDigit() == true)
         val rightOk = after == null || !after.isDigit()
-        if (leftOk && rightOk) return true
+        if (leftOk && rightOk && keep(all.substring(0, from), all.substring(end))) return true
         from = all.indexOf(want, from + 1)
     }
     return false

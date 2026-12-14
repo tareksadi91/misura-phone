@@ -19,13 +19,9 @@ data class ItemFact(
     val lat: Double? = null, val lng: Double? = null,
     /** Why a looked-up venue has no pin: [NO_PIN_SHARED] or [NO_PIN_NONE]; null = it has a pin or was not looked up. */
     val noPin: String? = null,
-    /** Web finds ([url] set, no [pkg]): the https page a tap opens, its host as shown, the condition and place its text names, when it was read fresh (epoch ms) and [KIND_OFFER] / [KIND_COMPARISON]. All null for app finds. */
-    val url: String? = null, val source: String? = null, val condition: String? = null, val checked: Long? = null,
-    val kind: String? = null, val place: String? = null,
+    /** Web finds ([url] set, no [pkg]): the https page a tap opens, its host as shown, and when its results page was read fresh (epoch ms). All null for app finds. */
+    val url: String? = null, val source: String? = null, val checked: Long? = null,
 )
-
-const val KIND_OFFER = "offer"
-const val KIND_COMPARISON = "comparison"
 
 const val NO_PIN_SHARED = "shared"
 const val NO_PIN_NONE = "none"
@@ -59,8 +55,7 @@ fun itemsFromResult(result: JsonObject): Map<String, ItemFact> {
             o.str("distance", 16), (from?.get("near") as? JsonPrimitive)?.booleanOrNull == true,
             lat.takeIf { pinned }, lng.takeIf { pinned },
             o.str("noPin", 16)?.takeIf { !pinned && it in setOf(NO_PIN_SHARED, NO_PIN_NONE) },
-            httpsUrl(o.str("url", 501)), o.str("source", 40), o.str("condition", 24), o.num("checked")?.toLong()?.takeIf { it > 0 },
-            o.str("kind", 16)?.takeIf { it == KIND_OFFER || it == KIND_COMPARISON }, o.str("place", 60),
+            httpsUrl(o.str("url", 501)), o.str("source", 40), o.num("checked")?.toLong()?.takeIf { it > 0 },
         )
     }.associateBy { it.id }
 }

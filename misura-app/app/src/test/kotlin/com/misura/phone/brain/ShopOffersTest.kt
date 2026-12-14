@@ -12,8 +12,9 @@ import java.nio.file.Files
 import javax.crypto.KeyGenerator
 
 /**
- * shop_search / read_listings through the production route: Agent -> RouteTool -> tool -> Exa fixture (TinyHttp) -> itemFacts.
- * Every page, title, price, seller place and host here is invented (example.test); never paste a real listing.
+ * read_listings through the production route: Agent -> RouteTool -> tool -> Exa fixture (TinyHttp) -> itemFacts.
+ * The page texts copy the SHAPE of real Exa `/contents` answers with inline links (14 Dec: a headings marketplace, a bullets marketplace,
+ * a link-label marketplace, a page with no listing links); every title, price, place and host is invented (example.test). Never paste a real listing.
  */
 class ShopOffersTest {
     private val now = 1_700_000_000_000L
@@ -22,14 +23,7 @@ class ShopOffersTest {
     private fun route(search: SearchProvider = SearchProvider.EXA, searchKey: String? = "fixture-exa-key") = ModelRoute(ModelProvider.VERTEX, "fixture-model", null,
         "fixture-hand", null, null, null, "fixture-google-token", "fixture-project", search, searchKey, false, false)
     private fun jpeg(tag: String) = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte()) + "IMG-$tag".toByteArray()
-    private fun page(url: String, title: String, text: String, image: String? = null) = buildJsonObject {
-        put("url", url); put("title", title); put("text", text); image?.let { put("image", it) }
-    }
-    private fun exa(results: List<JsonObject>, crawled: Set<String> = results.map { it.getValue("url").jsonPrimitive.content }.toSet()) = buildJsonObject {
-        put("results", JsonArray(results)); put("statuses", buildJsonArray { results.forEach { r ->
-            val u = r.getValue("url").jsonPrimitive.content
-            add(buildJsonObject { put("id", u); put("status", "success"); put("source", if (u in crawled) "crawled" else "cached") }) } })
-    }.toString()
+    private fun body(r: TinyHttp.Req) = Json.parseToJsonElement(r.body).jsonObject
     private fun JsonObject.urls() = getValue("urls").jsonArray.map { it.jsonPrimitive.content }
 
     private fun call(name: String, args: JsonObject): BrainReply {
@@ -45,153 +39,279 @@ class ShopOffersTest {
         override suspend fun delete(id: String) { sessions.remove(id); history.remove(id) }
         override suspend fun recent(limit: Int) = sessions.values.take(limit)
     }
-    private class Ran(val result: JsonObject, val items: Map<String, ItemFact>, val toolsOffered: List<String>)
+    private class Ran(val results: List<JsonObject>, val items: Map<String, ItemFact>, val toolsOffered: List<String>)
 
-    private suspend fun CoroutineScope.ask(exa: TinyHttp, dir: File, tool: String, args: JsonObject, route: ModelRoute = route()): Ran {
+    /** One conversation: the model makes [calls] in order (one per round), then says "done". */
+    private suspend fun CoroutineScope.ask(exa: TinyHttp, dir: File, calls: List<Pair<String, JsonObject>>, route: ModelRoute = route()): Ran {
         val context = ModelRoutes({ route }, exa.base).capture()
         val offered = mutableListOf<String>()
         var round = 0
         val brain = object : Brain {
             override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
                 if (round == 0) offered += tools.map { it.name }
-                return if (round++ == 0) call(tool, args) else BrainReply.Text(buildJsonObject { put("role", "model"); putJsonArray("parts") { addJsonObject { put("text", "done") } } }, "done")
+                val c = calls.getOrNull(round++)
+                return if (c != null) call(c.first, c.second) else BrainReply.Text(buildJsonObject { put("role", "model"); putJsonArray("parts") { addJsonObject { put("text", "done") } } }, "done")
             }
         }
         val store = Store()
         val agent = Agent(store, brain, shopTools(dir, cipher, exa.base) { now }, System::currentTimeMillis, this, turnContext = { context },
             unavailableTools = { shopUnavailable(ModelRouteContext.current().route) })
-        val id = agent.start("a floor lamp", TurnOrigin.OWNER)
+        val id = agent.start("find me a used floor lamp", TurnOrigin.OWNER)
         withTimeout(10_000) { while (store.load(id)?.status == SessionStatus.THINKING) delay(10) }
         val turns = store.turns(id)
-        val result = turns.flatMap { (it.content["parts"] as? JsonArray).orEmpty() }.mapNotNull { ((it as? JsonObject)?.get("functionResponse") as? JsonObject)?.get("response") as? JsonObject }.lastOrNull() ?: buildJsonObject { }
-        return Ran(result, itemFacts(turns), offered)
+        val results = turns.flatMap { (it.content["parts"] as? JsonArray).orEmpty() }.mapNotNull { ((it as? JsonObject)?.get("functionResponse") as? JsonObject)?.get("response") as? JsonObject }
+        return Ran(results, itemFacts(turns), offered)
     }
-    private fun imageServer(image: (String) -> ByteArray?) = TinyHttp { r -> (if (image(r.path) != null) 200 else 404) to "" }.also { it.binaryFor = image }
     private fun tmp() = Files.createTempDirectory("shop").toFile()
     private fun photoOf(i: ItemFact) = i.photo?.let { cipher.decrypt(File(it).readBytes()) }
+    private fun read(url: String) = READ_LISTINGS to buildJsonObject { put("url", url) }
+    private fun pick(url: String, vararg picks: JsonObject) = READ_LISTINGS to buildJsonObject { put("url", url); putJsonArray("pick") { picks.forEach { add(it) } } }
+    private fun p(block: Int, title: String, price: String? = null, url: String? = null) = buildJsonObject {
+        put("block", block); put("title", title); price?.let { put("price", it) }; url?.let { put("url", it) }
+    }
 
-    private fun lampListing(img: String) = "# Floor lamp fixture\n\n## 94 € VB\n\nVersand ab 2,49 €\n\n12345 Examplestadt\n\nZustand Gut\n\nA lamp. $img"
+    /**
+     * Exa fixture: the results page for the first call (one `/contents`, crawled), then the batched photo call for the picked listings,
+     * answered in reverse order; [noImage] answers without an image.
+     */
+    private fun exa(page: String, text: String, img: String, noImage: Set<String> = emptySet()) = TinyHttp { r ->
+        val urls = body(r).urls()
+        200 to buildJsonObject {
+            if (urls == listOf(page)) {
+                putJsonArray("results") { addJsonObject { put("id", page); put("url", page); put("title", "Results"); put("text", text); put("image", "$img/logo.jpg") } }
+                putJsonArray("statuses") { addJsonObject { put("id", page); put("status", "success"); put("source", "crawled") } }
+            } else putJsonArray("results") { urls.reversed().forEach { u -> addJsonObject {
+                put("id", u); put("url", u); put("title", "Listing"); put("text", "x")
+                if (u !in noImage) put("image", "$img/" + u.substringAfterLast('/').substringBefore('?') + ".jpg")
+            } } }
+        }.toString()
+    }
+    private fun images() = TinyHttp { r -> (if (r.path.endsWith(".jpg")) 200 else 404) to "" }.also { s -> s.binaryFor = { path -> jpeg(path.removePrefix("/").removeSuffix(".jpg")) } }
 
-    @Test fun searchTurnsEachPageIntoItsOwnOfferComparisonOrLead() = runBlocking<Unit> {
-        imageServer { p -> if (p == "/lamp-1.jpg") jpeg("lamp-1") else null }.use { img ->
-        val results = listOf(
-            page("https://market.example.test/l/lamp-1", "Floor lamp fixture", lampListing(""), "${img.base}/lamp-1.jpg"),
-            page("https://market.example.test/l/lamp-1#photos", "Floor lamp fixture", lampListing(""), "${img.base}/lamp-1.jpg"),   // same destination: one card
-            page("https://market.example.test/l/lamp-2", "Brass lamp fixture", "# Brass lamp fixture\n\n## 90 € VB  130 €\n\nZustand Neuwertig", "${img.base}/missing.jpg"),
-            page("https://shop.example.test/p/arc-lamp", "Arc lamp fixture", "Arc lamp fixture\nPrice 84,99 € incl. VAT\nIn stock, 84,99 €"),
-            page("https://compare.example.test/c/lamp", "Lamp prices", "Lamp prices\n\nab 139,75 €\n\n30 Angebote\n\n149,00 € 155,50 €"),
-            page("https://blog.example.test/best-lamps", "Best lamps", "Top picks 59,99 € and 129,99 €"))
-        TinyHttp { r -> 200 to exa(results, crawled = results.map { it.getValue("url").jsonPrimitive.content }.filter { "shop.example" !in it }.toSet()) }.use { http ->
-            val ran = ask(http, tmp(), "shop_search", buildJsonObject { put("query", "floor lamp") })
-            val req = Json.parseToJsonElement(http.requests.single().body).jsonObject
-            http.requests.single().path shouldBe "/search"
-            http.requests.single().headers["x-api-key"] shouldBe "fixture-exa-key"
-            req.getValue("contents").jsonObject.getValue("text").jsonObject.getValue("maxCharacters").jsonPrimitive.int shouldBe 4000
-            req.getValue("contents").jsonObject.containsKey("maxAgeHours") shouldBe true
+    // Headings marketplace: "### [title](link)" per listing, a photo-count bullet and the place before each heading, an old price under the asking one.
+    private val headingsPage = "https://market-a.example.test/s-floor-lamp/k0"
+    private val headingsText = """
+        Floor lamp market-a.example.test
 
-            val byUrl = ran.items.values.associateBy { it.url }
-            byUrl.size shouldBe 4
-            byUrl.getValue("https://market.example.test/l/lamp-1").let {
-                listOf(it.price, it.source, it.condition, it.place, it.kind, it.checked) shouldBe listOf("94 € VB", "market.example.test", "Gut", "12345 Examplestadt", KIND_OFFER, now)
-                photoOf(it)!!.contentEquals(jpeg("lamp-1")) shouldBe true
+        # 1 - 3 von 3 Ergebnissen für „floor lamp“
+
+        ## Ergebnisse
+
+        - [3](https://market-a.example.test/s-anzeige/floor-lamp-brass/1001-1)
+
+        12345 Examplestadt 10.12.2026
+
+        ### [Floor lamp brass](https://market-a.example.test/s-anzeige/floor-lamp-brass/1001-1)
+
+        - Marke: Fixture - Farbe: Gold Die Lampe ist kaum benutzt...
+
+        60 € VB
+
+        Direkt kaufen Versand möglich
+        - [2](https://market-a.example.test/s-anzeige/tausche-floor-lamp/1002-1)
+
+        23456 Otherstadt 07.12.2026
+
+        ### [Tausche floor lamp gegen Sofa](https://market-a.example.test/s-anzeige/tausche-floor-lamp/1002-1)
+
+        Ich tausche meine Lampe gegen ein kleines Sofa...
+        - [4](https://market-a.example.test/s-anzeige/floor-lamp-arc/1003-1)
+
+        34567 Thirdstadt 17.11.2026
+
+        ### [Floor lamp arc](https://market-a.example.test/s-anzeige/floor-lamp-arc/1003-1)
+
+        Bogenlampe, wenig benutzt...
+
+        90 € VB
+
+        130 €
+
+        Direkt kaufen Versand möglich
+
+        Copyright © 2005-2026 Fixture B.V.
+    """.trimIndent()
+
+    // Bullets marketplace: one top-level bullet per listing, review links inside it, a price range, shipping text, a "just listed" bullet above its title link.
+    private val bulletsPage = "https://shop-b.example.test/sch/i.html?_nkw=floor+lamp"
+    private val bulletsText = """
+        Floor lamp kaufen | Fixture
+
+        - [Floor lamp Messing 150 cm](https://shop-b.example.test/itm/2001)
+
+        LAMP BRASS
+
+        Gebraucht | Gewerblich
+
+        [4.0 von 5 Sternen.](https://shop-b.example.test/p/77?iid=2001#UserReviews)
+
+        [1 Produktbewertung - Floor lamp Messing 150 cm](https://shop-b.example.test/p/77?iid=2001#UserReviews)
+
+        EUR 50,15 Sofort-Kaufen Gratis Lieferung
+
+        fixture-seller 99,4% positiv (2.569)
+
+        Weitere Optionen
+        - [Floor lamp Schwarz gereinigt](https://shop-b.example.test/itm/2002)
+
+        Gebraucht | Privat
+
+        EUR 19,99 bis EUR 27,99 Sofort-Kaufen Gratis Lieferung
+
+        Weitere Optionen
+        - GERADE EINGESTELLT
+
+        [Floor lamp Weiß](https://shop-b.example.test/itm/2003)
+
+        Neu (Sonstige) | Privat
+
+        EUR 93,00 0 Gebote oder Preisvorschlag +EUR 6,99 Lieferung
+
+        Weitere Optionen
+    """.trimIndent()
+
+    // Link-label marketplace: no repeated headings or bullets; each listing is one link whose label holds title and both amounts, the amounts repeated outside it.
+    private val labelsPage = "https://market-c.example.test/catalog?search_text=floor%20lamp"
+    private val labelsText = """
+        Items | Fixture
+
+        # Items
+
+        Search results
+
+        [,, Floor lamp linen, brand: Fixture, condition: Very good, 30.00 €, 32.20 €](https://market-c.example.test/items/3001-floor-lamp-linen?referrer=catalog)
+
+        Fixture
+
+        Very good
+
+        €30.00
+
+        €32.20 incl.
+
+        [,, Floor lamp oak, brand: Fixture, condition: Good, 45.00 €, 48.10 €](https://market-c.example.test/items/3002-floor-lamp-oak?referrer=catalog)
+
+        Fixture
+
+        Good
+
+        €45.00
+
+        €48.10 incl.
+    """.trimIndent()
+
+    // No listing links: a gallery of prices with no destination, and listing links with no price.
+    private val noLinksPage = "https://market-d.example.test/suche/?keywords=floor+lamp"
+    private val noLinksText = """
+        Kostenlose Kleinanzeigen | Fixture
+
+        ## Kleinanzeigen Galerie
+
+        Floor lamp vintage
+
+        30 € Festpreis
+
+        1.100 € VB
+
+        - [Verschenken](https://market-d.example.test/verschenken/)
+        - [Tauschbörse](https://market-d.example.test/tauschen/)
+
+        ## Neueste Kleinanzeigen
+
+        - [Lamp shade 1 min.](https://market-d.example.test/a/1/)
+        - [Other thing 2 min.](https://market-d.example.test/a/2/)
+
+        ## Tipps
+
+        Text about the site.
+    """.trimIndent()
+
+    private data class Card(val title: String, val price: String?, val url: String?)
+    private fun Ran.cards() = items.values.map { Card(it.title, it.price, it.url) }.toSet()
+
+    @Test fun onlyListingsWithTheirOwnPriceAndDestinationBecomeCards() = runBlocking<Unit> {
+        images().use { img ->
+            // Headings: a priceless swap listing never borrows the next listing's price; the arc lamp keeps its asking price beside its old one.
+            exa(headingsPage, headingsText, img.base, noImage = setOf("https://market-a.example.test/s-anzeige/floor-lamp-arc/1003-1")).use { http ->
+                val ran = ask(http, tmp(), listOf(read(headingsPage), pick(headingsPage,
+                    p(1, "Floor lamp brass", "60 € VB"),
+                    p(2, "Tausche floor lamp gegen Sofa", "90 € VB"),   // the next listing's price: refused
+                    p(2, "Tausche floor lamp gegen Sofa"),             // no price shown: a card that says so
+                    p(3, "Floor lamp arc", "90 € VB"))))
+                http.requests.size shouldBe 2
+                body(http.requests[0]).let { b ->
+                    b.urls() shouldBe listOf(headingsPage)
+                    b.getValue("livecrawl").jsonPrimitive.content shouldBe "always"
+                    b.getValue("text").jsonObject.getValue("linkStyle").jsonPrimitive.content shouldBe "full"
+                }
+                body(http.requests[1]).urls() shouldBe listOf("https://market-a.example.test/s-anzeige/floor-lamp-brass/1001-1",
+                    "https://market-a.example.test/s-anzeige/tausche-floor-lamp/1002-1", "https://market-a.example.test/s-anzeige/floor-lamp-arc/1003-1")
+                ran.results.first().toString() shouldContain "Floor lamp brass"   // the model sees the numbered blocks
+                ran.cards() shouldBe setOf(
+                    Card("Floor lamp brass", "60 € VB", "https://market-a.example.test/s-anzeige/floor-lamp-brass/1001-1"),
+                    Card("Tausche floor lamp gegen Sofa", null, "https://market-a.example.test/s-anzeige/tausche-floor-lamp/1002-1"),
+                    Card("Floor lamp arc", "90 € VB", "https://market-a.example.test/s-anzeige/floor-lamp-arc/1003-1"))
+                ran.results.last().getValue("refused").jsonArray.single().jsonObject.getValue("why").jsonPrimitive.content shouldContain "Ich tausche meine Lampe"
+                val byUrl = ran.items.values.associateBy { it.url }
+                photoOf(byUrl.getValue("https://market-a.example.test/s-anzeige/floor-lamp-brass/1001-1"))!!.contentEquals(jpeg("1001-1")) shouldBe true
+                photoOf(byUrl.getValue("https://market-a.example.test/s-anzeige/tausche-floor-lamp/1002-1"))!!.contentEquals(jpeg("1002-1")) shouldBe true
+                byUrl.getValue("https://market-a.example.test/s-anzeige/floor-lamp-arc/1003-1").photo shouldBe null   // no image: no photo, never a neighbour's
+                ran.items.values.all { it.checked == now && it.source == "market-a.example.test" } shouldBe true
             }
-            byUrl.getValue("https://market.example.test/l/lamp-2").let { listOf(it.price, it.condition, it.photo) shouldBe listOf("90 € VB", "Neuwertig", null) }
-            byUrl.getValue("https://shop.example.test/p/arc-lamp").let { listOf(it.price, it.kind, it.checked) shouldBe listOf("84,99 €", KIND_OFFER, null) }
-            byUrl.getValue("https://compare.example.test/c/lamp").let { listOf(it.price, it.kind, it.detail) shouldBe listOf("ab 139,75 €", KIND_COMPARISON, "30 Angebote") }
-            ran.result.getValue("leads").jsonArray.map { it.jsonObject.getValue("url").jsonPrimitive.content } shouldBe listOf("https://blog.example.test/best-lamps")
-            ran.items.keys.size shouldBe 4
-        } }
-    }
-
-    @Test fun aPageWithSeveralPricesAndNoHeadingPriceIsALeadNeverACard() = runBlocking<Unit> {
-        val results = listOf(page("https://shop.example.test/c/lamps", "Lamps", "Lamp A 19,99 €\nLamp B 49,00 €\nLamp C 120,00 €"))
-        TinyHttp { 200 to exa(results) }.use { http ->
-            val ran = ask(http, tmp(), "shop_search", buildJsonObject { put("query", "lamp") })
-            ran.items shouldBe emptyMap()
-            ran.result.getValue("leads").jsonArray.size shouldBe 1
-        }
-    }
-
-    // Live check 13 Dec + Codex P2s: a monthly rate, two products' headings, a range, and an amount after "<digit> " are never a card's price.
-    @Test fun aMonthlyRateTwoHeadingsARangeOrASplitNumberIsNeverAPrice() = runBlocking<Unit> {
-        val results = listOf(
-            page("https://compare.example.test/c/lamp", "Lamp prices", "Lamp prices\n\nAb 25,73 €/Mon.\n\n149,00 €\n\n155,00 €"),
-            page("https://shop.example.test/two", "Two lamps", "# Lamp A\n\n## 40 €\n\n# Lamp B\n\n## 90 €"),
-            page("https://shop.example.test/range", "Lamps", "Lamps from our range 40–90 €"),
-            page("https://shop.example.test/split", "Lamp 3", "Fixture Lamp 3 149 €"))
-        TinyHttp { 200 to exa(results) }.use { http ->
-            val ran = ask(http, tmp(), "shop_search", buildJsonObject { put("query", "lamp") })
-            ran.items shouldBe emptyMap()
-            ran.result.getValue("leads").jsonArray.size shouldBe 4
-        }
-    }
-
-    // Codex P2: a city results page is as deep as its listings ("/s-city/lamps/k0" vs "/l/lamp-1/ID-1"); its listings are still read.
-    @Test fun aResultsPageAsDeepAsItsListingsStillGivesItsListings() = runBlocking<Unit> {
-        val resultsPage = "https://market.example.test/s-city/lamps/k0"
-        val links = (1..3).map { "https://market.example.test/l/lamp-$it/ID-$it" }
-        val text = "# Lamps\n\n[Help](https://market.example.test/help)\n" + links.joinToString("\n") { "[Lamp]($it)" }
-        TinyHttp { r ->
-            val urls = Json.parseToJsonElement(r.body).jsonObject.urls()
-            200 to if (urls == listOf(resultsPage)) exa(listOf(page(resultsPage, "Lamps", text)))
-                else exa(urls.map { u -> page(u, "Lamp", "# Lamp\n\n## 20 € VB") })
-        }.use { http ->
-            val ran = ask(http, tmp(), "read_listings", buildJsonObject { put("url", resultsPage) })
-            ran.items.values.map { it.url }.toSet() shouldBe links.toSet()
-        }
-    }
-
-    @Test fun listingsReadFromAResultsPageKeepTheirOwnPriceLinkAndPhotoWhateverTheOrder() = runBlocking<Unit> {
-        imageServer { p -> Regex("/(\\d+)\\.jpg").matchEntire(p)?.let { jpeg(it.groupValues[1]) } }.use { img ->
-        val listing = { n: Int -> "https://market.example.test/l/lamp-$n/ID-$n" }
-        val shuffled = listOf(7, 2, 11, 5, 1, 9, 3, 12, 6, 4, 10, 8)   // 12 links on the page: only the first ten (in page order) are read
-        val resultsPage = "https://market.example.test/s-lamps/k0"
-        val text = "# Lamps\n\n" + shuffled.joinToString("\n") { "[Lamp $it](${listing(it)})" } +
-            "\n[About](https://market.example.test/about)\n[Elsewhere](https://other.example.test/l/x/1)\n[Self](https://market.example.test/s-lamps/k0)"
-        TinyHttp { r ->
-            val urls = Json.parseToJsonElement(r.body).jsonObject.urls()
-            200 to if (urls == listOf(resultsPage)) exa(listOf(page(resultsPage, "Lamps", text)))
-                else exa(urls.reversed().map { u -> val n = Regex("lamp-(\\d+)").find(u)!!.groupValues[1].toInt()
-                    page(u, "Lamp $n", "# Lamp $n\n\n## ${10 + n} € VB\n\nZustand Gut\n\n${"%05d".format(n)} Examplestadt", "${img.base}/$n.jpg") })
-        }.use { http ->
-            val ran = ask(http, tmp(), "read_listings", buildJsonObject { put("url", resultsPage) })
-            http.requests.size shouldBe 2
-            Json.parseToJsonElement(http.requests[0].body).jsonObject.getValue("maxAgeHours").jsonPrimitive.int shouldBe 0
-            Json.parseToJsonElement(http.requests[1].body).jsonObject.urls() shouldBe shuffled.take(10).map(listing)
-            ran.items.size shouldBe 10
-            ran.items.values.forEach { i ->
-                val n = Regex("lamp-(\\d+)").find(i.url!!)!!.groupValues[1].toInt()
-                listOf(i.price, i.title, i.place, i.checked) shouldBe listOf("${10 + n} € VB", "Lamp $n", "${"%05d".format(n)} Examplestadt", now)
-                photoOf(i)!!.contentEquals(jpeg("$n")) shouldBe true
+            // Bullets: the review link is not the listing's destination, one end of a range is not a price, the whole range is.
+            exa(bulletsPage, bulletsText, img.base).use { http ->
+                val ran = ask(http, tmp(), listOf(read(bulletsPage), pick(bulletsPage,
+                    p(1, "Floor lamp Messing 150 cm", "EUR 50,15", url = "https://shop-b.example.test/p/77?iid=2001#UserReviews"),
+                    p(1, "Floor lamp Messing 150 cm", "EUR 50,15"),
+                    p(2, "Floor lamp Schwarz gereinigt", "EUR 19,99"),
+                    p(2, "Floor lamp Schwarz gereinigt", "EUR 19,99 bis EUR 27,99"),
+                    p(3, "Floor lamp Weiß", "EUR 50,15"),               // block 1's price: refused
+                    p(3, "Floor lamp Weiß", "EUR 93,00", url = "https://shop-b.example.test/itm/2003"))))
+                ran.cards() shouldBe setOf(
+                    Card("Floor lamp Messing 150 cm", "EUR 50,15", "https://shop-b.example.test/itm/2001"),
+                    Card("Floor lamp Schwarz gereinigt", "EUR 19,99 bis EUR 27,99", "https://shop-b.example.test/itm/2002"),
+                    Card("Floor lamp Weiß", "EUR 93,00", "https://shop-b.example.test/itm/2003"))
+                ran.results.last().getValue("refused").jsonArray.size shouldBe 3
+                body(http.requests[1]).urls() shouldBe listOf("https://shop-b.example.test/itm/2001", "https://shop-b.example.test/itm/2002", "https://shop-b.example.test/itm/2003")
+                ran.items.values.forEach { photoOf(it)!!.contentEquals(jpeg(it.url!!.substringAfterLast('/'))) shouldBe true }
             }
-        } }
-    }
-
-    @Test fun aResultsPageWithNoListingLinksSendsTheModelToTheApp() = runBlocking<Unit> {
-        val p = "https://market.example.test/s-lamps/k0"
-        TinyHttp { 200 to exa(listOf(page(p, "Lamps", "# Lamps\n\nNothing to click here."))) }.use { http ->
-            val ran = ask(http, tmp(), "read_listings", buildJsonObject { put("url", p) })
-            ran.result.getValue("error").jsonPrimitive.content shouldContain "use the app"
-            ran.items shouldBe emptyMap()
-            http.requests.size shouldBe 1
+            // Link labels: the price must be inside the listing's own label ("30.00 €"), not the copy under it ("€30.00"), and never the other listing's.
+            exa(labelsPage, labelsText, img.base).use { http ->
+                val ran = ask(http, tmp(), listOf(read(labelsPage), pick(labelsPage,
+                    p(1, "Floor lamp linen", "€30.00"),
+                    p(1, "Floor lamp linen", "30.00 €"),
+                    p(2, "Floor lamp oak", "30.00 €"),
+                    p(2, "Floor lamp oak", "45.00 €"))))
+                ran.cards() shouldBe setOf(
+                    Card("Floor lamp linen", "30.00 €", "https://market-c.example.test/items/3001-floor-lamp-linen?referrer=catalog"),
+                    Card("Floor lamp oak", "45.00 €", "https://market-c.example.test/items/3002-floor-lamp-oak?referrer=catalog"))
+            }
+            // No listing has a destination of its own: no blocks, no cards, the model is sent to the app, no photo call.
+            exa(noLinksPage, noLinksText, img.base).use { http ->
+                val ran = ask(http, tmp(), listOf(read(noLinksPage), pick(noLinksPage, p(1, "Floor lamp vintage", "30 € Festpreis"))))
+                ran.results.first().getValue("error").jsonPrimitive.content shouldContain "use the app"
+                ran.items shouldBe emptyMap()
+                http.requests.size shouldBe 1
+            }
         }
     }
 
-    @Test fun theToolsAreOfferedOnlyWhenTheSelectedSearchIsExaWithAKey() = runBlocking<Unit> {
-        TinyHttp { 200 to exa(emptyList()) }.use { http ->
-            val shop = setOf("shop_search", "read_listings")
-            shop.all { it in ask(http, tmp(), "shop_search", buildJsonObject { put("query", "x") }).toolsOffered } shouldBe true
+    @Test fun theToolIsOfferedOnlyWhenTheSelectedSearchIsExaWithAKey() = runBlocking<Unit> {
+        TinyHttp { 200 to """{"results":[]}""" }.use { http ->
+            val offered = ask(http, tmp(), listOf(read(headingsPage))).toolsOffered
+            (READ_LISTINGS in offered) shouldBe true
+            offered.none { it == "shop_search" } shouldBe true
             for (r in listOf(route(SearchProvider.TAVILY, "k"), route(SearchProvider.NATIVE, null), route(SearchProvider.EXA, "  ")))
-                ask(http, tmp(), "shop_search", buildJsonObject { put("query", "x") }, r).toolsOffered.none { it in shop } shouldBe true
+                (READ_LISTINGS in ask(http, tmp(), listOf(read(headingsPage)), r).toolsOffered) shouldBe false
         }
     }
 
-    // The card's last line: a web find says where it was read, in what shape and place, and (only if read fresh) when; an app find says its app.
-    @Test fun aWebCardsSourceLineNamesSourceConditionPlaceAndCheckTime() {
+    // The card's last line: a web find says where it was read and (only if read fresh) when; an app find says its app.
+    @Test fun aWebCardsSourceLineNamesSourceAndCheckTime() {
         val zone = java.time.ZoneId.of("UTC")
-        val web = ItemFact("w", "Lamp", url = "https://market.example.test/l/1", source = "market.example.test", condition = "Gut", place = "12345 Examplestadt", checked = 1_700_000_000_000L)
-        com.misura.phone.screen.itemSourceLine(web, zone) shouldBe "market.example.test · Gut · 12345 Examplestadt · checked 22:13"
-        com.misura.phone.screen.itemSourceLine(web.copy(condition = null, place = null, checked = null), zone) shouldBe "market.example.test"
+        val web = ItemFact("w", "Lamp", url = "https://market.example.test/l/1", source = "market.example.test", checked = 1_700_000_000_000L)
+        com.misura.phone.screen.itemSourceLine(web, zone) shouldBe "market.example.test · checked 22:13"
+        com.misura.phone.screen.itemSourceLine(web.copy(checked = null), zone) shouldBe "market.example.test"
         com.misura.phone.screen.itemSourceLine(ItemFact("a", "Jacket", app = "Fixture app", pkg = "com.example.shop"), zone) shouldBe "Fixture app"
     }
 }

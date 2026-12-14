@@ -17,6 +17,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -174,6 +175,9 @@ class Agent(
     /** Opens an https page for the user (a web card's tap); throws when it can't. */
     private val openUrl: (String) -> Unit = { error("no url opener") },
 ) {
+    private val _cantOpen = kotlinx.coroutines.flow.MutableStateFlow<Map<String, String>>(emptyMap())
+    /** Web cards whose last tap could not open their page, by item id, with why (shown on the card until a tap opens it). */
+    val cantOpen: kotlinx.coroutines.flow.StateFlow<Map<String, String>> = _cantOpen
     /** Sends the model was already told about: the controller and the open screen can both report one. In memory, so after a restart the screen's report still gets a list going again. */
     private val told: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val toolList = tools + listOfNotNull(drafter?.let { d -> object : Tool {
@@ -391,8 +395,11 @@ class Agent(
         // A web find opens its own page, ahead of the session's queue (a running hand never holds the tap) and without a model turn.
         val url = item.url
         if (url != null && item.pkg == null) return scope.launch {
-            // ponytail: a page no app will open does nothing (every browser blocked); never fail(): its Try again and cleared approvals belong to the task (Codex P2).
-            runCatching { openUrl(url) }
+            // A page no app will open says so on its own card, which stays tappable: the next tap tries the page again. Never fail(): its Try
+            // again reruns the task and clears its approvals (Codex P2); never silent either (Codex re-check, 14 Dec).
+            val why = try { openUrl(url); null } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { (e as? SecurityException)?.message?.takeIf { it.isNotBlank() }?.take(120) ?: "no app opened it" }
+            _cantOpen.update { if (why == null) it - item.id else it + (item.id to why) }
         }
         return openApp(sessionId, item)
     }

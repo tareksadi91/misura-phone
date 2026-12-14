@@ -187,6 +187,8 @@ class VoiceService : Service() {
             val from = SystemClock.elapsedRealtime()
             val frame = ByteArray(VOICE_RATE / 10 * 2)
             var off = 0; var onHeadset = false
+            // Once a second (every 5 s after the first minute), word-free: frames read, handed to the link, dropped off the headset, paused; loudest level.
+            val stat = MicStat(from) { log(it) }
             // While a socket is being replaced: since when, how many tries, when the next one goes.
             var downSince = 0L; var tries = 0; var nextTry = 0L
             while (true) {
@@ -214,14 +216,16 @@ class VoiceService : Service() {
                 if (downSince == 0L && link != null && !paused && out.idle && !link.busy && System.currentTimeMillis() - maxOf(link.lastActivity, resumedAt) > QUIET_MS) return "quiet"
                 val k = mic.read(frame, 0, frame.size)
                 if (k <= 0) return "microphone $k"
+                stat.tick(SystemClock.elapsedRealtime())
                 stopWhy?.let { return it }
                 // While the line is down the owner's words go nowhere: five seconds of old speech must not start the new socket.
                 val feed = if (downSince == 0L) link else null
                 // Paused: silence keeps the link's clock going; the owner's words while another app speaks are not sent, and the mic may be off the headset meanwhile.
-                if (paused) { off = 0; feed?.mic(ByteArray(k)); continue }
+                if (paused) { off = 0; stat.paused++; feed?.mic(ByteArray(k)); continue }
                 // At the start and the end the microphone falls back to the phone's own for a moment: that audio is dropped.
-                if (!linked || mic.routedDevice?.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO) { if (++off > if (onHeadset) 20 else 50) return "headset microphone not in use"; continue }
+                if (!linked || mic.routedDevice?.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO) { stat.off++; if (++off > if (onHeadset) 20 else 50) return "headset microphone not in use"; continue }
                 onHeadset = true; off = 0
+                stat.frame(frame, k, fedToLink = feed != null)
                 feed?.mic(frame.copyOf(k))
             }
         } finally {

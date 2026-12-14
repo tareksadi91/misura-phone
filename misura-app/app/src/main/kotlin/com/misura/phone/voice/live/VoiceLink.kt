@@ -23,6 +23,10 @@ internal class VoiceLink(
     private var ready = false
     private var closed = false
     private val early = ArrayDeque<ByteArray>()
+    private val born = System.nanoTime()
+    private val voiced = HashSet<String>()
+    /** One word-free line per provider event, with ms since this link began (13 Dec walk: 29 s of silence after "ready" left no trace). */
+    private fun mark(what: String) = onStep("t=${(System.nanoTime() - born) / 1_000_000} $what")
     private val desk = deskFor(object : VoiceSpeaker {
         override fun reply(callId: String, text: String) = send { codec.result(callId, text) }
         override fun tell(text: String) = send { codec.tell(text) }
@@ -45,6 +49,7 @@ internal class VoiceLink(
 
     fun message(text: String) {
         val events = synchronized(lock) { if (closed) return; codec.parse(text).also { for (m in codec.due()) socket?.send(m) } }
+        for (e in events) timing(e)
         for (e in events) when (e) {
             is VoiceEvent.Ready -> synchronized(lock) { if (!ready && !closed) {
                 ready = true; onStep("ready"); early.forEach { socket?.send(codec.audio(it)) }; early.clear()
@@ -54,9 +59,28 @@ internal class VoiceLink(
             is VoiceEvent.Audio -> { lastActivity = System.currentTimeMillis(); if (!isClosed()) out.play(e.itemId, e.pcm) }
             is VoiceEvent.Interrupted -> { val cut = out.interrupt(); if (cut.isNotEmpty()) { onStep("talked over"); desk.talkedOver(cut.keys); cut.forEach { (id, ms) -> send { codec.interrupted(id, ms) } } } }
             is VoiceEvent.Failed -> { onStep("provider: ${e.code}"); if (FATAL.containsMatchIn(e.code)) synchronized(lock) { end("service ${e.code}") } }
-            else -> { if (e !is VoiceEvent.SpeechDone) lastActivity = System.currentTimeMillis(); desk.on(e) }
+            // A Status is the log's only: it must not keep a quiet conversation open (Codex P2).
+            else -> { if (e !is VoiceEvent.SpeechDone && e !is VoiceEvent.Status) lastActivity = System.currentTimeMillis(); desk.on(e) }
         }
     }
+    private fun timing(e: VoiceEvent) = when (e) {
+        is VoiceEvent.Ready -> mark("ready")
+        is VoiceEvent.SpeechStarted -> mark("speech started")
+        is VoiceEvent.SpeechStopped -> mark("speech stopped")
+        is VoiceEvent.Heard -> if (e.final) mark("heard ${e.text.length} chars") else Unit
+        is VoiceEvent.Said -> mark("said ${e.text.length} chars")
+        is VoiceEvent.SpeechDone -> mark("speech done")
+        is VoiceEvent.HandOver -> mark("hand-over call words=${if (e.words == null) "transcript" else "model"}")
+        is VoiceEvent.Cancelled -> mark("cancelled ${e.callIds.size}")
+        is VoiceEvent.Answer -> mark("answer")
+        is VoiceEvent.Failed -> mark("failed")
+        is VoiceEvent.Status -> mark(e.what)
+        // Every speech start is an Interrupted here; only a real cut is news, and that one logs "talked over" below (Codex P3).
+        is VoiceEvent.Interrupted -> Unit
+        // The first audio of each spoken item: when the owner could first hear something.
+        is VoiceEvent.Audio -> if (voiced.add(e.itemId)) mark("first audio") else Unit
+    }
+
     /** The provider took the setup. */
     val isReady get() = synchronized(lock) { ready }
     /** Over, by either side: a socket failure after this is the conversation ending, not a drop. */

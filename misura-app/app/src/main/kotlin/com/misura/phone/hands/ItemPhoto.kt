@@ -210,38 +210,54 @@ fun stillShows(root: UiNode, bounds: IntArray, words: String): Boolean {
 }
 
 /** The price as the tile spells it: the model's words, or the same amount with comma and point swapped ("53.00 €" for a shown
- *  "53,00 €": the model rewrites the separator, Vinted 12 Dec). Null = not on the tile. onTile's digit guard still keeps 153,00 € apart. */
+ *  "53,00 €": the model rewrites the separator, Vinted 12 Dec). Null = not on the tile. A whole amount only (see [priceIn]). */
 fun priceOnTile(root: UiNode, tile: IntArray, price: String, also: String = ""): String? = priceIn(tileAll(root, tile, also), price)
 
 /** True when [what] is in the words shown inside [tile] (see [wordsIn]). [also] = the words of the element the model pointed at: it is the thing even when its label sits outside the tile (Kleinanzeigen, 11 Dec). */
 fun onTile(root: UiNode, tile: IntArray, what: String, also: String = ""): Boolean = wordsIn(tileAll(root, tile, also), what)
 
-private fun tileAll(root: UiNode, tile: IntArray, also: String) = (tileWords(root, tile) + also).joinToString(" ")
+/** The tile's fields one per line: a line is a boundary a price never crosses (a title's "3" and a price's "149 €" are not "3 149 €"). */
+private fun tileAll(root: UiNode, tile: IntArray, also: String) = (tileWords(root, tile) + also).joinToString("\n")
 
-/** The same price rule on any text (a tile's words, a web results block): [price] as written or with comma and point swapped; null = not there.
- *  [keep] can still turn down one occurrence by what is right before and after it (normalised). */
+/** [what] in [text], lowercase and spaces (line breaks too) collapsed, not glued to a digit: "Ear 3" is not in "Ear 35", "20,00 €" is not
+ *  in "120,00 €" (Codex P2). For titles and words; no amount grouping here (a title may end in a number). Prices go through [priceIn]. */
+fun wordsIn(text: String, what: String): Boolean = matches(norm(text), norm(what)) { all, from, end ->
+    val before = all.getOrNull(from - 1); val after = all.getOrNull(end)
+    // Not glued to a digit on the left (also not "1.20" or "1,20" with its first part cut), nor to a digit on the right.
+    (before == null || !(before.isDigit() || (before == '.' || before == ',') && all.getOrNull(from - 2)?.isDigit() == true)) && (after == null || !after.isDigit())
+}
+
+/**
+ * The price rule on any text (a tile's fields, a web results block): [price] as written or with comma and point swapped, as a whole amount
+ * within ONE line of [text] (lines are fields or page lines; nothing groups across them); null = not there. [keep] can still turn down one
+ * occurrence by what is right before and after it (normalised).
+ */
 fun priceIn(text: String, price: String, keep: (before: String, after: String) -> Boolean = { _, _ -> true }): String? {
-    if (wordsIn(text, price, keep)) return price
+    val lines = text.lines().map(::norm).filter { it.isNotEmpty() }.joinToString("\n")
+    fun has(p: String) = matches(lines, norm(p)) { all, from, end -> wholeAmount(all, from, end) && keep(all.substring(0, from), all.substring(end)) }
+    if (has(price)) return price
     val swapped = price.map { when (it) { '.' -> ','; ',' -> '.'; else -> it } }.joinToString("")
-    return swapped.takeIf { it != price && wordsIn(text, it, keep) }
+    return swapped.takeIf { it != price && has(it) }
 }
 
 private val GROUP = Regex(" \\d{3}(?!\\d)")
 
-/** [what] in [text], lowercase and spaces collapsed, as a whole token: "20,00 €" is not in "120,00 €" (Codex P2). */
-fun wordsIn(text: String, what: String, keep: (before: String, after: String) -> Boolean = { _, _ -> true }): Boolean {
-    val want = norm(what); val all = norm(text)
+/** A whole amount (Codex P2, 14 Dec): on neither side a digit, a decimal or grouping separator with a digit beyond it ("19" of "19,99",
+ *  "299,99" of "1.299,99"), nor a space-grouped part ("299,99" of "1 299,99"; a space then three digits). Spaces only: a line break is a boundary. */
+private fun wholeAmount(all: String, from: Int, end: Int): Boolean {
+    val want = all.substring(from, end); val before = all.getOrNull(from - 1); val after = all.getOrNull(end)
+    val prevDigit = all.getOrNull(from - 2)?.isDigit() == true
+    val leftOk = before == null || !(before.isDigit() || (before == '.' || before == ',') && prevDigit || before == ' ' && prevDigit && GROUP.matchesAt(" $want", 0))
+    val rightOk = after == null || !(after.isDigit() || (after == '.' || after == ',') && all.getOrNull(end + 1)?.isDigit() == true ||
+        after == ' ' && want.last().isDigit() && GROUP.matchesAt(all, end))
+    return leftOk && rightOk
+}
+
+private inline fun matches(all: String, want: String, ok: (all: String, from: Int, end: Int) -> Boolean): Boolean {
     if (want.isEmpty()) return false
     var from = all.indexOf(want)
     while (from >= 0) {
-        val before = all.getOrNull(from - 1); val end = from + want.length; val after = all.getOrNull(end)
-        // A whole amount only (Codex P2, 14 Dec): on neither side a digit, nor a decimal or grouping separator with a digit beyond it
-        // ("19" of "19,99", "299,99" of "1.299,99"), nor a space-grouped part ("299,99" of "1 299,99", "1" of "1 299": a space then three digits).
-        val prevDigit = all.getOrNull(from - 2)?.isDigit() == true
-        val leftOk = before == null || !(before.isDigit() || (before == '.' || before == ',') && prevDigit || before == ' ' && prevDigit && GROUP.matchesAt(" $want", 0))
-        val rightOk = after == null || !(after.isDigit() || (after == '.' || after == ',') && all.getOrNull(end + 1)?.isDigit() == true ||
-            after == ' ' && want.last().isDigit() && GROUP.matchesAt(all, end))
-        if (leftOk && rightOk && keep(all.substring(0, from), all.substring(end))) return true
+        if (ok(all, from, from + want.length)) return true
         from = all.indexOf(want, from + 1)
     }
     return false

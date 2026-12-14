@@ -153,10 +153,11 @@ fun ItemCard(i: ItemFact, isPick: Boolean, photo: Boolean = i.photo != null, can
     }
     Column(Modifier.padding(horizontal = 6.u).padding(bottom = 6.u), verticalArrangement = Arrangement.spacedBy(3.u)) {
         Text(i.title, style = T.who, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.u)) {
+        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.u)) {
             if (isPick) PickTag()
-            // Same vertical padding as PickTag, so the row is as tall with or without it.
-            Text(i.price ?: if (i.url != null && i.pkg == null) "No price shown" else "", style = T.src.copy(color = M.text), maxLines = 1, modifier = Modifier.padding(vertical = 1.u))
+            // Same vertical padding as PickTag, so the row is as tall with or without it. A long price (a web range) wraps beside PICK, never cut (Codex re-check, 14 Dec).
+            Text(i.price ?: if (i.url != null && i.pkg == null) "No price shown" else "", style = T.src.copy(color = M.text),
+                modifier = Modifier.weight(1f).padding(vertical = 1.u))
         }
         // A web page that would not open says so here; the card stays the tap target, and the next tap tries the page again.
         Text(cantOpen?.let(::cantOpenLine) ?: i.detail.orEmpty(), style = T.msg, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)

@@ -233,10 +233,15 @@ fun NoteEditor(key: String, initial: String, existing: Boolean, onBack: () -> Un
     val words = field.text.trim()
     val length = words.length
     val over = length > NOTE_MAX
-    fun run(failure: String, work: suspend () -> Boolean) {
+    // [leave] false for Delete: the pane sees the note gone and goes back itself (a second back would pass the list).
+    fun run(failure: String, leave: Boolean = true, work: suspend () -> Boolean) {
         if (busy) return
         busy = true; problem = null
-        scope.launch { try { if (work()) onBack() else problem = failure } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { problem = failure } finally { busy = false } }
+        // Only the store's answer decides "not saved"; leaving the screen afterwards is not part of the save.
+        scope.launch {
+            val ok = try { work() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false } finally { busy = false }
+            if (!ok) problem = failure else if (leave) onBack()
+        }
     }
     // Reads the live text (not the values above): the system Back handler may hold an older lambda than the last frame.
     fun finish() {
@@ -254,7 +259,7 @@ fun NoteEditor(key: String, initial: String, existing: Boolean, onBack: () -> Un
     LaunchedEffect(Unit) { runCatching { focus.requestFocus(); keyboard?.show() } }
     Column(Modifier.fillMaxSize()) {
         NavLine("Notes", if (existing) "Delete" else "typed · now", 0, onBack = { finish() }, onSteps = {}, Modifier.padding(horizontal = M.gutter - M.m),
-            onWords = if (existing) ({ run("Not deleted. Try again.") { onDelete() } }) else null)
+            onWords = if (existing) ({ run("Not deleted. Try again.", leave = false) { onDelete() } }) else null)
         // The words fill the screen and scroll inside it; locked while a save is out.
         Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = M.gutter - M.m, vertical = 8.dp)) {
             if (field.text.isEmpty()) Text(NOTE_PLACEHOLDER, style = ST.said, color = M.text2)

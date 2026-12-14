@@ -258,7 +258,7 @@ class NotesScreenTest {
 
     @Test fun typingIsIgnoredWhileSaving() {
         val gate = kotlinx.coroutines.CompletableDeferred<Boolean>()
-        rule.setContent { MisuraSurface { NoteEditor("a", "Words", true, onBack = {}, onSave = { gate.await() }, onDelete = { true }) } }
+        rule.setContent { MisuraSurface { NoteEditor("a", "Words", true, onBack = {}, onSave = { _, _ -> if (gate.await()) SaveResult.SAVED else SaveResult.FAILED }, onDelete = { true }) } }
         rule.onNode(hasSetTextAction()).performTextReplacement("Words!")
         rule.onNodeWithText("Done").performClick()
         rule.onNode(hasSetTextAction()).performTextInput(" more")
@@ -268,7 +268,7 @@ class NotesScreenTest {
 
     @Test fun aLongNoteStillShowsTheErrorAndDone() {
         val long = (1..40).joinToString("\n") { "line number $it" } // 40 lines, over 400 characters
-        rule.setContent { MisuraSurface { NoteEditor("a", long, true, onBack = {}, onSave = { true }, onDelete = { true }) } }
+        rule.setContent { MisuraSurface { NoteEditor("a", long, true, onBack = {}, onSave = { _, _ -> SaveResult.SAVED }, onDelete = { true }) } }
         rule.onNodeWithText("Done").assertIsDisplayed()
         rule.onNodeWithText("Delete").assertIsDisplayed()
         rule.onNode(hasText("over the $NOTE_MAX limit", substring = true)).assertIsDisplayed()
@@ -363,29 +363,30 @@ class NotesScreenTest {
         assertTrue(exported.single().contains("Added by voice") && !exported.single().contains("Old note"))
     }
 
-    /** Codex P2: the Home gesture or a task notification leaves Notes (Home resets the stack) while an editor holds words; Home keeps the draft, as this stand-in does. */
-    @Test fun aDraftSurvivesLeavingNotesAndComingBack() {
+    /** Words that cannot be saved when Notes is left (over the limit here) wait in the one slot Home holds; Notes reopens on the editor with them and says so. */
+    @Test fun unsavableWordsComeBackInTheEditorAfterLeavingNotes() {
         seed(Triple("Draft target", "typed", null))
+        val long = "x".repeat(NOTE_MAX + 1)
         val restoration = StateRestorationTester(rule)
         restoration.setContent {
             MisuraSurface {
                 var nav by rememberSaveable(stateSaver = NavSaver) { mutableStateOf(Nav()) }
-                val drafts = rememberNoteDrafts()          // Home's, not the pane's: it outlives the pane
+                val unsaved = rememberUnsavedNote()          // Home's, not the pane's: it outlives the pane
                 if (nav.top == Screen.Root) Column { Text("Home"); Text("Notes ›", Modifier.clickable { nav = nav.open(Screen.Notes) }) }
-                else Column { Text("Leave", Modifier.clickable { nav = Nav() }); NotesPane(nav, { nav = it }, { nav = Nav() }, notebook, "", now, { null }, {}, drafts = drafts) }
+                else Column { Text("Leave", Modifier.clickable { nav = Nav() }); NotesPane(nav, { nav = it }, { nav = Nav() }, notebook, "", now, { null }, {}, unsaved = unsaved) }
             }
         }
         rule.onNodeWithText("Notes ›").performClick()
         rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("Draft target").assertExists() }.isSuccess }
         rule.onNodeWithText("Draft target").performClick()
-        rule.onNode(hasSetTextAction()).performTextReplacement("Half a thought")
+        rule.onNode(hasSetTextAction()).performTextReplacement(long)
         rule.onNodeWithText("Leave").performClick()                    // what the Home gesture or a notification does to the stack
+        rule.waitForIdle(); Thread.sleep(300)
+        assertEquals("Draft target", runBlocking { notebook.all()!!.single().text })   // nothing was written, nothing overwritten
         rule.onNodeWithText("Notes ›").performClick()
-        rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("Draft target").assertExists() }.isSuccess }
-        rule.onNodeWithText("Draft target").performClick()
-        rule.onNode(hasSetTextAction()).assertTextEquals("Half a thought")
-        restoration.emulateSavedInstanceStateRestore()                  // and the draft is part of the saved state
-        rule.waitUntil(5_000) { runCatching { rule.onNode(hasSetTextAction()).assertTextEquals("Half a thought") }.isSuccess }
+        rule.waitUntil(5_000) { runCatching { rule.onNode(hasSetTextAction()).assertTextEquals(long) }.isSuccess }   // straight into the editor, words kept
+        restoration.emulateSavedInstanceStateRestore()
+        rule.waitUntil(5_000) { runCatching { rule.onNode(hasSetTextAction()).assertTextEquals(long) }.isSuccess }
     }
 
     /** Codex 2nd P1: a resume re-reads the store while an editor is open; Back with nothing typed must not write the old words over a voice edit. */

@@ -246,18 +246,48 @@ class HomeNotesTest {
         assertTrue(runBlocking { notebook.all()!!.isEmpty() })
     }
 
-    @Test fun anEditMadeElsewhereIsNeverOverwrittenUnseen() {
+    private val homeTap = androidx.compose.runtime.mutableLongStateOf(0L)
+    private fun openWithHomeTap() {
+        val store = Store(); val agent = Agent(store, brain, emptyList(), System::currentTimeMillis, scope)
+        rule.setContent { HomeScreen(agent, store, null, null, homeTap = homeTap.longValue, notebook = notebook, referenceStatus = { refs }) }
+        rule.onNodeWithText("Notes ›").performClick()
+    }
+    private fun texts() = runBlocking { notebook.all()!!.map { it.text } }
+
+    @Test fun theHomeGestureMidDraftSavesTheNote() {
+        openWithHomeTap(); waitFor("Search notes"); pencil()
+        type("Written, then Home")
+        homeTap.longValue = 1                                                   // the launcher Home gesture
+        rule.waitUntil(30_000) { texts() == listOf("Written, then Home") }
+        assertEquals("typed", runBlocking { notebook.all()!!.single().origin })
+    }
+
+    @Test fun theHomeGestureMidEditSavesTheEdit() {
+        runBlocking { notebook.add("Before", "typed", null) }
+        openWithHomeTap(); waitFor("Before"); rule.onNodeWithText("Before").performClick(); waitFor("Done")
+        type("After")
+        homeTap.longValue = 1
+        rule.waitUntil(30_000) { texts() == listOf("After") }
+    }
+
+    @Test fun aVoiceEditWhileTheEditorIsOpenKeepsBothVersions() {
         runBlocking { notebook.add("Original", "typed", null) }
         open(); waitFor("Original"); rule.onNodeWithText("Original").performClick(); waitFor("Done")
         runBlocking { notebook.edit(notebook.all()!!.single().id, "Voice edit") }   // by voice, while the editor is open
         type("Typed edit")
         rule.onNodeWithText("Done").performClick()
-        waitFor("This note changed meanwhile. Your words are kept here.")
-        rule.onNode(hasSetTextAction()).assertTextEquals("Typed edit")
-        assertEquals("Voice edit", runBlocking { notebook.all()!!.single().text })
-        rule.onNodeWithText("Done").performClick()                                  // told once: the next Done is a knowing one
-        waitFor("Typed edit")
-        assertEquals("Typed edit", runBlocking { notebook.all()!!.single().text })
+        waitFor("The note changed meanwhile; your version is saved as its own note.")
+        assertEquals(setOf("Voice edit", "Typed edit"), texts().toSet())          // nothing overwritten
+        assertEquals(2, texts().size)
+    }
+
+    @Test fun aNoteDeletedElsewhereIsSavedAsANewOneOnDone() {
+        runBlocking { notebook.add("Original", "typed", null) }
+        open(); waitFor("Original"); rule.onNodeWithText("Original").performClick(); waitFor("Done")
+        type("Kept words")
+        runBlocking { notebook.delete(notebook.all()!!.single().id) }
+        rule.onNodeWithText("Done").performClick()
+        rule.waitUntil(30_000) { texts() == listOf("Kept words") }
     }
 
     @Test fun noNotebookNoLink() {

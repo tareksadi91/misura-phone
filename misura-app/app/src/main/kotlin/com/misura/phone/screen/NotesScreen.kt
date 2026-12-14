@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -134,15 +135,26 @@ fun shareNotes(context: Context, markdown: String) {
 const val NOTE_EMPTY_SAY = "Empty note: delete it with Delete, or type something."
 const val NOTE_NOT_SAVED = "Not saved. Try again."
 const val NOTE_PLACEHOLDER = "Write a note…"
-const val NOTE_CHANGED = "This note changed meanwhile. Your words are kept here."
+const val NOTE_FORKED = "The note changed meanwhile; your version is saved as its own note."
+const val NOTE_UNSAVED = "Not saved yet."
 
-/** The one draft being written, kept in Home's saved state: [key] = the note's id ("new" for a new one, "" = none), its [text] and the [baseline] it started from. */
-class NoteDrafts internal constructor(private val k: MutableState<String>, private val t: MutableState<String>, private val b: MutableState<String>) {
-    val key get() = k.value; val text get() = t.value; val baseline get() = b.value
-    fun set(key: String, text: String, baseline: String) { k.value = key; t.value = text; b.value = baseline }
-    fun clear() = set("", "", "")
+/** What an editor saved by leaving ("‹ Notes", Done, Back, the Home gesture, a notification): see [Notebook.Edited]. */
+enum class SaveResult { SAVED, FORKED, FAILED }
+
+/**
+ * The one slot for words that could not be saved when the owner left the editor any other way than Done / Back (the Home gesture, a notification):
+ * over the limit, or the store did not confirm. Kept in Home's saved state; Notes reopens on the editor with these words and "Not saved yet." and empties it.
+ * [key] = the note's id, "new" for a new note, "" = nothing.
+ */
+class UnsavedNote internal constructor(private val k: MutableState<String>, private val t: MutableState<String>, private val b: MutableState<String>) {
+    val key get() = k.value
+    fun keep(key: String, text: String, baseline: String) { k.value = key; t.value = text; b.value = baseline }
+    /** (text, baseline) when the slot holds [key]'s words; empties the slot. */
+    fun take(key: String): Pair<String, String>? = if (k.value == key && key.isNotEmpty()) (t.value to b.value).also { keep("", "", "") } else null
+    fun text() = t.value; fun baseline() = b.value
+    fun clear() = keep("", "", "")
 }
-@Composable fun rememberNoteDrafts() = NoteDrafts(rememberSaveable { mutableStateOf("") }, rememberSaveable { mutableStateOf("") }, rememberSaveable { mutableStateOf("") })
+@Composable fun rememberUnsavedNote() = UnsavedNote(rememberSaveable { mutableStateOf("") }, rememberSaveable { mutableStateOf("") }, rememberSaveable { mutableStateOf("") })
 
 /**
  * The Notes screens, shown on Home while the nav stack's top is [Screen.Notes] (the list), [Screen.Note] (one note open) or [Screen.NewNote]
@@ -152,11 +164,13 @@ class NoteDrafts internal constructor(private val k: MutableState<String>, priva
  */
 @Composable
 fun NotesPane(nav: Nav, onNav: (Nav) -> Unit, onHome: () -> Unit, notebook: Notebook, query: String, now: Long, refStatus: () -> RefStatus?, onExport: (String) -> Unit, modifier: Modifier = Modifier,
-    zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault(), drafts: NoteDrafts = rememberNoteDrafts()) {
+    zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault(), unsaved: UnsavedNote = rememberUnsavedNote()) {
     var loaded by remember { mutableStateOf(false) }
     var notes by remember { mutableStateOf<List<Note>?>(emptyList()) }
     var status by remember { mutableStateOf<RefStatus?>(null) }
     var line by remember { mutableStateOf<String?>(null) }
+    // Said on the list after a save that was kept as its own note; cleared when an editor opens.
+    var notice by remember { mutableStateOf<String?>(null) }
     val top = nav.top
     // The activity can outlive a lock or a trip to another app while the notebook changes (a note saved or deleted by voice): after each resume
     // the store is read again, whatever screen of Notes is open (final review P2).
@@ -177,24 +191,49 @@ fun NotesPane(nav: Nav, onNav: (Nav) -> Unit, onHome: () -> Unit, notebook: Note
     }
     val scope = rememberCoroutineScope()
     fun back() { nav.back()?.let(onNav) ?: onHome() }
+    LaunchedEffect(top != Screen.Notes) { if (top != Screen.Notes) notice = null }
+    // One write path for both editors; [id] "new" = a note not yet in the store. A note changed or deleted meanwhile is never overwritten: the words become a note of their own.
+    suspend fun save(id: String, text: String, baseline: String): SaveResult {
+        val r = withContext(Dispatchers.IO) { if (id == "new") notebook.add(text, "typed", null)?.let { Notebook.Edited.SAVED } else notebook.editOrFork(id, baseline, text) }
+        if (r == null) return SaveResult.FAILED
+        notes = withContext(Dispatchers.IO) { notebook.all() }
+        if (r == Notebook.Edited.FORKED) notice = NOTE_FORKED
+        return if (r == Notebook.Edited.FORKED) SaveResult.FORKED else SaveResult.SAVED
+    }
+    // The editor was left without Done / Back (the Home gesture, a notification): it saves what differs from its start on its own, in a scope that outlives this
+    // screen; words that cannot be saved (over the limit, the store did not confirm) go to the one unsaved slot, never lost.
+    fun leaveSave(key: String, words: String, baseline: String) {
+        @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+        kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
+            val ok = words.length <= NOTE_MAX && try {
+                if (key == "new") notebook.add(words, "typed", null) != null else notebook.editOrFork(key, baseline, words) != null
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
+            if (!ok) unsaved.keep(key, words, baseline)
+        }
+    }
+    // Back on Notes with words that could not be saved: the editor with those words (the note, or a new one if it is gone).
+    LaunchedEffect(loaded, top == Screen.Notes, unsaved.key) {
+        if (!loaded || top != Screen.Notes || unsaved.key.isEmpty()) return@LaunchedEffect
+        val k = unsaved.key
+        onNav(nav.open(if (k == "new" || notes?.none { it.id == k } == true) Screen.NewNote else Screen.Note(k)))
+    }
     Column(modifier) {
         if (top is Screen.Note) {
             val note = notes?.firstOrNull { it.id == top.id }
             // The note is gone (deleted on the phone, or the list could not be read): back to the list rather than an empty editor.
             LaunchedEffect(loaded, note == null) { if (loaded && note == null) back() }
-            if (note != null) NoteEditor(key = note.id, initial = note.text, existing = true, onBack = ::back, drafts = drafts,
-                current = { withContext(Dispatchers.IO) { notebook.all()?.firstOrNull { it.id == note.id }?.text } },
-                onSave = { text -> withContext(Dispatchers.IO) { notebook.edit(note.id, text) }.also { ok -> if (ok) notes = withContext(Dispatchers.IO) { notebook.all() } } },
+            if (note != null) NoteEditor(key = note.id, initial = note.text, existing = true, onBack = ::back, unsaved = unsaved, onLeave = ::leaveSave,
+                onSave = { text, baseline -> save(note.id, text, baseline) },
                 // A deleted note is gone from the list, and the effect above takes you back to it.
                 onDelete = { withContext(Dispatchers.IO) { notebook.delete(note.id) }.also { ok -> if (ok) notes = withContext(Dispatchers.IO) { notebook.all() } } })
         } else if (top == Screen.NewNote) {
             // Typed by hand: origin "typed", no project.
-            NoteEditor(key = "new", initial = "", existing = false, onBack = ::back, drafts = drafts,
-                onSave = { text -> withContext(Dispatchers.IO) { notebook.add(text, "typed", null) != null }.also { ok -> if (ok) notes = withContext(Dispatchers.IO) { notebook.all() } } },
+            NoteEditor(key = "new", initial = "", existing = false, onBack = ::back, unsaved = unsaved, onLeave = ::leaveSave,
+                onSave = { text, _ -> save("new", text, "") },
                 onDelete = { true })
         } else {
             NavLine("Home", "Notes", 0, onBack = ::back, onSteps = {}, Modifier.padding(horizontal = M.gutter - M.m), title = true)
-            if (loaded) NotesList(notes, query, status?.let { referencesLine(it, now) }, line, now, zone, locale,
+            if (loaded) NotesList(notes, query, status?.let { referencesLine(it, now) }, line ?: notice, now, zone, locale,
                 onOpen = { onNav(nav.open(Screen.Note(it.id))) },
                 onRemove = { n ->
                     // A failed delete throws: the line springs back, and says so.
@@ -237,18 +276,26 @@ fun NotesList(notes: List<Note>?, query: String, references: String?, note: Stri
  * A new note left blank saves nothing. [key] ties the draft to the saved state (rotation, process restore). [onBack] = back to the list.
  */
 @Composable
-fun NoteEditor(key: String, initial: String, existing: Boolean, onBack: () -> Unit, onSave: suspend (String) -> Boolean, onDelete: suspend () -> Boolean,
-    drafts: NoteDrafts = rememberNoteDrafts(), /** The note's words in the store right now (null = not known / a new note), to see whether it changed while this editor was open. */ current: suspend () -> String? = { null }) {
-    // The draft lives in Home's state ([drafts]), so leaving Notes (the Home gesture, a task notification) and rotation keep the words. [baseline] = what the
-    // note said when this editor opened (it survives a resume that re-reads the store): only a difference from it is ever written.
-    var baseline by remember(key) { mutableStateOf(if (drafts.key == key) drafts.baseline else initial) }
-    var field by remember(key) { mutableStateOf((if (drafts.key == key) drafts.text else initial).let { TextFieldValue(it, TextRange(it.length)) }) }
-    var problem by remember { mutableStateOf<String?>(null) }
+fun NoteEditor(key: String, initial: String, existing: Boolean, onBack: () -> Unit, onSave: suspend (text: String, baseline: String) -> SaveResult, onDelete: suspend () -> Boolean,
+    unsaved: UnsavedNote = rememberUnsavedNote(), /** Called when the editor is left without Done / Back (see the pane's leaveSave). */ onLeave: (key: String, words: String, baseline: String) -> Unit = { _, _, _ -> }) {
+    // Words that could not be saved on an earlier leave come back first, with the start they belonged to. [baseline] = what the note said when the editor
+    // opened (kept for rotation and restore, never reset): only a difference from it is written, and the store checks it again under its lock.
+    val taken = remember(key) { unsaved.take(key) }
+    val baseline by rememberSaveable(key) { mutableStateOf(taken?.second ?: initial) }
+    var field by rememberSaveable(key, stateSaver = TextFieldValue.Saver) { mutableStateOf((taken?.first ?: initial).let { TextFieldValue(it, TextRange(it.length)) }) }
+    var problem by remember { mutableStateOf<String?>(if (taken != null) NOTE_UNSAVED else null) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     // Set when a save is confirmed; the effect below leaves on the main thread (a coroutine that comes back from the store may resume anywhere in tests).
     var leaving by remember { mutableStateOf(false) }
-    LaunchedEffect(leaving) { if (leaving) { drafts.clear(); onBack() } }
+    val exit = remember { booleanArrayOf(false) }      // [0] = left by an explicit exit (nothing more to save when the editor goes away)
+    LaunchedEffect(leaving) { if (leaving) { exit[0] = true; onBack() } }
+    val liveField by rememberUpdatedState(field); val liveBusy by rememberUpdatedState(busy); val liveLeave by rememberUpdatedState(onLeave)
+    // Gone any other way (the Home gesture, a notification, the note deleted elsewhere): what differs from the start is saved, never dropped.
+    DisposableEffect(key) { onDispose {
+        val w = liveField.text.trim()
+        if (!exit[0] && !liveBusy && w.isNotEmpty() && w != baseline.trim()) liveLeave(key, w, baseline)
+    } }
     var failLine by remember { mutableStateOf(NOTE_NOT_SAVED) }
     val words = field.text.trim()
     val length = words.length
@@ -260,7 +307,7 @@ fun NoteEditor(key: String, initial: String, existing: Boolean, onBack: () -> Un
         // Only the store's answer decides "not saved"; leaving the screen afterwards is not part of the save.
         scope.launch {
             val ok = try { work() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false } finally { busy = false }
-            if (!ok) problem = failLine else if (leave) leaving = true
+            if (!ok) problem = failLine else if (leave) leaving = true else exit[0] = true
         }
     }
     // Reads the live text (not the values above): the system Back handler may hold an older lambda than the last frame.
@@ -268,14 +315,9 @@ fun NoteEditor(key: String, initial: String, existing: Boolean, onBack: () -> Un
         val words = field.text.trim()
         when {
             busy || words.length > NOTE_MAX -> {}
-            words.isEmpty() -> if (existing) problem = NOTE_EMPTY_SAY else { drafts.clear(); onBack() }
-            words == baseline.trim() -> { drafts.clear(); onBack() }
-            else -> run(NOTE_NOT_SAVED) {
-                // Changed elsewhere (by voice) while this editor was open: never write over it unseen. Say so, keep the words; the next Done is a knowing one.
-                val now = if (existing) current() else null
-                if (now != null && now.trim() != baseline.trim()) { baseline = now; failLine = NOTE_CHANGED; drafts.set(key, field.text, now); false }
-                else onSave(words)
-            }
+            words.isEmpty() -> if (existing) problem = NOTE_EMPTY_SAY else { exit[0] = true; onBack() }
+            words == baseline.trim() -> { exit[0] = true; onBack() }
+            else -> run(NOTE_NOT_SAVED) { onSave(words, baseline) != SaveResult.FAILED }
         }
     }
     BackHandler { finish() }
@@ -284,11 +326,14 @@ fun NoteEditor(key: String, initial: String, existing: Boolean, onBack: () -> Un
     LaunchedEffect(Unit) { runCatching { focus.requestFocus(); keyboard?.show() } }
     Column(Modifier.fillMaxSize()) {
         NavLine("Notes", if (existing) "Delete" else "typed · now", 0, onBack = { finish() }, onSteps = {}, Modifier.padding(horizontal = M.gutter - M.m),
-            onWords = if (existing) ({ run("Not deleted. Try again.", leave = false) { onDelete() } }) else null)
+            onWords = if (existing) ({ run("Not deleted. Try again.", leave = false) {
+                // Marked first: the pane drops this editor the moment the note is gone, and that must not read as leaving it unsaved.
+                exit[0] = true; onDelete().also { if (!it) exit[0] = false }
+            } }) else null)
         // The words fill the screen and scroll inside it; locked while a save is out.
         Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = M.gutter - M.m, vertical = 8.dp)) {
             if (field.text.isEmpty()) Text(NOTE_PLACEHOLDER, style = ST.said, color = M.text2)
-            BasicTextField(field, { if (!busy) { field = it; problem = null; drafts.set(key, it.text, baseline) } }, textStyle = ST.said, cursorBrush = SolidColor(M.orange),
+            BasicTextField(field, { if (!busy) { field = it; problem = null } }, textStyle = ST.said, cursorBrush = SolidColor(M.orange),
                 modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Note text" })
         }
         val say = if (over) "$length characters, over the $NOTE_MAX limit. Shorten it." else problem

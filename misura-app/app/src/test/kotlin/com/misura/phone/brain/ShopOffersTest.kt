@@ -39,7 +39,7 @@ class ShopOffersTest {
         override suspend fun delete(id: String) { sessions.remove(id); history.remove(id) }
         override suspend fun recent(limit: Int) = sessions.values.take(limit)
     }
-    private class Ran(val results: List<JsonObject>, val items: Map<String, ItemFact>, val toolsOffered: List<String>)
+    private class Ran(val results: List<JsonObject>, val items: Map<String, ItemFact>, val toolsOffered: List<String>, val log: List<String>)
 
     private fun resultsOf(turns: List<Turn>) = turns.flatMap { (it.content["parts"] as? JsonArray).orEmpty() }
         .mapNotNull { ((it as? JsonObject)?.get("functionResponse") as? JsonObject)?.get("response") as? JsonObject }
@@ -58,12 +58,13 @@ class ShopOffersTest {
             }
         }
         val store = Store()
-        val agent = Agent(store, brain, shopTools(dir, cipher, exa.base) { now }, System::currentTimeMillis, this, turnContext = { context },
+        val log = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val agent = Agent(store, brain, shopTools(dir, cipher, exa.base, now = { now }, log = { log += it }), System::currentTimeMillis, this, turnContext = { context },
             unavailableTools = { shopUnavailable(ModelRouteContext.current().route) })
         val id = agent.start("find me a used floor lamp", TurnOrigin.OWNER)
         withTimeout(10_000) { while (store.load(id)?.status == SessionStatus.THINKING) delay(10) }
         val turns = store.turns(id)
-        return Ran(resultsOf(turns), itemFacts(turns), offered)
+        return Ran(resultsOf(turns), itemFacts(turns), offered, log.toList())
     }
     private fun tmp() = Files.createTempDirectory("shop").toFile()
     private fun photoOf(i: ItemFact) = i.photo?.let { cipher.decrypt(File(it).readBytes()) }
@@ -291,8 +292,8 @@ class ShopOffersTest {
                     p(2, "Floor lamp oak", "30.00 €"),
                     p(2, "Floor lamp oak", "45.00 €"))))
                 ran.cards() shouldBe setOf(
-                    Card("Floor lamp linen, brand: Fixture, condition: Very good, 30.00 €, 32.20 €", "30.00 €", "https://market-c.example.test/items/3001-floor-lamp-linen?referrer=catalog"),
-                    Card("Floor lamp oak, brand: Fixture, condition: Good, 45.00 €, 48.10 €", "45.00 €", "https://market-c.example.test/items/3002-floor-lamp-oak?referrer=catalog"))
+                    Card("Floor lamp linen", "30.00 €", "https://market-c.example.test/items/3001-floor-lamp-linen?referrer=catalog"),
+                    Card("Floor lamp oak", "45.00 €", "https://market-c.example.test/items/3002-floor-lamp-oak?referrer=catalog"))
             }
             // No listing has a destination of its own: no blocks, no cards, the model is sent to the app, no photo call.
             exa(noLinksPage, noLinksText, img.base).use { http ->
@@ -318,7 +319,40 @@ class ShopOffersTest {
             val ltext = "# Items\n\n[,, Fixture lamp 3 Boîtier, brand: Fixture, condition: Very good, 30.00 €, 32.20 €](https://market-c.example.test/items/5001-boitier?referrer=catalog)\n\n€30.00"
             exa(labels, ltext, img.base).use { http ->
                 ask(http, tmp(), listOf(read(labels), pick(labels, p(1, "Fixture lamp 3", "30.00 €")))).cards().map { it.title } shouldBe
-                    listOf("Fixture lamp 3 Boîtier, brand: Fixture, condition: Very good, 30.00 €, 32.20 €")
+                    listOf("Fixture lamp 3 Boîtier")
+            }
+        }
+    }
+
+    // Phone run 14 Dec (M0 60): on the link-label shape the card's title was the whole label, facts and prices included. It is the label's first part.
+    @Test fun aLinkLabelsTitleIsItsFirstPartNotTheWholeLabel() = runBlocking<Unit> {
+        images().use { img ->
+            val page = "https://market-c.example.test/catalog?search_text=fixture%20ear%203"
+            val text = "# Items\n\nSearch results\n\n[,,Écouteurs intra Fixture Ear (3), brand: Fixture, condition: Very good, 90.00 €, 95.20 €](https://market-c.example.test/items/6001-ecouteurs?referrer=catalog)\n\nFixture\n\nVery good\n\n€90.00\n\n€95.20 incl.\n\n" +
+                "[,, Fixture Ear (3) Bianche - Pari al Nuovo, brand: Fixture, condition: Very good, 110.00 €, 116.20 €](https://market-c.example.test/items/6002-bianche?referrer=catalog)\n\n€110.00"
+            exa(page, text, img.base).use { http ->
+                ask(http, tmp(), listOf(read(page), pick(page, p(1, "x", "90.00 €"), p(2, "x", "110.00 €")))).cards() shouldBe setOf(
+                    Card("Écouteurs intra Fixture Ear (3)", "90.00 €", "https://market-c.example.test/items/6001-ecouteurs?referrer=catalog"),
+                    Card("Fixture Ear (3) Bianche - Pari al Nuovo", "110.00 €", "https://market-c.example.test/items/6002-bianche?referrer=catalog"))
+            }
+        }
+    }
+
+    // Phone run 14 Dec: the trace said only the result's keys. Each read and pick now leaves one word-free line: host, shape, counts, why-codes; never page words.
+    @Test fun readsAndPicksLeaveAWordFreeTraceLine() = runBlocking<Unit> {
+        images().use { img ->
+            exa(bulletsPage, bulletsText, img.base).use { http ->
+                val ran = ask(http, tmp(), listOf(read(bulletsPage), pick(bulletsPage,
+                    p(1, "x", "EUR 50,15", url = "https://shop-b.example.test/p/77?iid=2001#UserReviews"),
+                    p(1, "x", "EUR 50,15"), p(2, "x", "EUR 19,99"), p(2, "x", "EUR 19,99 bis EUR 27,99"), p(3, "x", "EUR 50,15"), p(3, "x", "EUR 93,00")),
+                    pick(bulletsPage, p(1, "x", "EUR 50,15"), which = 5)))
+                ran.log shouldBe listOf(
+                    "read_listings read host=shop-b.example.test shape=bullets blocks=3 shown=3 crawled=true",
+                    "read_listings pick sent=6 kept=3 refused=3 why=url_mismatch,range_part,price_not_in_block photos=3",
+                    "read_listings pick sent=1 kept=0 refused=1 why=no_read")
+                val words = Regex("[a-z]+").findAll(bulletsText.lowercase()).map { it.value }.filter { it.length > 3 }.toSet() - setOf("shop", "example", "test", "https")
+                ran.log.forEach { line -> words.filter { it in line.lowercase() }.filter { w -> line.lowercase().split(Regex("[^a-z_]+")).contains(w) } shouldBe emptyList() }
+                ran.log.none { "€" in it || "EUR" in it || "lamp" in it.lowercase() || "nkw" in it } shouldBe true
             }
         }
     }

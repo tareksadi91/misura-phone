@@ -7,6 +7,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -66,18 +70,23 @@ import java.io.File
 fun ItemScreen(items: List<ItemFact>, pick: String?, line: String?, index: Int, onIndex: (Int) -> Unit, onOpen: (ItemFact) -> Unit, modifier: Modifier = Modifier,
     stale: Boolean = false, onDirections: ((String) -> Unit)? = null, you: Pair<Double, Double>? = null, cantOpen: Map<String, String> = emptyMap()) {
     if (items.any { it.near }) return NearItems(items, pick, line, index, onIndex, onOpen, modifier, stale, onDirections, you, cantOpen)
-    Column(modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(M.p)) {
-        Spacer(Modifier.weight(1f))
-        if (line != null) AnswerText(line, Modifier.padding(horizontal = M.gutter - M.m))
-        // All or nothing per set (owner, 25 Nov): one card without a photo means no card shows one, so the set stays even.
-        val photos = items.all { it.photo != null }
-        // One height for the whole set (owner: cards in a carousel never jump at scroll): every card is laid out at once and grows to the
-        // tallest, which a wrapped price (a web range) can make one line taller.
-        var tallest by remember(items) { mutableStateOf(0) }
-        val density = LocalDensity.current
-        CardPager(items.size, index, onIndex, "item", composeAll = true) { i ->
-            ItemCard(items[i], items[i].id == pick, photos, cantOpen[items[i].id],
-                Modifier.onSizeChanged { if (it.height > tallest) tallest = it.height }.heightIn(min = with(density) { tallest.toDp() })) { onOpen(items[i]) }
+    // The cards are never squeezed by a long answer above them (14 Dec): the column is at least the screen high with everything at the
+    // bottom, and when answer + cards are taller than the screen it scrolls instead.
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            Column(Modifier.heightIn(min = this@BoxWithConstraints.maxHeight), verticalArrangement = Arrangement.spacedBy(M.p, Alignment.Bottom)) {
+                if (line != null) AnswerText(line, Modifier.padding(horizontal = M.gutter - M.m), aboveCards = true)
+                // All or nothing per set (owner, 25 Nov): one card without a photo means no card shows one, so the set stays even.
+                val photos = items.all { it.photo != null }
+                // One height for the whole set (owner: cards in a carousel never jump at scroll): every card is laid out at once and grows to the
+                // tallest, which a wrapped price (a web range) can make one line taller.
+                var tallest by remember(items) { mutableStateOf(0) }
+                val density = LocalDensity.current
+                CardPager(items.size, index, onIndex, "item", composeAll = true) { i ->
+                    ItemCard(items[i], items[i].id == pick, photos, cantOpen[items[i].id],
+                        Modifier.onSizeChanged { if (it.height > tallest) tallest = it.height }.heightIn(min = with(density) { tallest.toDp() })) { onOpen(items[i]) }
+                }
+            }
         }
     }
 }
@@ -99,7 +108,7 @@ private fun NearItems(items: List<ItemFact>, pick: String?, line: String?, index
                 onSelect = { id -> shown.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let(onIndex) },
                 modifier = Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(LocalRadii.current.card)), you = you)
         else Spacer(Modifier.weight(1f))
-        if (line != null && !onPick) AnswerText(line, Modifier.padding(horizontal = M.gutter - M.m))
+        if (line != null && !onPick) AnswerText(line, Modifier.padding(horizontal = M.gutter - M.m), aboveCards = true)
         CardPager(shown.size, index, onIndex, "item") { i ->
             val f = shown[i]
             NearItemCard(f, f.id == pick, if (f.id == pick) line else null, { onOpen(items[i]) }, f.directionsUrl()?.let { url -> { open(url) } }, cantOpen[f.id])

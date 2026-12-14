@@ -31,6 +31,8 @@ sealed interface VoiceEvent {
     data class Failed(val code: String) : VoiceEvent
     /** The voice heard the owner answer a readback and called its answer tool: [send] = yes. */
     data class Answer(val callId: String, val send: Boolean) : VoiceEvent
+    /** Provider state for the timing log only (a response made, done and how, audio committed): never words. The desk ignores it. */
+    data class Status(val what: String) : VoiceEvent
 }
 
 /** How the desk talks back: [reply] answers a call. [answers] = the voice has the answer tool (OpenAI), so a waiting message is read back and a spoken yes or no settles it. */

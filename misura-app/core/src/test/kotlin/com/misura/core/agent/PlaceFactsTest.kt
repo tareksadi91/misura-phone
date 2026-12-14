@@ -35,6 +35,13 @@ class PlaceFactsTest {
         placeFacts(listOf(response("find_places", namsan), response("find_places", later)))["P1"]!!.label shouldBe "Namsan Mitte"
     }
 
+    // Codex P2: a quick exact lookup (label, address, coordinates) of a place already on a card must not wipe its hours, rating and photos.
+    @Test fun aLaterLookupWithFewerFactsKeepsTheCardsFacts() {
+        val exact = """{"places":[{"label":"Namsan","placeId":"P1","lat":52.51,"lng":13.41}]}"""
+        val f = placeFacts(listOf(response("find_places", namsan), response("find_places", exact)))["P1"]!!
+        listOf(f.hours, f.rating, f.photos.size, f.lat) shouldBe listOf("12–22", 4.6, 1, 52.51)
+    }
+
     @Test fun placesWithoutIdSkipped() {
         placeFacts(listOf(response("find_places", """{"places":[{"label":"Ghost"}]}"""))) shouldBe emptyMap()
     }

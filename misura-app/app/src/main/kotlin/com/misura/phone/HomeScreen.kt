@@ -184,7 +184,7 @@ private fun HomeRaw.row(now: Long) = Row(s.id, homeLine(s, asked, stale = now - 
 /** The open task as last read, histories parsed once per read; [present] adds what depends on the clock and the controller. */
 private data class OpenRaw(val s: Session, val asked: String, val echo: String, val facts: Map<String, PlaceFact>, val turn: Int, val items: Map<String, ItemFact>,
     val tasks: Map<String, Task>, val thread: List<com.misura.core.agent.Exchange>, val ids: Set<String>)
-private fun OpenRaw.present(stale: Boolean, checking: Set<String>) = Open(s, asked, echo, if (stale) facts.mapValues { it.value.stale() } else facts, stale, turn, items,
+private fun OpenRaw.present(stale: Boolean, checking: Set<String>) = Open(s, asked, echo, com.misura.core.agent.reasonedFacts(facts, s.places).let { r -> if (stale) r.mapValues { it.value.stale() } else r }, stale, turn, items,
     shownSteps(s.steps, s.say, { tasks[it] }, { it in checking }), tasks, checking,
     // Old answers can carry old hours (Places terms): past 30 days the thread keeps your words only.
     if (stale) thread.map { it.copy(answer = null) } else thread)
@@ -194,8 +194,8 @@ private const val READ_GAP_MS = 300L
 private const val EARLIER_ROWS = 30
 
 internal val NavSaver = Saver<Nav, String>(
-    save = { n -> (listOf("${n.index}") + n.stack.map { when (it) { Screen.Root -> "r"; Screen.FullMap -> "m"; Screen.History -> "h"; Screen.Notes -> "n"; is Screen.Note -> "n:${it.id}"; is Screen.Detail -> "d:${it.placeId}" } }).joinToString("|") },
-    restore = { s -> s.split("|").let { p -> Nav(p.drop(1).map { when { it == "m" -> Screen.FullMap; it == "h" -> Screen.History; it == "n" -> Screen.Notes; it.startsWith("n:") -> Screen.Note(it.drop(2)); it.startsWith("d:") -> Screen.Detail(it.drop(2)); else -> Screen.Root } }, p[0].toInt()) } },
+    save = { n -> (listOf("${n.index}") + n.stack.map { when (it) { Screen.Root -> "r"; Screen.FullMap -> "m"; Screen.History -> "h"; Screen.Answer -> "a"; Screen.Notes -> "n"; is Screen.Note -> "n:${it.id}"; is Screen.Detail -> "d:${it.placeId}" } }).joinToString("|") },
+    restore = { s -> s.split("|").let { p -> Nav(p.drop(1).map { when { it == "m" -> Screen.FullMap; it == "h" -> Screen.History; it == "a" -> Screen.Answer; it == "n" -> Screen.Notes; it.startsWith("n:") -> Screen.Note(it.drop(2)); it.startsWith("d:") -> Screen.Detail(it.drop(2)); else -> Screen.Root } }, p[0].toInt()) } },
 )
 
 /**
@@ -356,7 +356,16 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
         value = withContext(Dispatchers.IO) {
             val hiddenKeys = hiddenStore.all()
             val events = calendar.events(now).filterNot { com.misura.phone.nextup.NextUpHidden.key(it.id, it.begin) in hiddenKeys }
-            com.misura.core.nextup.nextUp(events, now, installedNow(), java.time.ZoneId.systemDefault())
+            // The rail app's current notifications (13 Dec: a delay came only there); read on the minute tick, nothing kept.
+            // ponytail: a new delay shows within a minute; push a tick from the listener if that's ever too slow.
+            // Read only when a train could show (Codex P2): no train in the calendar, no look at the rail app.
+            val railNotes = if (events.none { com.misura.core.nextup.classify(it) == com.misura.core.nextup.NextKind.TRAIN }) emptyList()
+            else com.misura.phone.notify.MisuraListener.instance?.liveFrom(NEXT_UP_DB).orEmpty().map { n ->
+                val x = n.notification.extras
+                listOf(android.app.Notification.EXTRA_TITLE, android.app.Notification.EXTRA_TEXT, android.app.Notification.EXTRA_BIG_TEXT)
+                    .mapNotNull { x.getCharSequence(it)?.toString() }.joinToString(" ")
+            }
+            com.misura.core.nextup.nextUp(events, now, installedNow(), java.time.ZoneId.systemDefault(), railNotes)
         }
     }
     LaunchedEffect(openId, lifecycle) {
@@ -558,10 +567,24 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             val thinking = o?.s?.status == SessionStatus.THINKING
             // A target only counts inside its own task (a notification can switch tasks while you type).
             val target: Looking? = targetId?.takeIf { targetSession == openId }?.let { o?.facts?.get(it)?.looking() ?: o?.items?.get(it)?.looking() }
-            val lookingFront = front?.looking() ?: items.getOrNull(nav.index)?.looking()
             val say = o?.s?.say?.let { if (o.stale && it is Say.Answer && it.citations.isEmpty()) Say.Answer("Older answer. Ask again for current details.") else it }
             // What Misura last answered: the answer itself, or, while a card waits, the answer it gave beside the card (Codex review).
             val answer = (say as? Say.Answer) ?: o?.s?.approvalAnswer?.takeIf { say is Say.Approve }
+            // The latest view wins (owner 14 Dec, option B), by turn, never by text: once a turn has ended (not running) with an answer, and that
+            // turn is newer than the one that showed the places, the answer is its own screen and back returns to the cards (under "‹ N places").
+            // A running turn shows its working state where it is. The pick card keeps the reason saved at show_places.
+            val placesTurn = o?.s?.places?.turn
+            val laterAnswer = o != null && !o.stale && !thinking && placesTurn != null && o.turn > placesTurn && say is Say.Answer
+            LaunchedEffect(openId, laterAnswer, thinking) {
+                if (laterAnswer && nav.stack == listOf(Screen.Root)) nav = nav.open(Screen.Answer)
+                else if (!laterAnswer && !thinking && nav.top == Screen.Answer) nav = nav.back() ?: nav
+            }
+            // Cards are only "it" while they are drawn: not under the answer or another screen, and not when a sourced answer took the whole screen.
+            val cited = answer?.citations?.isNotEmpty() == true && placesTurn == null
+            val cardsDrawn = when (val t = nav.top) { is Screen.Detail -> o?.facts?.get(t.placeId) != null; Screen.FullMap -> true; Screen.Root -> (places.isNotEmpty() || items.isNotEmpty()) && !cited; else -> false }
+            val lookingFront = if (cardsDrawn) front?.looking() ?: items.getOrNull(nav.index)?.looking() else null
+            // The pinned card follows that: gone with the cards, back with them if the field is still being used.
+            LaunchedEffect(cardsDrawn, openId) { if (!cardsDrawn) targetId = null else if (focused && !cleared) targetId = lookingFront?.id }
 
             if (notebook != null && notesOn) com.misura.phone.screen.NotesPane(nav, { next -> navEpoch.incrementAndGet(); keyboard?.hide(); focus.clearFocus(); focused = false; nav = next },
                 { navEpoch.incrementAndGet(); keyboard?.hide(); focus.clearFocus(); focused = false; nav = Nav() }, notebook, notesQuery, now, referenceStatus,
@@ -600,7 +623,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                 val openHistory = { if (nav.top != Screen.History) nav = nav.open(Screen.History) }
                 // At the root, your words already show as the echo while Misura works or asks: the nav line doesn't repeat them.
                 val echoed = thinking || (places.isEmpty() && items.isEmpty() && (say !is Say.Approve || !finished))
-                NavLine(backLabel(o.s, o.facts, nav), when (val t = nav.top) { is Screen.Detail -> o.facts[t.placeId]?.label ?: ""; Screen.FullMap -> "Map"; Screen.History -> "Steps"; Screen.Notes -> "Notes"; is Screen.Note -> "Note"; Screen.Root -> if (echoed) "" else o.asked },
+                NavLine(backLabel(o.s, o.facts, nav), when (val t = nav.top) { is Screen.Detail -> o.facts[t.placeId]?.label ?: ""; Screen.FullMap -> "Map"; Screen.History -> "Steps"; Screen.Notes -> "Notes"; is Screen.Note -> "Note"; Screen.Root, Screen.Answer -> if (echoed) "" else o.asked },
                     o.steps.size, onBack = { nav = nav.back() ?: run { keyboard?.hide(); focus.clearFocus(); goHome(); nav } }, onSteps = openHistory,
                     Modifier.padding(horizontal = M.gutter - M.m))
                 Box(Modifier.weight(1f).fillMaxWidth().pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false); pressed = true; waitForUpOrCancellation(); pressed = false } }) {
@@ -608,7 +631,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                     val turnSteps = (o.thread.lastOrNull()?.let { it.turn..it.last } ?: o.turn..o.turn).let { r -> o.steps.filter { it.turn in r } }
                     // What the task found (places, things) stays in front while a card docks under it; a card's own screen (your words,
                     // the steps with their will line) shows only when nothing was found (11 Dec). One rule with the atmosphere ([foundInFront]).
-                    val found = foundInFront(thinking, places.isNotEmpty() || items.isNotEmpty(), answer?.citations?.isNotEmpty() == true)
+                    val found = foundInFront(thinking, places.isNotEmpty() || items.isNotEmpty(), cited) && nav.top != Screen.Answer
                     val drafting = say is Say.Approve && !finished && !found
                     // A done card leaves the dock; what it did is said above what was found.
                     val done = (say as? Say.Approve)?.takeIf { finished }?.let { "✓ " + com.misura.core.agent.sentLine(it) + "." }
@@ -628,13 +651,13 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                             // the card down a step at a time (owner, 26 Nov). It comes back with the answer.
                             if (!thinking) front?.let { PlaceDetail(it, photos, today = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate()) }
                         }
-                        Screen.FullMap, Screen.Root -> when {
+                        Screen.FullMap, Screen.Root, Screen.Answer -> when {
                             t == Screen.FullMap || (found && places.isNotEmpty() && items.isEmpty()) -> Column(Modifier.fillMaxSize()) {
                                 if (t != Screen.FullMap) DoneLine(done)
                                 // The same "you" dot as near-me app finds (owner 10 Dec: no dot on the café map); only a search around the phone keeps one.
                                 val pids = places.map { it.id }
                                 val you by remember(o.s.id, pids) { derivedStateOf { now; com.misura.phone.hands.NearYou.at(o.s.id, pids) } }
-                                DecisionScreen(places, o.s.places?.pick, answer?.line ?: o.s.places?.line, nav.index, { nav = nav.select(it) },
+                                DecisionScreen(places, o.s.places?.pick, nav.index, { nav = nav.select(it) },
                                     { id -> detailRevision = o.s.revision; nav = nav.open(Screen.Detail(id)) }, photos,
                                     onMapTap = { if (nav.top != Screen.FullMap) nav = nav.open(Screen.FullMap) }, Modifier.weight(1f), expanded = t == Screen.FullMap, you = you)
                             }
@@ -847,7 +870,7 @@ private fun atmosphereOf(plainHome: Boolean, earlier: Boolean, requestKeyboard: 
     val say = o.s.say
     val places = o.s.places?.placeIds?.mapNotNull { o.facts[it] }.orEmpty()
     val items = o.s.items?.itemIds?.mapNotNull { o.items[it] }.orEmpty()
-    val cited = ((say as? Say.Answer) ?: o.s.approvalAnswer.takeIf { say is Say.Approve })?.citations?.isNotEmpty() == true
+    val cited = ((say as? Say.Answer) ?: o.s.approvalAnswer.takeIf { say is Say.Approve })?.citations?.isNotEmpty() == true && o.s.places?.turn == null
     val bottomCard = !thinking && when (say) {
         is Say.Question, is Say.Problem -> true
         is Say.Approve -> say.all.mapNotNull { o.tasks[it] }.let { ts -> ts.size == say.all.size && ts.all { it.payload != null } && !ts.all { it.state in SENT } }

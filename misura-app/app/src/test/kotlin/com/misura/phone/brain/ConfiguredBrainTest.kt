@@ -24,7 +24,7 @@ class ConfiguredBrainTest {
         val grounding = """{"candidates":[{"content":{"parts":[{"text":"Fixture Museum | History | 10:00"}]},"groundingMetadata":{"groundingChunks":[{"maps":{"title":"Fixture Museum","placeId":"fixture-place","uri":"https://maps.google.com/?cid=fixture"}}]}}]}"""
         TinyHttp { request -> 200 to when {
             request.path == "/answer" -> """{"answer":"Sourced fixture.","citations":[{"url":"https://example.org/source","title":"Source"}]}"""
-            request.method == "GET" -> """{"location":{"latitude":52.5,"longitude":13.4}}"""
+            request.path == "/v1/places:searchText" -> """{"places":[{"id":"fixture-place","displayName":{"text":"Fixture Museum"},"location":{"latitude":52.5,"longitude":13.4}}]}"""
             else -> grounding
         } }.use { http ->
             val route = ModelRoute(ModelProvider.VERTEX, "fixture-model", null, "fixture-hand", null, null,
@@ -59,8 +59,8 @@ class ConfiguredBrainTest {
             assertEquals(SessionStatus.IDLE, store.load(id)?.status)
             if (places) {
                 assertEquals(setOf("fixture-place"), placeFacts(store.turns(id)).keys)
-                assertEquals(Places(listOf("fixture-place"), "fixture-place", "Museum fixture."), store.load(id)?.places)
-                assertEquals(2, http.requests.size)
+                assertEquals(Places(listOf("fixture-place"), "fixture-place", "Museum fixture."), store.load(id)?.places?.copy(turn = null))
+                assertEquals(1, http.requests.size) // one Places search: no grounding, no details
                 assertTrue(http.requests.all { it.headers["authorization"] == "Bearer fixture-google-token" && it.headers["x-goog-user-project"] == "fixture-project" })
             } else {
                 val answer = store.load(id)?.say as? Say.Answer
@@ -73,8 +73,8 @@ class ConfiguredBrainTest {
 
     /** "Cafes near me" through Agent → routed find_places: the phone's fix reaches Google's search, never the model's turns. */
     @Test fun agentSearchesWhereThePhoneIsWithoutTellingTheModelTheCoordinates() = runBlocking<Unit> {
-        val grounding = """{"candidates":[{"content":{"parts":[{"text":"Fixture Café | Coffee | 08:00"}]},"groundingMetadata":{"groundingChunks":[{"maps":{"title":"Fixture Café","placeId":"fixture-cafe","uri":"https://maps.google.com/?cid=fixture"}}]}}]}"""
-        TinyHttp { request -> 200 to if (request.method == "GET") """{"location":{"latitude":48.1,"longitude":11.5}}""" else grounding }.use { http ->
+        val search = """{"places":[{"id":"fixture-cafe","displayName":{"text":"Fixture Café"},"location":{"latitude":48.1,"longitude":11.5}}]}"""
+        TinyHttp { 200 to search }.use { http ->
             val route = ModelRoute(ModelProvider.VERTEX, "fixture-model", null, "fixture-hand", null, null,
                 null, "fixture-google-token", "fixture-project", SearchProvider.EXA, "fixture-exa-key", false, false)
             val context = ModelRoutes({ route }, http.base).capture()
@@ -98,8 +98,10 @@ class ConfiguredBrainTest {
             val id = agent.start("cafes near me", TurnOrigin.OWNER)
             withTimeout(5000) { while (store.load(id)?.status == SessionStatus.THINKING) delay(10) }
             assertEquals(SessionStatus.IDLE, store.load(id)?.status)
-            val search = Json.parseToJsonElement(http.requests.first { it.method == "POST" }.body).jsonObject
-            assertEquals("48.137", search["toolConfig"]!!.jsonObject["retrievalConfig"]!!.jsonObject["latLng"]!!.jsonObject["latitude"]!!.jsonPrimitive.content)
+            val sent = Json.parseToJsonElement(http.requests.first { it.method == "POST" }.body).jsonObject
+            val rect = sent["locationRestriction"]!!.jsonObject["rectangle"]!!.jsonObject // near me: a walk-sized box around the fix
+            val mid = (rect["low"]!!.jsonObject["latitude"]!!.jsonPrimitive.double + rect["high"]!!.jsonObject["latitude"]!!.jsonPrimitive.double) / 2
+            assertEquals(48.137, mid, 1e-6)
             assertTrue(seen.last().contains("where the phone is now"))
             assertFalse(seen.any { it.contains("48.137") || it.contains("11.575") })
         }

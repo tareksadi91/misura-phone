@@ -45,9 +45,13 @@ IDENTIFIER_WORD_LIMIT = 8
 # Reviewed complete source lines, including DEBUG guards for content-bearing logs.
 # New/changed logging needs review; this is a finite sink check, not Kotlin dataflow analysis.
 REVIEWED_LOG_LINES = {
-    # 10 Dec diagnostics: reason codes and counts only, no coordinates, no query text.
+    # 14 Dec: one word of what the accessibility self-heal did (healed, rebound, skipped-...), or the exception class name on failure; nothing else.
+    "misura-app/app/src/main/kotlin/com/misura/phone/hidden/A11yHeal.kt": {
+        "0118f3f0a0c24c2082396dda93a5065d2a5e6ce5166f74539ed36370fec049bb",
+    },
+    # 10 Dec diagnostics: reason codes and counts only, no coordinates, no query text. 14 Dec: plus the path (fast/deep) and the search's milliseconds.
     "misura-app/app/src/main/kotlin/com/misura/phone/brain/FindPlaces.kt": {
-        "adebfc0244b85a2b4924abdeee166050bd77777496a4ef99fb3d4c6af5c47387",
+        "be5c40094853113de6045c21888993d31fb6921e7e733366ec783851867fe7dc",
     },
     # 10 Dec diagnostics: reason codes and counts only, no coordinates, no query text.
     # Why a sent message taught no route: fixed reason codes and task kind/state enums, never a name or words (11 Dec).

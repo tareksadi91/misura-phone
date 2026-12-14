@@ -14,6 +14,8 @@ data class PlaceFact(
     val week: List<String> = emptyList(), val lat: Double? = null, val lng: Double? = null, val mapsUri: String? = null,
     val rating: Double? = null, val ratingCount: Int? = null, val price: Int? = null, val kind: String? = null,
     val photos: List<Photo> = emptyList(),
+    /** Straight line from the phone when the search was made, from the search itself; never from the model. */
+    val distanceMeters: Int? = null,
 )
 @Serializable data class Photo(val name: String, val author: String? = null, val authorUri: String? = null)
 
@@ -30,21 +32,33 @@ fun factsFromResult(result: JsonObject): Map<String, PlaceFact> =
             o.num("lat"), o.num("lng"), o.str("mapsUri"), o.num("rating"), (o["ratingCount"] as? JsonPrimitive)?.intOrNull,
             (o["price"] as? JsonPrimitive)?.intOrNull, o.str("kind"),
             (o["photos"] as? JsonArray).orEmpty().mapNotNull { p -> (p as? JsonObject)?.let { ph -> ph.str("name")?.let { Photo(it, ph.str("author"), ph.str("authorUri")) } } },
+            (o["distanceMeters"] as? JsonPrimitive)?.intOrNull,
         )
     }.associateBy { it.id }
 
-/** All places this session's find_places calls returned; a later result for the same id wins. */
+/** All places this session's find_places calls returned; a later result for the same id wins, but never with less: a quick exact lookup of a
+ *  place already on a card keeps its hours, rating and photos (Codex P2). */
 fun placeFacts(turns: List<Turn>): Map<String, PlaceFact> {
     val out = LinkedHashMap<String, PlaceFact>()
     turns.filter { it.role == "user" }.forEach { t ->
         (t.content["parts"] as? JsonArray).orEmpty().forEach { p ->
             val fr = (p as? JsonObject)?.get("functionResponse") as? JsonObject ?: return@forEach
             if ((fr["name"] as? JsonPrimitive)?.content != FIND_PLACES) return@forEach
-            (fr["response"] as? JsonObject)?.let { out.putAll(factsFromResult(it)) }
+            (fr["response"] as? JsonObject)?.let { r -> factsFromResult(r).forEach { (id, f) -> out[id] = out[id]?.let { f.over(it) } ?: f } }
         }
     }
     return out
 }
+
+/** This place's newer facts, with what it lacks taken from [old]. */
+private fun PlaceFact.over(old: PlaceFact) = copy(why = why ?: old.why, hours = hours ?: old.hours, week = week.ifEmpty { old.week }, lat = lat ?: old.lat,
+    lng = lng ?: old.lng, mapsUri = mapsUri ?: old.mapsUri, rating = rating ?: old.rating, ratingCount = ratingCount ?: old.ratingCount,
+    price = price ?: old.price, kind = kind ?: old.kind, photos = photos.ifEmpty { old.photos }, distanceMeters = distanceMeters) // from the latest result, absent included: not where the phone was before
+
+/** What each card and its detail say about a place: the pick shows the model's line in full, every other shown place its own short reason, none
+ *  without one (never the old grounded "why"). Facts themselves stay Places-only. */
+fun reasonedFacts(facts: Map<String, PlaceFact>, shown: Places?): Map<String, PlaceFact> =
+    if (shown == null) facts else facts.mapValues { (id, f) -> if (id !in shown.placeIds) f else f.copy(why = if (id == shown.pick) shown.line else shown.reasons[id]) }
 
 /** Places content past the 30-day limit: name and why only. */
 fun PlaceFact.stale() = PlaceFact(id, label, why)
@@ -55,8 +69,10 @@ private fun JsonObject.num(k: String) = (this[k] as? JsonPrimitive)?.doubleOrNul
 /**
  * A turn as the model reads it: find_places results lose their photo references. Only the cards need them, and they read the stored
  * history ([placeFacts]); for the model they were long ids that cost tokens on every later call (2 Dec walk: two searches, 9k → 31k).
+ * [keepReviews] = the turn that fetched them is the one being answered: the model reads the review texts there (15-22k characters) and
+ * never again, so they cost tokens once, not on every later call (14 Dec).
  */
-fun withoutPhotos(t: Turn): Turn {
+fun withoutPhotos(t: Turn, keepReviews: Boolean = false): Turn {
     val parts = t.content["parts"] as? JsonArray ?: return t
     if (parts.none { ((it as? JsonObject)?.get("functionResponse") as? JsonObject)?.get("name")?.let { n -> (n as? JsonPrimitive)?.content == FIND_PLACES } == true }) return t
     val trimmed = JsonArray(parts.map { p ->
@@ -64,7 +80,7 @@ fun withoutPhotos(t: Turn): Turn {
         val res = fr?.get("response") as? JsonObject
         val list = res?.get("places") as? JsonArray
         if (fr == null || (fr["name"] as? JsonPrimitive)?.content != FIND_PLACES || list == null) p
-        else JsonObject(p + ("functionResponse" to JsonObject(fr + ("response" to JsonObject(res + ("places" to JsonArray(list.map { e -> (e as? JsonObject)?.let { JsonObject(it - "photos") } ?: e })))))))
+        else JsonObject(p + ("functionResponse" to JsonObject(fr + ("response" to JsonObject(res + ("places" to JsonArray(list.map { e -> (e as? JsonObject)?.let { JsonObject(if (keepReviews) it - "photos" else it - "photos" - "reviews") } ?: e })))))))
     })
     return t.copy(content = JsonObject(t.content + ("parts" to trimmed)))
 }

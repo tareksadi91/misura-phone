@@ -87,10 +87,10 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
             // The server makes its own response to what was just said: a waiting result is spoken after that one.
             "input_audio_buffer.speech_stopped" -> { talking = false; autoUntil = clock() + AUTO_MS; listOf(VoiceEvent.SpeechStopped) }
             // From here the item exists; its words come later, perhaps after the tool call.
-            "input_audio_buffer.committed" -> listOfNotNull(m.str("item_id")?.let { VoiceEvent.Heard(it, "", false) })
+            "input_audio_buffer.committed" -> listOfNotNull(VoiceEvent.Status("committed"), m.str("item_id")?.let { VoiceEvent.Heard(it, "", false) })
             "conversation.item.input_audio_transcription.completed" -> listOfNotNull(m.str("item_id")?.let { VoiceEvent.Heard(it, m.str("transcript").orEmpty(), true) })
             "conversation.item.input_audio_transcription.failed" -> listOfNotNull(m.str("item_id")?.let { VoiceEvent.Heard(it, "", true) })
-            "response.created" -> { responding = true; autoUntil = 0; emptyList() }
+            "response.created" -> { responding = true; autoUntil = 0; listOf(VoiceEvent.Status("response created")) }
             // The voice's own words for one item, once complete (the transcript of what it generated, heard or not).
             "response.output_audio_transcript.done" -> listOfNotNull(m.str("item_id")?.let { id -> m.str("transcript")?.takeIf { it.isNotBlank() }?.let { VoiceEvent.Said(id, it) } })
             "response.output_audio.delta" -> listOfNotNull(m.str("delta")?.let { VoiceEvent.Audio(m.str("item_id").orEmpty(), unb64(it)) })
@@ -102,7 +102,10 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
                 // A response cut short is not an answer to what the owner said last.
                 calls.mapNotNull { c -> val id = c.str("call_id") ?: return@mapNotNull null
                     when (c.str("name")) { DO_WORK -> handOver(id, c.str("arguments")); ANSWER -> sendArg(c.str("arguments"))?.let { VoiceEvent.Answer(id, it) }; else -> null }
-                } + listOfNotNull(VoiceEvent.SpeechDone.takeIf { whole })
+                }.wordsOnlyWhenSplit() + listOfNotNull(VoiceEvent.SpeechDone.takeIf { whole }) +
+                    // Word-free: how the response ended (a cancelled one drops its tool calls), and what it held.
+                    VoiceEvent.Status("response done ${r?.str("status")}" + (r?.obj("status_details")?.let { d -> " " + (d.str("reason") ?: d.obj("error")?.str("code")).orEmpty() }?.trimEnd().orEmpty()) +
+                        " calls=${r?.arr("output").orEmpty().count { (it as? JsonObject)?.str("type") == "function_call" }}")
             }
             "error" -> when (val code = m.obj("error")?.let { it.str("code") ?: it.str("type") }.orEmpty().filter { it.isLetterOrDigit() || it == '_' }.take(60)) {
                 "conversation_already_has_active_response" -> { responding = true; ask = true; emptyList() }

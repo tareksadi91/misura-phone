@@ -166,4 +166,21 @@ class NextUpRulesTest {
         nextUp(listOf(place(startsIn = 30.min)), now, none, zone)!!.detail shouldBe "Hauptstraße 5"
         nextUp(listOf(mk("Car rental pickup", "", "", 30.min, null, 60.min, 3)), now, none, zone)!!.action shouldBe "Open event"
     }
+
+    /** 13 Dec trip: the rail app said the train was late; the tile kept the calendar's time. Only a note naming the tile's own train counts. */
+    @Test fun theRailAppsDelayForThisTrainMovesTheArrival() {
+        val t = train(startedAgo = 60.min, lasts = 240.min, title = "ICE 1234 to Hamburg Hbf")
+        val late = listOf("ICE 1234: arrival is delayed by 36 min.")
+        nextUp(listOf(t), now, db, zone, late)!!.detail shouldBe "arrives 13:36 (+36) · 3 h 36 min left"
+        // Another train's delay, or no number to match, changes nothing.
+        nextUp(listOf(t), now, db, zone, listOf("ICE 999: arrival is delayed by 36 min."))!!.detail shouldBe "arrives 13:00 · 3 h left"
+        nextUp(listOf(train(startedAgo = 60.min)), now, db, zone, late)!!.detail shouldBe "arrives 13:00 · 3 h left"
+        // Before departure: the delay leads the line; the calendar's times stay as they are.
+        nextUp(listOf(train(startsIn = 20.min, title = "ICE1234 to Hamburg Hbf")), now, db, zone, late)!!.detail shouldBe "+36 min · in 20 min · Berlin Hbf"
+        // Codex P2/P3: the delay must be said of this train, in the same sentence; any note may hold it.
+        nextUp(listOf(t), now, db, zone, listOf("ICE 987: arrival is delayed by 36 min. Connection: ICE 1234."))!!.detail shouldBe "arrives 13:00 · 3 h left"
+        nextUp(listOf(t), now, db, zone, listOf("ICE 1234: now from platform 7.", "ICE 1234: arrival is delayed by 36 min."))!!.detail shouldBe "arrives 13:36 (+36) · 3 h 36 min left"
+        // Past the calendar's end but still late: the tile stays until the delayed arrival.
+        nextUp(listOf(train(startedAgo = 250.min, lasts = 240.min, title = "ICE 1234 to Hamburg Hbf")), now, db, zone, late)!!.detail shouldBe "arrives 10:26 (+36) · 26 min left"
+    }
 }

@@ -18,6 +18,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,7 +71,14 @@ fun ItemScreen(items: List<ItemFact>, pick: String?, line: String?, index: Int, 
         if (line != null) AnswerText(line, Modifier.padding(horizontal = M.gutter - M.m))
         // All or nothing per set (owner, 25 Nov): one card without a photo means no card shows one, so the set stays even.
         val photos = items.all { it.photo != null }
-        CardPager(items.size, index, onIndex, "item") { i -> ItemCard(items[i], items[i].id == pick, photos, cantOpen[items[i].id]) { onOpen(items[i]) } }
+        // One height for the whole set (owner: cards in a carousel never jump at scroll): every card is laid out at once and grows to the
+        // tallest, which a wrapped price (a web range) can make one line taller.
+        var tallest by remember(items) { mutableStateOf(0) }
+        val density = LocalDensity.current
+        CardPager(items.size, index, onIndex, "item", composeAll = true) { i ->
+            ItemCard(items[i], items[i].id == pick, photos, cantOpen[items[i].id],
+                Modifier.onSizeChanged { if (it.height > tallest) tallest = it.height }.heightIn(min = with(density) { tallest.toDp() })) { onOpen(items[i]) }
+        }
     }
 }
 
@@ -143,8 +156,8 @@ fun NearItemCard(i: ItemFact, isPick: Boolean, line: String?, onOpen: () -> Unit
  * Every text slot keeps its height when empty, so cards in a set are the same height; a photo that doesn't load leaves its square empty.
  */
 @Composable
-fun ItemCard(i: ItemFact, isPick: Boolean, photo: Boolean = i.photo != null, cantOpen: String? = null, onOpen: () -> Unit) = Column(
-    Modifier.fillMaxWidth().background(M.surface, RoundedCornerShape(LocalRadii.current.card))
+fun ItemCard(i: ItemFact, isPick: Boolean, photo: Boolean = i.photo != null, cantOpen: String? = null, modifier: Modifier = Modifier, onOpen: () -> Unit) = Column(
+    modifier.fillMaxWidth().background(M.surface, RoundedCornerShape(LocalRadii.current.card))
         .clickable(role = Role.Button, onClickLabel = "Open ${i.title}", onClick = onOpen).padding(M.p),
     verticalArrangement = Arrangement.spacedBy(M.p),
 ) {

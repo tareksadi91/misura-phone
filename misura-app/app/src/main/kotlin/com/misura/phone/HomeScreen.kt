@@ -558,7 +558,11 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             val thinking = o?.s?.status == SessionStatus.THINKING
             // A target only counts inside its own task (a notification can switch tasks while you type).
             val target: Looking? = targetId?.takeIf { targetSession == openId }?.let { o?.facts?.get(it)?.looking() ?: o?.items?.get(it)?.looking() }
-            val lookingFront = front?.looking() ?: items.getOrNull(nav.index)?.looking()
+            // "It" means the card in front: nothing is looked at while the answer, the steps or any other screen is on top (14 Dec).
+            val lookingFront = if (nav.top == Screen.Root || nav.top == Screen.FullMap || nav.top is Screen.Detail) front?.looking() ?: items.getOrNull(nav.index)?.looking() else null
+            // The pinned card follows that: gone with the card (an answer opened over it), back when the cards are, if the field is still being used.
+            val cardsFront = lookingFront != null
+            LaunchedEffect(cardsFront, openId) { if (!cardsFront) targetId = null else if (focused && !cleared) targetId = lookingFront?.id }
             val say = o?.s?.say?.let { if (o.stale && it is Say.Answer && it.citations.isEmpty()) Say.Answer("Older answer. Ask again for current details.") else it }
             // What Misura last answered: the answer itself, or, while a card waits, the answer it gave beside the card (Codex review).
             val answer = (say as? Say.Answer) ?: o?.s?.approvalAnswer?.takeIf { say is Say.Approve }
@@ -566,8 +570,8 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             // sit one tap back, under the usual "‹ N places"; the pick card keeps the reason saved at show_places. A sourced answer already took
             // the whole screen ([foundInFront]), so it is left as it was.
             val shownPlaces = o?.s?.places
-            val laterAnswer = o != null && !o.stale && shownPlaces != null && o.s.status != SessionStatus.THINKING && (say as? Say.Answer)?.let { it.citations.isEmpty() && it.line != shownPlaces.line } == true
-            LaunchedEffect(openId, laterAnswer, o?.s?.revision) {
+            val laterAnswer = o != null && !o.stale && shownPlaces != null && (say as? Say.Answer)?.let { it.citations.isEmpty() && it.line != shownPlaces.line } == true
+            LaunchedEffect(openId, laterAnswer, o?.turn, o?.s?.status) { // a new owner turn or a status change re-decides; a save alone never pulls you off the cards you went back to
                 if (laterAnswer && nav.stack == listOf(Screen.Root)) nav = nav.open(Screen.Answer)
                 else if (!laterAnswer && nav.top == Screen.Answer) nav = nav.back() ?: nav
             }

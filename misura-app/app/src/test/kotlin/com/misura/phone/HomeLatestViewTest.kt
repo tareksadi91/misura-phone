@@ -8,6 +8,8 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performTextInput
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.misura.core.agent.*
@@ -15,6 +17,7 @@ import com.misura.phone.screen.CAROUSEL_TAG
 import com.misura.phone.store.*
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
+import io.kotest.matchers.shouldBe
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -34,7 +37,11 @@ class HomeLatestViewTest {
     private fun waitFor(text: String) = rule.waitUntil(10_000) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
     private fun carousel() = rule.onAllNodesWithTag(CAROUSEL_TAG).fetchSemanticsNodes().isNotEmpty()
 
-    @Test fun aLaterAnswerIsInFrontAndTheCardsAreOneTapBackWithThePicksReason() {
+    /** What the model was sent as the owner's words, one entry per follow-up (the "Looking at" note rides in the same text). */
+    private val said = mutableListOf<String>()
+    private class Env(val agent: Agent, val id: String, val close: () -> Unit)
+
+    private fun env(): Env {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(app, MisuraDb::class.java).build()
         val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
@@ -55,7 +62,8 @@ class HomeLatestViewTest {
         var step = 0
         val brain = object : Brain {
             override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply = when {
-                "when does it open" in turns.last().content.toString() -> BrainReply.Text(buildJsonObject { put("role", "model"); putJsonArray("parts") { addJsonObject { put("text", "Opens at 8.") } } }, "Opens at 8.")
+                "when does it open" in turns.last().content.toString() || "sunday" in turns.last().content.toString() || "again" in turns.last().content.toString() ->
+                    turns.last().content.toString().also { said += it }.let { t -> (if ("sunday" in t) "Closed on Sunday." else "Opens at 8.").let { a -> BrainReply.Text(buildJsonObject { put("role", "model"); putJsonArray("parts") { addJsonObject { put("text", a) } } }, a) } }
                 step++ == 0 -> calls(FIND_PLACES to buildJsonObject { put("query", "cafés") })
                 else -> calls("show_places" to buildJsonObject { putJsonArray("placeIds") { add("cafe"); add("bar") }; put("pick", "cafe"); put("line", "Test Café has the best flat white.")
                     putJsonArray("reasons") { addJsonObject { put("placeId", "bar"); put("reason", "Big tables, but loud") } } })
@@ -68,6 +76,11 @@ class HomeLatestViewTest {
             id
         }
         rule.setContent { HomeScreen(agent, sessions, null, OpenRequest(id, 1)) }
+        return Env(agent, id) { scope.cancel(); db.close() }
+    }
+
+    @Test fun aLaterAnswerIsInFrontAndTheCardsAreOneTapBackWithThePicksReason() {
+        val (agent, id, close) = env().let { Triple(it.agent, it.id, it.close) }
         waitFor("Test Café has the best flat white.")
         waitFor("Big tables, but loud")
         assert(carousel())
@@ -79,6 +92,33 @@ class HomeLatestViewTest {
         waitFor("Test Café has the best flat white.")
         assert(carousel())
         rule.onAllNodesWithText("Opens at 8.").assertCountEquals(0) // the answer never sits on a card
-        scope.cancel(); db.close()
+        close()
+    }
+
+    private fun ask(text: String) {
+        rule.onNode(androidx.compose.ui.test.hasSetTextAction()).performClick()
+        rule.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextInput(text)
+        rule.onNodeWithText("Ask").performClick()
+    }
+
+    // 14 Dec review: with the answer screen in front, "it" still meant the card that is now hidden.
+    @Test fun theLookedAtPlaceIsSentOnlyWhileItsCardIsInFront() {
+        val e = env()
+        waitFor("Test Café has the best flat white.")
+        ask("when does it open")
+        waitFor("Opens at 8.")
+        rule.waitUntil(5_000) { said.size == 1 }
+        said[0].contains("(Looking at:") shouldBe true // the cards were in front
+        rule.waitUntil(5_000) { !carousel() }
+        ask("is it open sunday")
+        rule.waitUntil(5_000) { said.size == 2 }
+        waitFor("Closed on Sunday.")
+        said[1].contains("(Looking at:") shouldBe false // the answer screen is in front: no hidden card is "it"
+        rule.onNodeWithText("‹ 2 places").performClick()
+        waitFor("Test Café has the best flat white.")
+        ask("and again")
+        rule.waitUntil(5_000) { said.size == 3 }
+        said[2].contains("(Looking at:") shouldBe true // back on the cards
+        e.close()
     }
 }

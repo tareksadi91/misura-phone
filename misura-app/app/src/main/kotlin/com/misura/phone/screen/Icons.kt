@@ -119,7 +119,7 @@ private const val MIN_COVER = 0.02f // an empty or near-empty foreground is no m
 private const val SOLID = 128 // alpha from which a foreground pixel is part of the mark
 
 /** Thin single-colour line icons for apps in steps (design-system §3): 16 at mockup scale, 1.4 stroke, text-2. */
-enum class Icon { Pin, Star, Bowl, Chat, Search, Note }
+enum class Icon { Pin, Star, Bowl, Chat, Search, Note, Pencil }
 
 @Composable
 fun LineIcon(icon: Icon, modifier: Modifier = Modifier, color: Color = M.text2) = Canvas(modifier.size(16.u)) {
@@ -150,6 +150,8 @@ fun LineIcon(icon: Icon, modifier: Modifier = Modifier, color: Color = M.text2) 
         }
         // A bookmark: something kept.
         Icon.Note -> drawPath(Path().apply { moveTo(p(4f, 2f).x, p(4f, 2f).y); lineTo(p(12f, 2f).x, p(12f, 2f).y); lineTo(p(12f, 14f).x, p(12f, 14f).y); lineTo(p(8f, 10.5f).x, p(8f, 10.5f).y); lineTo(p(4f, 14f).x, p(4f, 14f).y); close() }, color, style = st)
+        // A pencil: write something new.
+        Icon.Pencil -> { drawPath(Path().apply { moveTo(p(2.5f, 13.5f).x, p(2.5f, 13.5f).y); lineTo(p(3.2f, 10.2f).x, p(3.2f, 10.2f).y); lineTo(p(10.6f, 2.8f).x, p(10.6f, 2.8f).y); lineTo(p(13.2f, 5.4f).x, p(13.2f, 5.4f).y); lineTo(p(5.8f, 12.8f).x, p(5.8f, 12.8f).y); close() }, color, style = st); drawLine(color, p(9f, 4.4f), p(11.6f, 7f), st.width, StrokeCap.Round) }
         Icon.Search -> { drawCircle(color, w * 4.5f / 16f, p(7f, 7f), style = st); drawLine(color, p(10.4f, 10.4f), p(14f, 14f), st.width, StrokeCap.Round) }
         Icon.Chat -> drawPath(Path().apply {
             moveTo(p(2f, 3f).x, p(2f, 3f).y); lineTo(p(14f, 3f).x, p(14f, 3f).y); lineTo(p(14f, 11f).x, p(14f, 11f).y)

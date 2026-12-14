@@ -40,6 +40,8 @@ private const val FIND_MAX = 20
 class Notebook(private val prefs: SharedPreferences, private val clock: () -> Long, private val cipher: StorageCipher = StorageCipher.shared,
     /** Test seam: runs between a first read's "nothing cached" check and its load. */ private val afterCacheMiss: () -> Unit = {}) {
     private val lock = Mutex()
+    /** Writing notes by hand, owned here so it lives as long as the notebook (the process), not as long as a screen. */
+    val editing: NoteEditing by lazy { NoteEditing(this) }
     private val json = Json { ignoreUnknownKeys = true }
     private val list = ListSerializer(Note.serializer())
     /** The last list the store CONFIRMED (read from it once, then set by every commit that returned true): a write that was not confirmed never shows, so a row stays, an old text stays and a retry acts on the real state. */
@@ -64,13 +66,30 @@ class Notebook(private val prefs: SharedPreferences, private val clock: () -> Lo
     private fun save(notes: List<Note>) = prefs.putSecret(NOTEBOOK_KEY, json.encodeToString(list, notes), cipher).also { if (it) confirmed = notes }
 
     /** The saved note, or the one already saved from the same words within 2 minutes (a retried or repeated save); null = not saved. */
-    suspend fun add(text: String, origin: String, project: String?): Note? = lock.withLock { synchronized(state) {
-        val notes = all() ?: return@synchronized null
+    suspend fun add(text: String, origin: String, project: String?): Note? = lock.withLock { synchronized(state) { addLocked(text, origin, project) } }
+
+    private fun addLocked(text: String, origin: String, project: String?): Note? {
+        val notes = all() ?: return null
         val now = clock()
         val words = text.trim()
-        notes.firstOrNull { now - it.created < DUPLICATE_WINDOW_MS && it.text.trim().equals(words, ignoreCase = true) }?.let { return@synchronized it }
+        notes.firstOrNull { now - it.created < DUPLICATE_WINDOW_MS && it.text.trim().equals(words, ignoreCase = true) }?.let { return it }
         val note = Note(UUID.randomUUID().toString(), now, now, words, origin, project?.trim()?.takeIf { it.isNotEmpty() })
-        if (save(notes + note)) note else null
+        return if (save(notes + note)) note else null
+    }
+
+    /** What [editOrFork] did: the note was changed, or it had changed meanwhile and the words were kept as a note of their own. */
+    enum class Edited { SAVED, FORKED }
+
+    /**
+     * Saves an editor's words over note [id] only if it still says [expected] (what the editor opened with), checked under the same lock as the write.
+     * Changed or deleted meanwhile: nothing is overwritten, the words are kept as a new typed note ([Edited.FORKED]). null = not saved.
+     */
+    suspend fun editOrFork(id: String, expected: String, text: String): Edited? = lock.withLock { synchronized(state) {
+        val notes = all() ?: return@synchronized null
+        val cur = notes.firstOrNull { it.id == id }
+        if (cur != null && cur.text.trim() == expected.trim()) {
+            if (save(notes.map { if (it.id == id) it.copy(text = text.trim(), edited = clock()) else it })) Edited.SAVED else null
+        } else addLocked(text, "typed", null)?.let { Edited.FORKED }
     } }
 
     suspend fun edit(id: String, text: String): Boolean = lock.withLock { synchronized(state) {

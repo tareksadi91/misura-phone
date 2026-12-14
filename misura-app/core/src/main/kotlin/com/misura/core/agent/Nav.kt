@@ -11,6 +11,8 @@ sealed interface Screen {
     /** Debug builds only: the owner's notes, opened from Home beside Earlier (no task is open). */
     data object Notes : Screen
     data class Note(val id: String) : Screen
+    /** The editor for a note not yet written (Notes' pencil); its draft lives in Home's saved state. */
+    data object NewNote : Screen
 }
 
 /** Immutable so the UI can hold it in Compose state; [index] = the carousel card you're on (kept across detail and back). */
@@ -97,6 +99,7 @@ fun backLabel(s: Session, facts: Map<String, PlaceFact>, nav: Nav): String {
         Screen.Answer -> "Answer"
         Screen.Notes -> "Notes"
         is Screen.Note -> "Note"
+        Screen.NewNote -> "New note"
     }
 }
 

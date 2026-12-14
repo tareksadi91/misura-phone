@@ -2,7 +2,19 @@ package com.misura.phone.screen
 
 import android.content.Context
 import android.content.Intent
-import androidx.compose.foundation.background
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,8 +32,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -36,7 +50,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.misura.core.agent.Nav
 import com.misura.core.agent.Screen
 import com.misura.phone.TaskLine
+import com.misura.phone.setup.groupLabel
+import com.misura.phone.setup.groupName
+import com.misura.phone.cards.Looks
 import com.misura.phone.brain.NOTE_MAX
+import com.misura.phone.brain.NoteEditing
 import com.misura.phone.brain.Note
 import com.misura.phone.brain.Notebook
 import com.misura.phone.brain.RefStatus
@@ -54,6 +72,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /** Shown when there are no notes (and no search): how one gets made. */
 const val NOTES_EMPTY = "Say or type: make a note of …"
@@ -63,11 +84,23 @@ const val NOTES_SEARCH = "Search notes"
 /** Under a note: its project (if the owner named one) and how it came in. */
 fun noteSubline(n: Note): String = listOfNotNull(n.project, if (n.origin == "voice") "on a walk" else "typed").joinToString(" · ")
 
-/** "References: 3 files, updated 2 h ago" / "References: failed, last 2 h ago"; null = never refreshed, nothing to say. */
-fun referencesLine(s: RefStatus, now: Long): String? = when {
-    s.lastError != null -> "References: failed" + (s.lastOk?.let { ", last ${ageWords(it, now)}" } ?: "")
-    s.lastOk != null -> "References: ${s.files} ${if (s.files == 1) "file" else "files"}, updated ${ageWords(s.lastOk, now)}"
-    else -> null
+/** Only when the last refresh failed: "References didn't update · 2 h ago" (the age of the last good copy). A refresh that worked, or none yet, says nothing. */
+fun referencesLine(s: RefStatus, now: Long): String? =
+    if (s.lastError == null) null else "References didn't update" + (s.lastOk?.let { " · ${ageWords(it, now)}" } ?: "")
+
+/** The list's time groups (14 Dec): today, the other days of the last week (a weekday name is never ambiguous), everything older. */
+enum class NoteGroup(val label: String) { TODAY("Today"), WEEK("This week"), EARLIER("Earlier") }
+
+fun noteGroup(created: Long, now: Long, zone: ZoneId): NoteGroup {
+    val day = Instant.ofEpochMilli(created).atZone(zone).toLocalDate()
+    val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    return when { !day.isBefore(today) -> NoteGroup.TODAY; day.isAfter(today.minusDays(7)) -> NoteGroup.WEEK; else -> NoteGroup.EARLIER }
+}
+
+/** Under a note: how it came in, then when (today HH:mm, this week the weekday, earlier "d MMM"), in the phone's time zone. */
+fun noteDetail(n: Note, now: Long, zone: ZoneId, locale: Locale = Locale.getDefault()): String {
+    val pattern = when (noteGroup(n.created, now, zone)) { NoteGroup.TODAY -> "HH:mm"; NoteGroup.WEEK -> "EEE"; NoteGroup.EARLIER -> "d MMM" }
+    return noteSubline(n) + " · " + DateTimeFormatter.ofPattern(pattern, locale).format(Instant.ofEpochMilli(n.created).atZone(zone))
 }
 
 /** One `---` block per note (id, created, edited, origin, project when named), then its words. */
@@ -99,13 +132,17 @@ fun shareNotes(context: Context, markdown: String) {
     context.startActivity(Intent.createChooser(send, "Export notes").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
 
+const val NOTE_PLACEHOLDER = "Write a note…"
+
 /**
- * The Notes screens, shown on Home while the nav stack's top is [Screen.Notes] (the list) or [Screen.Note] (one note open). The stack lives in
- * Home's saved nav state, so rotation and process restore land on the same screen. Debug builds only: Home passes a notebook only then.
- * [onNav] = a new stack; [onHome] = back from the list. [query] = what the bottom field says ("Search notes"). Never throws to the caller.
+ * The Notes screens, shown on Home while the nav stack's top is [Screen.Notes] (the list), [Screen.Note] (one note open) or [Screen.NewNote]
+ * (the editor, empty). The stack lives in Home's saved nav state, so rotation and process restore land on the same screen. Debug builds only:
+ * Home passes a notebook only then. [onNav] = a new stack; [onHome] = back from the list. [query] = what the bottom field says ("Search notes").
+ * [now] and [zone] group the list by day. Writing is [NoteEditing]'s (it lives with the notebook); this only draws and forwards. Never throws to the caller.
  */
 @Composable
-fun NotesPane(nav: Nav, onNav: (Nav) -> Unit, onHome: () -> Unit, notebook: Notebook, query: String, now: Long, refStatus: () -> RefStatus?, onExport: (String) -> Unit, modifier: Modifier = Modifier) {
+fun NotesPane(nav: Nav, onNav: (Nav) -> Unit, onHome: () -> Unit, notebook: Notebook, query: String, now: Long, refStatus: () -> RefStatus?, onExport: (String) -> Unit, modifier: Modifier = Modifier,
+    zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault(), editing: NoteEditing = notebook.editing) {
     var loaded by remember { mutableStateOf(false) }
     var notes by remember { mutableStateOf<List<Note>?>(emptyList()) }
     var status by remember { mutableStateOf<RefStatus?>(null) }
@@ -122,28 +159,35 @@ fun NotesPane(nav: Nav, onNav: (Nav) -> Unit, onHome: () -> Unit, notebook: Note
         onDispose { lifecycle.removeObserver(observer) }
     }
     var handled by remember { mutableIntStateOf(0) }
-    // Read from the store (never a copy that could be stale) at the start, each time the list comes back to the front and on resume; opening a note reads nothing.
-    LaunchedEffect(notebook, top == Screen.Notes, resumes) {
-        if (loaded && top !is Screen.Notes && handled == resumes) return@LaunchedEffect
-        handled = resumes
+    var handledVersion by remember { mutableIntStateOf(0) }
+    // Read from the store (never a copy that could be stale) at the start, each time the list comes back to the front, on resume and when the editor's controller wrote.
+    LaunchedEffect(notebook, top == Screen.Notes, resumes, editing.version) {
+        if (loaded && top !is Screen.Notes && handled == resumes && handledVersion == editing.version) return@LaunchedEffect
+        handled = resumes; handledVersion = editing.version
         withContext(Dispatchers.IO) { notebook.all() to runCatching(refStatus).getOrNull() }.let { (all, refs) -> notes = all; status = refs; loaded = true; line = null }
     }
     val scope = rememberCoroutineScope()
     fun back() { nav.back()?.let(onNav) ?: onHome() }
+    LaunchedEffect(top != Screen.Notes) { if (top != Screen.Notes) editing.notice = null }
+    // Back on Notes with words that could not be saved: straight into the editor with those words (on their note, or as a new one if it is gone).
+    val unsaved = editing.unsaved
+    LaunchedEffect(loaded, top == Screen.Notes, unsaved) {
+        if (!loaded || top != Screen.Notes || unsaved == null) return@LaunchedEffect
+        val s = editing.resume(unsaved.id != null && notes?.any { it.id == unsaved.id } == true)
+        onNav(nav.open(if (s.id == null) Screen.NewNote else Screen.Note(s.id)))
+    }
     Column(modifier) {
         if (top is Screen.Note) {
             val note = notes?.firstOrNull { it.id == top.id }
-            // The note is gone (deleted on the phone, or the list could not be read): back to the list rather than an empty card.
+            // The note is gone (deleted on the phone, or the list could not be read): back to the list rather than an empty editor.
             LaunchedEffect(loaded, note == null) { if (loaded && note == null) back() }
-            NavLine("Notes", "", 0, onBack = ::back, onSteps = {}, Modifier.padding(horizontal = M.gutter - M.m))
-            Spacer(Modifier.weight(1f))
-            if (note != null) NoteCard(note,
-                onSave = { text -> withContext(Dispatchers.IO) { notebook.edit(note.id, text) }.also { ok -> if (ok) { notes = withContext(Dispatchers.IO) { notebook.all() }; back() } } },
-                // A deleted note is gone from the list, and the effect above takes you back to it.
-                onDelete = { withContext(Dispatchers.IO) { notebook.delete(note.id) }.also { ok -> if (ok) notes = withContext(Dispatchers.IO) { notebook.all() } } })
+            if (note != null) NoteEditor(remember(top) { editing.begin(note.id, note.text) }, editing, onBack = ::back)
+        } else if (top == Screen.NewNote) {
+            // Typed by hand: origin "typed", no project.
+            NoteEditor(remember(top) { editing.begin(null, "") }, editing, onBack = ::back)
         } else {
             NavLine("Home", "Notes", 0, onBack = ::back, onSteps = {}, Modifier.padding(horizontal = M.gutter - M.m), title = true)
-            if (loaded) NotesList(notes, query, status?.let { referencesLine(it, now) }, line,
+            if (loaded) NotesList(notes, query, status?.let { referencesLine(it, now) }, line ?: editing.notice, now, zone, locale,
                 onOpen = { onNav(nav.open(Screen.Note(it.id))) },
                 onRemove = { n ->
                     // A failed delete throws: the line springs back, and says so.
@@ -156,53 +200,74 @@ fun NotesPane(nav: Nav, onNav: (Nav) -> Unit, onHome: () -> Unit, notebook: Note
     }
 }
 
-/** The list, newest first like Earlier: plain lines, swipe to Delete, then Export and the references line. */
+/** Home (and any host) calls this with whether an editor is on screen: going from yes to no is the owner navigating away (the Home gesture, a notification), which saves. A screen being rebuilt (rotation) is not that. */
 @Composable
-fun NotesList(notes: List<Note>?, query: String, references: String?, note: String?, onOpen: (Note) -> Unit, onRemove: suspend (Note) -> Unit, onExport: () -> Unit) {
+fun LeaveEditorOnNavAway(editing: NoteEditing, inEditor: Boolean) {
+    LaunchedEffect(inEditor) { if (!inEditor) editing.session?.let { editing.leave(it, explicit = false) } }
+}
+
+/** The list grouped by time (Today, This week, Earlier; a group with no notes shows nothing), swipe to Delete, then the references line (only when the last refresh failed) and Export as the last line. */
+@Composable
+fun NotesList(notes: List<Note>?, query: String, references: String?, note: String?, now: Long, zone: ZoneId, locale: Locale, onOpen: (Note) -> Unit, onRemove: suspend (Note) -> Unit, onExport: () -> Unit) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = M.gutter - M.m)) {
         if (notes == null) { Text(NOTES_UNREADABLE, style = ST.step, color = M.text2, modifier = Modifier.padding(vertical = 12.dp)); return@Column }
         val shown = notes.matching(query)
         if (shown.isEmpty()) Text(if (notes.isEmpty()) NOTES_EMPTY else "No notes match.", style = ST.step, color = M.text2, modifier = Modifier.padding(vertical = 12.dp))
-        shown.forEach { n -> androidx.compose.runtime.key(n.id) {
-            TaskLine(n.text, maxLines = 2, action = "Delete", onRemove = { onRemove(n) }, detail = noteSubline(n)) { onOpen(n) }
+        // Search keeps the groups: the same code, and a result still says how old it is.
+        val groups = shown.groupBy { noteGroup(it.created, now, zone) }
+        NoteGroup.entries.forEach { g -> groups[g]?.let { inGroup ->
+            Text(groupLabel(g.label), style = groupName,
+                modifier = Modifier.padding(top = 14.u, bottom = 5.u).semantics { heading() })
+            inGroup.forEach { n -> androidx.compose.runtime.key(n.id) {
+                TaskLine(n.text, maxLines = 2, action = "Delete", onRemove = { onRemove(n) }, detail = noteDetail(n, now, zone, locale)) { onOpen(n) }
+            } }
         } }
         note?.let { Text(it, style = ST.step, color = M.text2, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(vertical = 12.dp)) }
-        if (notes.isNotEmpty()) Text("Export", style = ST.nav, color = M.text,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Export notes", onClick = onExport).padding(vertical = 16.dp))
         references?.let { Text(it, style = ST.date, modifier = Modifier.padding(vertical = 12.dp)) }
+        if (notes.isNotEmpty()) Text("Export all notes", style = ST.step, color = M.text2,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Export notes", onClick = onExport).padding(vertical = 16.dp))
     }
 }
 
 /**
- * One note, open: its words editable, Save (solid orange) and Delete (grey outline). [onSave] / [onDelete] return whether the store confirmed;
- * a failure says so on the card and keeps the words. Over [NOTE_MAX] characters Save is off and says why; the text is never cut.
+ * The full-screen editor for one note, new or open: it draws [session] and forwards. Done, "‹ Notes" and the system Back all ask [editing] to leave; Delete asks it to
+ * delete. Nothing is saved from here and nothing when this screen is torn down (rotation); a problem comes back as [NoteEditing.Session.message] and keeps the words.
  */
 @Composable
-fun NoteCard(note: Note, onSave: suspend (String) -> Boolean, onDelete: suspend () -> Boolean) {
-    var text by rememberSaveable(note.id) { mutableStateOf(note.text) }
-    var problem by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    val length = text.trim().length
-    val over = length > NOTE_MAX
-    fun run(failure: String, work: suspend () -> Boolean) {
-        if (busy) return
-        busy = true; problem = null
-        scope.launch { try { if (!work()) problem = failure } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { problem = failure } finally { busy = false } }
-    }
-    Column(Modifier.fillMaxWidth().background(M.surface, RoundedCornerShape(LocalRadii.current.card)).padding(M.p), verticalArrangement = Arrangement.spacedBy(M.p)) {
-        Column(Modifier.padding(start = 12.u, end = 12.u, top = 8.u, bottom = 8.u), verticalArrangement = Arrangement.spacedBy(4.u)) {
-            Text(noteSubline(note), style = T.src)
-            // Bounded (about 8 lines, scrolls inside) so the error and the buttons below it never leave the screen; locked while a save is out.
-            Column(Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState())) {
-                Field(text, { text = it; problem = null }, hint = "Note", label = "Note text", acceptInput = !busy)
-            }
-            val say = if (over) "$length characters, over the $NOTE_MAX limit. Shorten it." else problem
-            if (say != null) Text(say, style = ST.step, color = M.text2, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+fun NoteEditor(session: NoteEditing.Session, editing: NoteEditing, onBack: () -> Unit) {
+    var field by remember(session.token) { mutableStateOf(session.text.let { TextFieldValue(it, TextRange(it.length)) }) }
+    val busy = session.state != NoteEditing.State.OPEN
+    LaunchedEffect(session.state) { if (session.state == NoteEditing.State.DONE && session.goBack) onBack() }
+    val length = field.text.trim().length
+    val over = session.over
+    val existing = session.id != null
+    fun finish() = editing.leave(session, explicit = true)
+    BackHandler { finish() }
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus(); keyboard?.show() } }
+    Column(Modifier.fillMaxSize()) {
+        NavLine("Notes", if (existing) "Delete" else "typed · now", 0, onBack = { finish() }, onSteps = {}, Modifier.padding(horizontal = M.gutter - M.m),
+            onWords = if (existing) ({ editing.delete(session) }) else null)
+        // The words fill the screen and scroll inside it; locked while a save is out.
+        Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = M.gutter - M.m, vertical = 8.dp)) {
+            if (field.text.isEmpty()) Text(NOTE_PLACEHOLDER, style = ST.said, color = M.text2)
+            BasicTextField(field, { if (!busy) { field = it; editing.type(session, it.text) } }, textStyle = ST.said, cursorBrush = SolidColor(M.orange),
+                modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Note text" })
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(M.p)) {
-            MButton("Save", Kind.Commit, Modifier.weight(1.6f), enabled = !over && length > 0 && !busy) { run("Not saved") { onSave(text.trim()) } }
-            MButton("Delete", Kind.Secondary, Modifier.weight(0.8f), enabled = !busy) { run("Not deleted") { onDelete() } }
+        val say = if (over) "$length characters, over the $NOTE_MAX limit. Shorten it." else session.message
+        Row(Modifier.fillMaxWidth().padding(horizontal = M.gutter - M.m), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            if (say != null) Text(say, style = ST.step, color = M.text2, modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
+            else Spacer(Modifier.weight(1f))
+            if (say == null && length > COUNT_FROM) Text("$length / $NOTE_MAX", style = ST.date, modifier = Modifier.padding(start = 12.dp))
+        }
+        // Rides on the keyboard (Home's column insets); the left is for the format buttons (PR B).
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = M.gutter - M.m), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            MButton("Done", Kind.Commit, enabled = !over && !busy, compact = true) { finish() }
         }
     }
 }
+
+
+/** The quiet "N / 400" shows only past this many characters. */
+private const val COUNT_FROM = 300

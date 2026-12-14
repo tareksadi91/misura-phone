@@ -194,8 +194,8 @@ private const val READ_GAP_MS = 300L
 private const val EARLIER_ROWS = 30
 
 internal val NavSaver = Saver<Nav, String>(
-    save = { n -> (listOf("${n.index}") + n.stack.map { when (it) { Screen.Root -> "r"; Screen.FullMap -> "m"; Screen.History -> "h"; Screen.Answer -> "a"; Screen.Notes -> "n"; is Screen.Note -> "n:${it.id}"; is Screen.Detail -> "d:${it.placeId}" } }).joinToString("|") },
-    restore = { s -> s.split("|").let { p -> Nav(p.drop(1).map { when { it == "m" -> Screen.FullMap; it == "h" -> Screen.History; it == "a" -> Screen.Answer; it == "n" -> Screen.Notes; it.startsWith("n:") -> Screen.Note(it.drop(2)); it.startsWith("d:") -> Screen.Detail(it.drop(2)); else -> Screen.Root } }, p[0].toInt()) } },
+    save = { n -> (listOf("${n.index}") + n.stack.map { when (it) { Screen.Root -> "r"; Screen.FullMap -> "m"; Screen.History -> "h"; Screen.Answer -> "a"; Screen.Notes -> "n"; is Screen.Note -> "n:${it.id}"; Screen.NewNote -> "nn"; is Screen.Detail -> "d:${it.placeId}" } }).joinToString("|") },
+    restore = { s -> s.split("|").let { p -> Nav(p.drop(1).map { when { it == "m" -> Screen.FullMap; it == "h" -> Screen.History; it == "a" -> Screen.Answer; it == "n" -> Screen.Notes; it == "nn" -> Screen.NewNote; it.startsWith("n:") -> Screen.Note(it.drop(2)); it.startsWith("d:") -> Screen.Detail(it.drop(2)); else -> Screen.Root } }, p[0].toInt()) } },
 )
 
 /**
@@ -267,7 +267,9 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     // The list of all tasks, finished ones included: one tap away from home, never on it.
     var earlier by rememberSaveable { mutableStateOf(false) }
     // Debug builds: the Notes screens sit on Home's nav stack while no task is open (reads state, so closures see it fresh).
-    fun notesOpen() = notebook != null && openId == null && (nav.top is Screen.Notes || nav.top is Screen.Note)
+    fun notesOpen() = notebook != null && openId == null && (nav.top is Screen.Notes || nav.top is Screen.Note || nav.top == Screen.NewNote)
+    // The editor saves on Back itself (its own handler), so Home's does not pop the stack under it.
+    fun notesEditing() = notesOpen() && nav.top != Screen.Notes
     // What the bottom field says on the Notes list ("Search notes").
     var notesQuery by rememberSaveable { mutableStateOf("") }
     val fieldFocus = remember { FocusRequester() }
@@ -279,6 +281,15 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     val sheet = rememberAppSheetState()
     val plainHome = openId == null && !earlier && !notesOpen()
     val notesOn = notesOpen()
+    // Writing a note by hand is the notebook's own controller (it outlives screens). Home tells it when the owner navigates away from the editor, and keeps
+    // what must survive process death (the open session, words that could not be saved) in its saved state.
+    val noteEditing = notebook?.editing
+    if (noteEditing != null) {
+        var editingSaved by rememberSaveable { mutableStateOf("") }
+        remember(noteEditing) { noteEditing.restore(editingSaved) }
+        LaunchedEffect(noteEditing.stamp) { editingSaved = noteEditing.snapshot() }
+        com.misura.phone.screen.LeaveEditorOnNavAway(noteEditing, notesOn && notesEditing())
+    }
     LaunchedEffect(notesOn) { if (!notesOn) notesQuery = "" }
     val view = LocalView.current
     val requestIme = remember(view, nativeKeyboard, fieldFocus, focus) {
@@ -537,7 +548,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             requestIme.focusLost(); requestIme.cancel(); focus.clearFocus()
         }
     }
-    BackHandler(enabled = openId != null || earlier || notesOpen()) { navEpoch.incrementAndGet(); if (openId == null) { if (earlier) earlier = false else nav = nav.back() ?: Nav() } else nav = nav.back() ?: run { goHome(); nav } }
+    BackHandler(enabled = openId != null || earlier || (notesOpen() && !notesEditing())) { navEpoch.incrementAndGet(); if (openId == null) { if (earlier) earlier = false else nav = nav.back() ?: Nav() } else nav = nav.back() ?: run { goHome(); nav } }
     BackHandler(enabled = animateRequest && focused) { requestIme.hide() }
 
     val atmosphere = atmosphereOf(plainHome, earlier || notesOn, requestKeyboard, listening, homeHasLines, open?.takeIf { it.s.id == openId }, nav, openId != null)
@@ -623,7 +634,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                 val openHistory = { if (nav.top != Screen.History) nav = nav.open(Screen.History) }
                 // At the root, your words already show as the echo while Misura works or asks: the nav line doesn't repeat them.
                 val echoed = thinking || (places.isEmpty() && items.isEmpty() && (say !is Say.Approve || !finished))
-                NavLine(backLabel(o.s, o.facts, nav), when (val t = nav.top) { is Screen.Detail -> o.facts[t.placeId]?.label ?: ""; Screen.FullMap -> "Map"; Screen.History -> "Steps"; Screen.Notes -> "Notes"; is Screen.Note -> "Note"; Screen.Root, Screen.Answer -> if (echoed) "" else o.asked },
+                NavLine(backLabel(o.s, o.facts, nav), when (val t = nav.top) { is Screen.Detail -> o.facts[t.placeId]?.label ?: ""; Screen.FullMap -> "Map"; Screen.History -> "Steps"; Screen.Notes -> "Notes"; is Screen.Note -> "Note"; Screen.NewNote -> "New note"; Screen.Root, Screen.Answer -> if (echoed) "" else o.asked },
                     o.steps.size, onBack = { nav = nav.back() ?: run { keyboard?.hide(); focus.clearFocus(); goHome(); nav } }, onSteps = openHistory,
                     Modifier.padding(horizontal = M.gutter - M.m))
                 Box(Modifier.weight(1f).fillMaxWidth().pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false); pressed = true; waitForUpOrCancellation(); pressed = false } }) {
@@ -642,7 +653,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                             else o.thread.forEach { x -> Past(x.asked, o.steps.filter { it.turn in x.turn..x.last }, x.answer, now, cited = x.citedAnswer) }
                         }
                         // Notes sit on Home, never inside a task (nav is reset when one opens): nothing to draw here.
-                        Screen.Notes, is Screen.Note -> {}
+                        Screen.Notes, is Screen.Note, Screen.NewNote -> {}
                         is Screen.Detail -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(M.p)) {
                             if (say is Say.Approve && !finished && front == null && !thinking) Drafted(o, say, turnSteps, now, openHistory)
                             else if (thinking) Working(o, turnSteps, now, openHistory, thinking = true)
@@ -826,7 +837,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             // A phone with a side key has no talk button (his call, 15 Nov); the Listening sign in the field's place says it hears you.
             val sideKey = com.misura.phone.hidden.SideKey.seen
             // An open note has its own card at the bottom; the list searches with this field.
-            if (!(notesOn && nav.top is Screen.Note)) HomeInput(sheet, plainHome, plainHome && homeHasLines, text, onTextChange = { text = it },
+            if (!(notesOn && notesEditing())) HomeInput(sheet, plainHome, plainHome && homeHasLines, text, onTextChange = { text = it },
                 notesSearch = notesOn && nav.top is Screen.Notes, notesQuery = notesQuery, onNotesQuery = { notesQuery = it }, listening = listening,
                 requestIme = if (animateRequest) requestIme else null,
                 level = { voice?.level ?: 0f }, fieldFocus = fieldFocus, onFocus = { isFocused ->
@@ -834,7 +845,10 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                     focused = isFocused
                     if (!isFocused) requestIme.focusLost()
                 }, openFirstApp = { openFirstApp() }) {
-                if (talk != null && !sideKey && (listening || text.isBlank() && !focused)) TalkButton(listening, enabled = true,
+                if (notesOn && nav.top is Screen.Notes) com.misura.phone.cards.FieldButton("New note", onClick = {
+                    navEpoch.incrementAndGet(); keyboard?.hide(); focus.clearFocus(); focused = false; nav = nav.open(Screen.NewNote)
+                }) { com.misura.phone.screen.LineIcon(com.misura.phone.screen.Icon.Pencil, color = M.text) }
+                else if (talk != null && !sideKey && (listening || text.isBlank() && !focused)) TalkButton(listening, enabled = true,
                     onDown = { talkDown() },
                     onUp = { talk.up() }, onCancel = { talk.cancel() })
                 else if (sideKey && text.isBlank()) Unit
@@ -968,7 +982,7 @@ private fun HomeInput(sheet: AppSheetState, plainHome: Boolean, homeHasLines: Bo
 
             if (listening) com.misura.phone.screen.Listening(Modifier.padding(start = M.gutter - M.m), level = level)
         }
-        if (!searching) action()
+        if (!searchingApps) action()
     }) { parts, c ->
         val button = parts.getOrNull(1)
         val gap = if (button == null) 0 else M.gap.roundToPx()

@@ -39,7 +39,7 @@ import com.misura.phone.cards.*
 internal val pageTitle: TextStyle get() = if (Looks.nothing) TextStyle(fontFamily = Looks.ntype, fontSize = 26.s, lineHeight = 1.1.em, color = M.text)
     else TextStyle(fontFamily = Title, fontSize = 23.s, fontWeight = FontWeight(400), lineHeight = 1.1.em, color = M.text)
 /** Group name: small and quiet; Nothing's dot capitals in its look. */
-private val groupName: TextStyle get() = if (Looks.nothing) TextStyle(fontFamily = Looks.ndot55, fontSize = 11.s, letterSpacing = 0.04.em, color = M.text2)
+internal val groupName: TextStyle get() = if (Looks.nothing) TextStyle(fontFamily = Looks.ndot55, fontSize = 11.s, letterSpacing = 0.04.em, color = M.text2)
     else TextStyle(fontFamily = Sans, fontSize = 11.s, fontWeight = FontWeight.Medium, color = M.text2)
 private val rowText: TextStyle get() = ST.step
 private val rowValue: TextStyle get() = TextStyle(fontFamily = Sans, fontSize = 11.5.s, fontWeight = FontWeight(400), color = M.text2)

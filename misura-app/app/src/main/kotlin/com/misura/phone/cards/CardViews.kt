@@ -13,6 +13,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -258,6 +259,19 @@ fun Meter(on: Color = M.text, off: Color = M.barOff, blocks: Int = 7, modifier: 
     }
 }
 
+/** The field's look: Nothing a filled grey shape (a thin ring only when focused), Misura a sunk shape with an outline. One source for the field and the buttons beside it. */
+fun fieldSurface(shape: Shape, focused: Boolean = false): Modifier = if (Looks.nothing) Modifier.background(M.surface, shape)
+        .then(if (focused) Modifier.border(1.5.dp, M.text2, shape) else Modifier)
+    else Modifier.background(M.sunk, shape)
+        .border(if (focused) 2.dp else 1.dp, if (focused) Color(0xFFAAA49B) else Color(0xFF4C4640), shape)
+
+/** A round button in the field's style, beside a field in the same row (Notes' pencil): [width] wide, fills the row's height, 48 dp at least. */
+@Composable
+fun FieldButton(label: String, modifier: Modifier = Modifier, onClick: () -> Unit, icon: @Composable () -> Unit) {
+    Box(modifier.width(52.dp).heightIn(min = 48.dp).clip(RoundedCornerShape(50)).then(fieldSurface(RoundedCornerShape(50)))
+        .clickable(role = Role.Button, onClickLabel = label, onClick = onClick).semantics { contentDescription = label }, contentAlignment = Alignment.Center) { icon() }
+}
+
 @Composable
 fun Field(value: String, onChange: (String) -> Unit, hint: String, modifier: Modifier = Modifier,
     leading: (@Composable () -> Unit)? = null, keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
@@ -268,10 +282,7 @@ fun Field(value: String, onChange: (String) -> Unit, hint: String, modifier: Mod
     var fieldFocused by remember { mutableStateOf(false) }
     // Nothing look (§13): a filled grey pill like its search bar; only focus draws a thin grey ring.
     // Only the surface differs by look; focus, padding and the label are shared. The pill's round ends need more side room.
-    val surface = if (Looks.nothing) Modifier.background(M.surface, shape)
-        .then(if (fieldFocused) Modifier.border(1.5.dp, M.text2, shape) else Modifier)
-    else Modifier.background(M.sunk, shape)
-        .border(if (fieldFocused) 2.dp else 1.dp, if (fieldFocused) Color(0xFFAAA49B) else Color(0xFF4C4640), shape)
+    val surface = fieldSurface(shape, fieldFocused)
     val fieldModifier = modifier.fillMaxWidth().heightIn(min = 48.dp).then(surface)
         .onFocusChanged { fieldFocused = it.isFocused }
         .padding(horizontal = if (Looks.nothing) 14.u else 10.u, vertical = 8.u).semantics { contentDescription = label }

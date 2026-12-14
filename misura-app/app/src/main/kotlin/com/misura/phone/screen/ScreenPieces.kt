@@ -244,7 +244,8 @@ const val WAITED_TAG = "thinking-waited"
  * "n steps ›" opens the history. Both targets are at least 48 dp tall.
  */
 @Composable
-fun NavLine(back: String?, here: String, stepCount: Int, onBack: () -> Unit, onSteps: () -> Unit, modifier: Modifier = Modifier, title: Boolean = false) {
+fun NavLine(back: String?, here: String, stepCount: Int, onBack: () -> Unit, onSteps: () -> Unit, modifier: Modifier = Modifier, title: Boolean = false,
+    /** Makes the right-hand words a button (the open note's Delete) instead of the step count. */ onWords: (() -> Unit)? = null) {
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         if (back != null) Text("‹ $back", style = ST.nav, color = M.text, maxLines = 1,
             modifier = Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClickLabel = "Back", onClick = onBack).padding(end = 12.u).wrapCenter())
@@ -254,7 +255,7 @@ fun NavLine(back: String?, here: String, stepCount: Int, onBack: () -> Unit, onS
         val words = here.takeIf { back != null && it.isNotEmpty() }
         val count = if (stepCount > 0) "$stepCount ${if (stepCount == 1) "step" else "steps"} ›" else null
         if (words != null || count != null) Row((if (back != null) Modifier.weight(1f) else Modifier).heightIn(min = 48.dp)
-            .clickable(enabled = stepCount > 0, role = Role.Button, onClickLabel = "History", onClick = onSteps).padding(start = 12.u).wrapCenter(),
+            .clickable(enabled = stepCount > 0 || onWords != null, role = Role.Button, onClickLabel = if (onWords != null) words else "History", onClick = onWords ?: onSteps).padding(start = 12.u).wrapCenter(),
             horizontalArrangement = Arrangement.End) {
             // [title]: a fixed screen name (Earlier, Notes), in small dot capitals in the Nothing look (§13).
             if (words != null) Text(words, style = if (title && com.misura.phone.cards.Looks.nothing) ST.day else ST.nav, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))

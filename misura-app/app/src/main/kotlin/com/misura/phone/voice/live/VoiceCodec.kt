@@ -41,6 +41,9 @@ internal const val DO_WORK_IS = "Does the work the owner asked for: looks things
 internal const val THREAD = "thread"
 internal const val THREAD_IS = "The number of the thread the owner's words build on: they answer or correct that request, or act on what it found or said (\"navigate me there\", \"how long to walk\", \"send it to her too\", \"make it 8:30\", \"the second one\"). Leave it out for a new request."
 internal const val WORDS = "words"
+/** A call's own words count only when one reply split the owner's breath into several parts (a yes to a readback is a part too, Codex P2);
+ *  a lone call gets the owner's transcript, never the voice's rewrite (14 Dec walk: a named place went over as "the nearest coffee shop"). */
+internal fun List<VoiceEvent>.wordsOnlyWhenSplit() = if (size > 1) this else map { if (it is VoiceEvent.HandOver) it.copy(words = null) else it }
 internal const val WORDS_IS = "Only when what the owner just said holds requests for different threads (\"send it, and start the navigation\"): call do_work once per part, each with its thread and this part of their words, as they said it. Leave it out otherwise."
 internal const val ANSWER = "answer_send"
 internal const val ANSWER_IS = "The owner's answer to the message just read out to them: send true = yes, send it; false = no, don't."

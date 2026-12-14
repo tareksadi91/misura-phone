@@ -33,18 +33,24 @@ fun factsFromResult(result: JsonObject): Map<String, PlaceFact> =
         )
     }.associateBy { it.id }
 
-/** All places this session's find_places calls returned; a later result for the same id wins. */
+/** All places this session's find_places calls returned; a later result for the same id wins, but never with less: a quick exact lookup of a
+ *  place already on a card keeps its hours, rating and photos (Codex P2). */
 fun placeFacts(turns: List<Turn>): Map<String, PlaceFact> {
     val out = LinkedHashMap<String, PlaceFact>()
     turns.filter { it.role == "user" }.forEach { t ->
         (t.content["parts"] as? JsonArray).orEmpty().forEach { p ->
             val fr = (p as? JsonObject)?.get("functionResponse") as? JsonObject ?: return@forEach
             if ((fr["name"] as? JsonPrimitive)?.content != FIND_PLACES) return@forEach
-            (fr["response"] as? JsonObject)?.let { out.putAll(factsFromResult(it)) }
+            (fr["response"] as? JsonObject)?.let { r -> factsFromResult(r).forEach { (id, f) -> out[id] = out[id]?.let { f.over(it) } ?: f } }
         }
     }
     return out
 }
+
+/** This place's newer facts, with what it lacks taken from [old]. */
+private fun PlaceFact.over(old: PlaceFact) = copy(why = why ?: old.why, hours = hours ?: old.hours, week = week.ifEmpty { old.week }, lat = lat ?: old.lat,
+    lng = lng ?: old.lng, mapsUri = mapsUri ?: old.mapsUri, rating = rating ?: old.rating, ratingCount = ratingCount ?: old.ratingCount,
+    price = price ?: old.price, kind = kind ?: old.kind, photos = photos.ifEmpty { old.photos })
 
 /** Places content past the 30-day limit: name and why only. */
 fun PlaceFact.stale() = PlaceFact(id, label, why)

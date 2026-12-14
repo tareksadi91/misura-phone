@@ -73,8 +73,9 @@ class PocketGuide(private val app: Application) : Guide {
     }
 
     override suspend fun start(place: PlaceFact, mode: String): GuideStart = withContext(Dispatchers.Main) {
-        if (key().isEmpty()) return@withContext GuideStart.Unavailable("no navigation key in this build")
-        if (!NavigationApi.areTermsAccepted(app)) return@withContext GuideStart.Unavailable(TERMS)
+        // 14 Dec walk: a "walk" went to Maps with no line saying why; every fallback now names its reason.
+        if (key().isEmpty()) return@withContext GuideStart.Unavailable("no navigation key in this build").also { log("to Maps: no key") }
+        if (!NavigationApi.areTermsAccepted(app)) return@withContext GuideStart.Unavailable(TERMS).also { log("to Maps: terms not accepted (${conditions()})") }
         val g = ++gen
         val cached = nav != null
         val (n, why) = navigator()

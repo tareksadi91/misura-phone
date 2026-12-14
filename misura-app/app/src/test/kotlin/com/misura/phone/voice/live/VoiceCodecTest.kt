@@ -49,6 +49,11 @@ class OpenAiVoiceTest {
             addJsonObject { put("type", "function_call"); put("name", "do_work"); put("call_id", "c2"); put("arguments", "{\"thread\":1.0,\"words\":\"start the navigation\"}") } } } }.toString()
         c.parse(done) shouldBe listOf(VoiceEvent.HandOver("c1", 2, "send it"), VoiceEvent.HandOver("c2", 1, "start the navigation"), VoiceEvent.SpeechDone)
     }
+    /** 14 Dec walk: the owner said a place's name; the one call carried the voice's rewrite ("the nearest coffee shop") and the Agent never got the name. */
+    @Test fun oneCallsWordsAreTheOwnersNotTheVoices() {
+        val done = """{"type":"response.done","response":{"status":"completed","output":[{"type":"function_call","name":"do_work","call_id":"c1","arguments":"{\"words\":\"navigate to the nearest coffee shop\"}"}]}}"""
+        c.parse(done).first() shouldBe VoiceEvent.HandOver("c1")
+    }
     @Test fun eventsAsSent() {
         c.parse("""{"type":"session.updated","session":{}}""") shouldBe listOf(VoiceEvent.Ready)
         c.parse("""{"type":"input_audio_buffer.speech_started"}""") shouldBe listOf(VoiceEvent.SpeechStarted, VoiceEvent.Interrupted)
@@ -131,7 +136,7 @@ class GeminiVoiceTest {
         s.arr("tools")!!.single().jsonObject.arr("functionDeclarations")!!.jsonArray.single().jsonObject.obj("parameters")!!.obj("properties")!!.keys shouldBe setOf("thread", "words")
     }
     @Test fun aGeminiCallNamesItsThreadAndANoteLeavesTheTurnOpen() {
-        c.parse("""{"toolCall":{"functionCalls":[{"id":"f1","name":"do_work","args":{"thread":3,"words":"start it"}}]}}""") shouldBe listOf(VoiceEvent.HandOver("f1", 3, "start it"))
+        c.parse("""{"toolCall":{"functionCalls":[{"id":"f1","name":"do_work","args":{"thread":3,"words":"start it"}}]}}""") shouldBe listOf(VoiceEvent.HandOver("f1", 3))
         json(c.note("x").single()).obj("clientContent")!!.toString() shouldContain "\"turnComplete\":false"
     }
     @Test fun wordsCloseBeforeTheCallThatIsAboutThem() {

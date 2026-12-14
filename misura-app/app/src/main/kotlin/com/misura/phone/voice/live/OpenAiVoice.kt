@@ -102,7 +102,7 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
                 // A response cut short is not an answer to what the owner said last.
                 calls.mapNotNull { c -> val id = c.str("call_id") ?: return@mapNotNull null
                     when (c.str("name")) { DO_WORK -> handOver(id, c.str("arguments")); ANSWER -> sendArg(c.str("arguments"))?.let { VoiceEvent.Answer(id, it) }; else -> null }
-                } + listOfNotNull(VoiceEvent.SpeechDone.takeIf { whole })
+                }.let { e -> val split = e.filterIsInstance<VoiceEvent.HandOver>().wordsOnlyWhenSplit().iterator(); e.map { if (it is VoiceEvent.HandOver) split.next() else it } } + listOfNotNull(VoiceEvent.SpeechDone.takeIf { whole })
             }
             "error" -> when (val code = m.obj("error")?.let { it.str("code") ?: it.str("type") }.orEmpty().filter { it.isLetterOrDigit() || it == '_' }.take(60)) {
                 "conversation_already_has_active_response" -> { responding = true; ask = true; emptyList() }

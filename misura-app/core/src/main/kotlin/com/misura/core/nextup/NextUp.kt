@@ -48,11 +48,13 @@ private fun String.startsWithAny(phrases: List<String>) = phrases.firstOrNull { 
 
 private fun trainNumber(e: CalEvent) = TRAIN_NUMBER.find(e.title)?.value ?: TRAIN_NUMBER.find(e.location)?.value
 private fun trainBrand(e: CalEvent) = TRAIN_BRAND.containsMatchIn(e.title) || TRAIN_BRAND.containsMatchIn(e.location)
-/** Minutes late from the rail app's own notes, only from one that names this train's number (spaces ignored); else null: silent, never wrong. */
+/** Minutes late from the rail app's own notes, only from a sentence that names this train's number (spaces ignored); else null: silent, never wrong. */
 internal fun delayMin(number: String?, notes: List<String>): Int? {
     val n = number?.replace(" ", "") ?: return null
-    return notes.firstOrNull { note -> TRAIN_NUMBER.findAll(note).any { it.value.replace(" ", "") == n } }
-        ?.let { DELAY.find(it)?.groupValues?.get(1)?.toIntOrNull() }?.takeIf { it > 0 }
+    // The number and the delay in one sentence: a note may name a connection or another train too (Codex P2).
+    return notes.asSequence().flatMap { it.split('.', '!', '\n').asSequence() }
+        .filter { s -> TRAIN_NUMBER.findAll(s).any { it.value.replace(" ", "") == n } }
+        .firstNotNullOfOrNull { s -> DELAY.find(s)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 } }
 }
 private fun flightNumber(e: CalEvent) = FLIGHT_NUMBER.find(e.title)?.value
 

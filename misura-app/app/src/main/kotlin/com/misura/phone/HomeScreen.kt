@@ -358,7 +358,9 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             val events = calendar.events(now).filterNot { com.misura.phone.nextup.NextUpHidden.key(it.id, it.begin) in hiddenKeys }
             // The rail app's current notifications (13 Dec: a delay came only there); read on the minute tick, nothing kept.
             // ponytail: a new delay shows within a minute; push a tick from the listener if that's ever too slow.
-            val railNotes = com.misura.phone.notify.MisuraListener.instance?.liveFrom(NEXT_UP_DB).orEmpty().map { n ->
+            // Read only when a train could show (Codex P2): no train in the calendar, no look at the rail app.
+            val railNotes = if (events.none { com.misura.core.nextup.classify(it) == com.misura.core.nextup.NextKind.TRAIN }) emptyList()
+            else com.misura.phone.notify.MisuraListener.instance?.liveFrom(NEXT_UP_DB).orEmpty().map { n ->
                 val x = n.notification.extras
                 listOf(android.app.Notification.EXTRA_TITLE, android.app.Notification.EXTRA_TEXT, android.app.Notification.EXTRA_BIG_TEXT)
                     .mapNotNull { x.getCharSequence(it)?.toString() }.joinToString(" ")

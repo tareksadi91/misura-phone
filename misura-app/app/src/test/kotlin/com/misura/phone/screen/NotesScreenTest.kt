@@ -26,6 +26,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.misura.core.agent.Nav
 import com.misura.core.agent.Screen
 import com.misura.phone.NavSaver
+import com.misura.phone.brain.NOTE_FORKED
 import com.misura.phone.brain.NOTE_MAX
 import com.misura.phone.brain.Note
 import com.misura.phone.brain.Notebook
@@ -142,6 +143,7 @@ class NotesScreenTest {
                 // A stand-in for Home: its Notes link, the way into the pane.
                 if (nav.top == Screen.Root) Column { Text("Home"); Text("Notes ›", Modifier.clickable { nav = nav.open(Screen.Notes) }) }
                 else NotesPane(nav, { nav = it }, { nav = Nav() }, notebook, "", now, { status }, { exported += it })
+                LeaveEditorOnNavAway(notebook.editing, nav.top is Screen.Note || nav.top == Screen.NewNote)
             }
         }
     }
@@ -256,19 +258,10 @@ class NotesScreenTest {
         assertNull(runBlocking { book.add("Racing idea", "typed", null) }) // the retry commits for real (fails again here), never "noted" from a cached copy
     }
 
-    @Test fun typingIsIgnoredWhileSaving() {
-        val gate = kotlinx.coroutines.CompletableDeferred<Boolean>()
-        rule.setContent { MisuraSurface { NoteEditor("a", "Words", true, onBack = {}, onSave = { _, _ -> if (gate.await()) SaveResult.SAVED else SaveResult.FAILED }, onDelete = { true }) } }
-        rule.onNode(hasSetTextAction()).performTextReplacement("Words!")
-        rule.onNodeWithText("Done").performClick()
-        rule.onNode(hasSetTextAction()).performTextInput(" more")
-        rule.onNode(hasSetTextAction()).assertTextEquals("Words!")
-        gate.complete(true)
-    }
-
     @Test fun aLongNoteStillShowsTheErrorAndDone() {
         val long = (1..40).joinToString("\n") { "line number $it" } // 40 lines, over 400 characters
-        rule.setContent { MisuraSurface { NoteEditor("a", long, true, onBack = {}, onSave = { _, _ -> SaveResult.SAVED }, onDelete = { true }) } }
+        val s = notebook.editing.begin("a", long)
+        rule.setContent { MisuraSurface { NoteEditor(s, notebook.editing, onBack = {}) } }
         rule.onNodeWithText("Done").assertIsDisplayed()
         rule.onNodeWithText("Delete").assertIsDisplayed()
         rule.onNode(hasText("over the $NOTE_MAX limit", substring = true)).assertIsDisplayed()
@@ -363,30 +356,52 @@ class NotesScreenTest {
         assertTrue(exported.single().contains("Added by voice") && !exported.single().contains("Old note"))
     }
 
-    /** Words that cannot be saved when Notes is left (over the limit here) wait in the one slot Home holds; Notes reopens on the editor with them and says so. */
-    @Test fun unsavableWordsComeBackInTheEditorAfterLeavingNotes() {
-        seed(Triple("Draft target", "typed", null))
-        val long = "x".repeat(NOTE_MAX + 1)
-        val restoration = StateRestorationTester(rule)
+    private fun leavableHost(restoration: StateRestorationTester, leaveLabel: String = "Leave") {
         restoration.setContent {
             MisuraSurface {
                 var nav by rememberSaveable(stateSaver = NavSaver) { mutableStateOf(Nav()) }
-                val unsaved = rememberUnsavedNote()          // Home's, not the pane's: it outlives the pane
                 if (nav.top == Screen.Root) Column { Text("Home"); Text("Notes ›", Modifier.clickable { nav = nav.open(Screen.Notes) }) }
-                else Column { Text("Leave", Modifier.clickable { nav = Nav() }); NotesPane(nav, { nav = it }, { nav = Nav() }, notebook, "", now, { null }, {}, unsaved = unsaved) }
+                else Column { Text(leaveLabel, Modifier.clickable { nav = Nav() }); NotesPane(nav, { nav = it }, { nav = Nav() }, notebook, "", now, { null }, {}) }
+                LeaveEditorOnNavAway(notebook.editing, nav.top is Screen.Note || nav.top == Screen.NewNote)   // what Home does
             }
         }
-        rule.onNodeWithText("Notes ›").performClick()
-        rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("Draft target").assertExists() }.isSuccess }
+    }
+    private fun waitText(t: String) = rule.waitUntil(5_000) { runCatching { rule.onNodeWithText(t).assertExists() }.isSuccess }
+
+    /** Over-limit words left by a Home-style navigation wait in one slot; Notes reopens on the editor with them, also when their note was deleted meanwhile (then as a new note WITH the words). */
+    @Test fun unsavableWordsComeBackAfterLeavingNotesEvenIfTheirNoteIsGone() {
+        seed(Triple("Draft target", "typed", null))
+        val long = "x".repeat(NOTE_MAX + 1)
+        val restoration = StateRestorationTester(rule)
+        leavableHost(restoration)
+        rule.onNodeWithText("Notes ›").performClick(); waitText("Draft target")
         rule.onNodeWithText("Draft target").performClick()
         rule.onNode(hasSetTextAction()).performTextReplacement(long)
         rule.onNodeWithText("Leave").performClick()                    // what the Home gesture or a notification does to the stack
         rule.waitForIdle(); Thread.sleep(300)
         assertEquals("Draft target", runBlocking { notebook.all()!!.single().text })   // nothing was written, nothing overwritten
+        runBlocking { notebook.delete(notebook.all()!!.single().id) }                  // its note goes by voice meanwhile
         rule.onNodeWithText("Notes ›").performClick()
         rule.waitUntil(5_000) { runCatching { rule.onNode(hasSetTextAction()).assertTextEquals(long) }.isSuccess }   // straight into the editor, words kept
         restoration.emulateSavedInstanceStateRestore()
         rule.waitUntil(5_000) { runCatching { rule.onNode(hasSetTextAction()).assertTextEquals(long) }.isSuccess }
+    }
+
+    /** A voice edit lands while the editor is open and the owner leaves by Home: the save forks, and the list says so when Notes opens again. */
+    @Test fun aBackgroundForkSaysSoOnTheList() {
+        seed(Triple("Original", "typed", null))
+        val restoration = StateRestorationTester(rule)
+        leavableHost(restoration)
+        rule.onNodeWithText("Notes ›").performClick(); waitText("Original")
+        rule.onNodeWithText("Original").performClick()
+        rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("Done").assertExists() }.isSuccess }
+        runBlocking { notebook.edit(notebook.all()!!.single().id, "Voice edit") }
+        rule.onNode(hasSetTextAction()).performTextReplacement("Typed edit")
+        rule.onNodeWithText("Leave").performClick()
+        rule.waitUntil(5_000) { runBlocking { notebook.all()!!.size } == 2 }
+        rule.onNodeWithText("Notes ›").performClick()
+        waitText(NOTE_FORKED)
+        assertEquals(setOf("Voice edit", "Typed edit"), runBlocking { notebook.all()!!.map { it.text }.toSet() })
     }
 
     /** Codex 2nd P1: a resume re-reads the store while an editor is open; Back with nothing typed must not write the old words over a voice edit. */

@@ -272,8 +272,6 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     fun notesEditing() = notesOpen() && nav.top != Screen.Notes
     // What the bottom field says on the Notes list ("Search notes").
     var notesQuery by rememberSaveable { mutableStateOf("") }
-    // Words of a note that could not be saved when Notes was left (the Home gesture, a task notification): one slot, in Home so it outlives the Notes pane.
-    val unsavedNote = com.misura.phone.screen.rememberUnsavedNote()
     val fieldFocus = remember { FocusRequester() }
     val parentScope = rememberCoroutineScope()
     val scope = remember(parentScope) { com.misura.phone.store.storageChildScope(parentScope) }
@@ -283,6 +281,15 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     val sheet = rememberAppSheetState()
     val plainHome = openId == null && !earlier && !notesOpen()
     val notesOn = notesOpen()
+    // Writing a note by hand is the notebook's own controller (it outlives screens). Home tells it when the owner navigates away from the editor, and keeps
+    // what must survive process death (the open session, words that could not be saved) in its saved state.
+    val noteEditing = notebook?.editing
+    if (noteEditing != null) {
+        var editingSaved by rememberSaveable { mutableStateOf("") }
+        remember(noteEditing) { noteEditing.restore(editingSaved) }
+        LaunchedEffect(noteEditing.stamp) { editingSaved = noteEditing.snapshot() }
+        com.misura.phone.screen.LeaveEditorOnNavAway(noteEditing, notesOn && notesEditing())
+    }
     LaunchedEffect(notesOn) { if (!notesOn) notesQuery = "" }
     val view = LocalView.current
     val requestIme = remember(view, nativeKeyboard, fieldFocus, focus) {
@@ -592,7 +599,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
 
             if (notebook != null && notesOn) com.misura.phone.screen.NotesPane(nav, { next -> navEpoch.incrementAndGet(); keyboard?.hide(); focus.clearFocus(); focused = false; nav = next },
                 { navEpoch.incrementAndGet(); keyboard?.hide(); focus.clearFocus(); focused = false; nav = Nav() }, notebook, notesQuery, now, referenceStatus,
-                { md -> com.misura.phone.screen.shareNotes(context, md) }, Modifier.weight(1f), unsaved = unsavedNote)
+                { md -> com.misura.phone.screen.shareNotes(context, md) }, Modifier.weight(1f))
             else if (openId == null && earlier) Column(Modifier.weight(1f)) {
                 NavLine("Home", "Earlier", 0, onBack = { navEpoch.incrementAndGet(); earlier = false }, onSteps = {}, Modifier.padding(horizontal = M.gutter - M.m), title = true)
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = M.gutter - M.m)) {

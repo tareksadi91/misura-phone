@@ -40,6 +40,8 @@ private const val FIND_MAX = 20
 class Notebook(private val prefs: SharedPreferences, private val clock: () -> Long, private val cipher: StorageCipher = StorageCipher.shared,
     /** Test seam: runs between a first read's "nothing cached" check and its load. */ private val afterCacheMiss: () -> Unit = {}) {
     private val lock = Mutex()
+    /** Writing notes by hand, owned here so it lives as long as the notebook (the process), not as long as a screen. */
+    val editing: NoteEditing by lazy { NoteEditing(this) }
     private val json = Json { ignoreUnknownKeys = true }
     private val list = ListSerializer(Note.serializer())
     /** The last list the store CONFIRMED (read from it once, then set by every commit that returned true): a write that was not confirmed never shows, so a row stays, an old text stays and a retry acts on the real state. */

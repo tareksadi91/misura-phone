@@ -290,6 +290,49 @@ class HomeNotesTest {
         rule.waitUntil(30_000) { texts() == listOf("Kept words") }
     }
 
+    /** Codex: rotating tore the editor down and that saved, so Done afterwards made a second note. Rotation must not save. */
+    @Test fun rotatingMidEditThenDoneUpdatesTheOneNote() {
+        runBlocking { notebook.add("Before", "typed", null) }
+        val restoration = open(); waitFor("Before"); rule.onNodeWithText("Before").performClick(); waitFor("Done")
+        type("Typed one")
+        restoration.emulateSavedInstanceStateRestore()
+        waitFor("Done"); rule.onNode(hasSetTextAction()).assertTextEquals("Typed one")
+        type("Typed two")
+        rule.onNodeWithText("Done").performClick()
+        rule.waitUntil(30_000) { texts() == listOf("Typed two") }
+        Thread.sleep(500)
+        assertEquals(listOf("Typed two"), texts())          // exactly one note, updated
+    }
+
+    /** A write that holds the notebook while Done is tapped and Home follows at once: the queued save still happens, once. */
+    @Test fun doneThenHomeWhileAWriteIsQueuedSavesOnce() {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val slow = object : android.content.SharedPreferences by prefs {
+            @Volatile var hold = false
+            override fun edit(): android.content.SharedPreferences.Editor = object : android.content.SharedPreferences.Editor by prefs.edit() {
+                val e = prefs.edit()
+                override fun putString(k: String, v: String?) = apply { e.putString(k, v) }
+                override fun commit(): Boolean { if (hold) gate.await(); return e.commit() }
+            }
+        }
+        val book = Notebook(slow, System::currentTimeMillis, StorageCipher({ key }, { }))
+        val store = Store(); val agent = Agent(store, brain, emptyList(), System::currentTimeMillis, scope)
+        rule.setContent { HomeScreen(agent, store, null, null, homeTap = homeTap.longValue, notebook = book, referenceStatus = { null }) }
+        rule.onNodeWithText("Notes ›").performClick(); waitFor("Search notes"); pencil()
+        type("Queued words")
+        slow.hold = true
+        Thread { runBlocking { book.add("Holding the lock", "voice", null) } }.start()   // a write that is mid-commit
+        Thread.sleep(500)
+        rule.onNodeWithText("Done").performClick()
+        rule.waitForIdle()
+        homeTap.longValue = 1                                                       // Home, with the save still waiting its turn
+        rule.waitForIdle(); Thread.sleep(300)
+        gate.countDown()
+        rule.waitUntil(30_000) { runBlocking { book.all()!!.map { it.text }.toSet() } == setOf("Holding the lock", "Queued words") }
+        Thread.sleep(500)
+        assertEquals(2, runBlocking { book.all()!!.size })
+    }
+
     @Test fun noNotebookNoLink() {
         val store = Store()
         rule.setContent { HomeScreen(Agent(store, brain, emptyList(), System::currentTimeMillis, scope), store, null, null) }

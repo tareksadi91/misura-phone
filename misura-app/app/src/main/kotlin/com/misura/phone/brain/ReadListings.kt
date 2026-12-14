@@ -44,7 +44,8 @@ internal class ListingsTool(private val exa: ExaListings?, private val pages: Re
         "that read id and pick: for each listing, its block number and its price copied exactly as that block shows it (a price range only whole, never one end; " +
         "leave price out only when the block shows none). The card's title is the listing's own. Code checks each pick against its block; a refused pick says what that block shows. " +
         "The cards come back as items for show_items. " +
-        "When the place matters (near me, to pick up, a city, something bulky), use use_app instead. Use use_app also when this gives an error, fewer than 3 good matches, " +
+        "When the place matters (near me, to pick up, a city, something bulky), use use_app instead. Always pick the good matches a page showed before looking anywhere else, " +
+        "even one. With fewer than 3 good matches in all, read another marketplace's results page next; use use_app only after that, or when this gives an error " +
         "or blocks that don't match the search (some sites ignore the query). Shop and price-comparison pages are not listings: use look_up for prices there.",
         buildJsonObject {
             put("type", "OBJECT")

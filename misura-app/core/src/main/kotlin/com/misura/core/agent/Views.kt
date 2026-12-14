@@ -22,7 +22,13 @@ fun parseShowPlaces(args: JsonObject, known: Set<String>, names: Map<String, Str
     // exact name; with neither, the first place is the pick, since the list is in its order of preference.
     val said = args.str("pick")
     val pick = said?.takeIf { it in ids } ?: said?.let { n -> ids.firstOrNull { names[it].equals(n, ignoreCase = true) } } ?: ids.first()
-    return Places(ids, pick) to args.str("line")
+    // One short reason per OTHER place, keyed by id; ids not shown (or the pick, whose reason is the line) are dropped, like unknown placeIds.
+    val reasons = (args["reasons"] as? JsonArray).orEmpty().mapNotNull { e ->
+        val o = e as? JsonObject ?: return@mapNotNull null
+        val id = o.str("placeId")?.takeIf { it in ids && it != pick } ?: return@mapNotNull null
+        o.str("reason")?.let { id to it }
+    }.toMap()
+    return Places(ids, pick, reasons = reasons) to args.str("line")
 }
 
 /** show_items args → (items, line). Unlike places, an unknown id is an error: items only come from a tool's own results. */

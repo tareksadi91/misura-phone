@@ -23,6 +23,11 @@ class ViewsTest {
         parseShowPlaces(j("""{"placeIds":["A","B"],"pick":"namsan berlin"}"""), known, mapOf("A" to "Mokpo", "B" to "Namsan Berlin")).first.pick shouldBe "B"
     }
     @Test fun noPickMeansTheFirstPlace() { parseShowPlaces(j("""{"placeIds":["B","A"]}"""), known).first.pick shouldBe "B" }
+    @Test fun reasonsKeepOnlyOtherShownPlaces() {
+        val (p, _) = parseShowPlaces(j("""{"placeIds":["A","B"],"pick":"A","reasons":[{"placeId":"B","reason":"Good pretzels"},{"placeId":"A","reason":"pick"},{"placeId":"C","reason":"not shown"},{"placeId":"B"}]}"""), known)
+        p.reasons shouldBe mapOf("B" to "Good pretzels")
+    }
+    @Test fun noReasonsMeansNone() { parseShowPlaces(j("""{"placeIds":["A"]}"""), known).first.reasons shouldBe emptyMap() }
     @Test fun askKeepsChoices() { parseAsk(j("""{"line":"Which area?","choices":["Kreuzberg","Mitte"]}""")) shouldBe Say.Question("Which area?", listOf("Kreuzberg", "Mitte")) }
     @Test fun askLimitsChoicesToFour() { shouldThrow<ViewError> { parseAsk(j("""{"line":"?","choices":["1","2","3","4","5"]}""")) } }
     @Test fun citedAnswersUseOnlyTheRecordedTextAndValidSourceRanges() {

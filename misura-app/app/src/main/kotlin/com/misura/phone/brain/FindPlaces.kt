@@ -26,8 +26,9 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Real places via Gemini's Google Maps grounding, then coordinates (and hours if missing) from Places details.
- * Ids and links come only from Google's grounding data; a name that doesn't match exactly one source stays without them.
+ * Real places from ONE Places text search (14 Dec: 0.4 s with reviews, against 16-28 s for Gemini's Maps grounding), with the
+ * distance from the phone and up to 5 review texts each, so the model can say what is good or bad. [deep] keeps the old
+ * grounded search for what reviews and place facts can't answer: ids and links then come only from Google's grounding data.
  */
 class FindPlaces(
     private val tokens: TokenProvider,
@@ -41,10 +42,12 @@ class FindPlaces(
     override val app = "com.google.android.apps.maps" // Maps grounding + Places: the step shows the Maps mark
     override val spec = ToolSpec(
         "find_places",
-        "Find real places (restaurants, cafés, shops…) with a short why, opening hours for a day plus the whole week when known, Google place id and Maps link. Returns at most 10. " +
+        "Find real places (restaurants, cafés, shops…) in about a second: up to 10, each with Google place id, Maps link, rating, opening hours (today and the week), distanceMeters from the phone when known " +
+            "and up to 5 short review texts (reviews) to judge what is good or bad. rank = \"distance\" when the user asks for the nearest or closest, otherwise leave it out. " +
+            "deep = true ONLY when the user asks about something reviews and place facts can't answer (e.g. one specific dish); it is a slow search (20-30 s), never the default and never a second search. " +
             "exact = true when the user named one specific place they want (a hotel, shop or venue by its name), not recommendations: a quick lookup (about 1 s instead of 10-20 s) " +
             "returning up to 5 places with that name, each with address, placeId and distanceMeters from the phone when known.",
-        schema("query" to "string", "near" to "string", "day" to "string", "exact" to "boolean", required = listOf("query")),
+        schema("query" to "string", "near" to "string", "day" to "string", "exact" to "boolean", "rank" to "string", "deep" to "boolean", required = listOf("query")),
     )
 
     override fun label(args: JsonObject): String {
@@ -62,6 +65,7 @@ class FindPlaces(
         val label: String, val why: String?, var hours: String?, var placeId: String?, var mapsUri: String?,
         var lat: Double? = null, var lng: Double? = null, var week: List<String> = emptyList(),
         var rating: Double? = null, var ratingCount: Int? = null, var price: Int? = null, var kind: String? = null, var photos: List<JsonObject> = emptyList(),
+        var reviews: List<String> = emptyList(), var distance: Int? = null,
     )
 
     override suspend fun run(args: JsonObject): JsonObject {
@@ -74,21 +78,26 @@ class FindPlaces(
         val day = (args["day"] as? JsonPrimitive)?.content ?: LocalDate.now().dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
         // A named place (13 Dec walk: a hotel by name took five grounded searches, 11-23 s each): one Places text search, no Gemini, no details.
         if ((args["exact"] as? JsonPrimitive)?.content == "true") return exact(token, project, query, near, at)
-        val places = grounded(token, project, query, near, at, day)
-        // Diagnostics (10 Dec walk): where the search ran and how many places came back. No query text, no coordinates.
-        runCatching { android.util.Log.i("MisuraPlaces", "search near=${if (near != null) "named" else if (at != null) "phone" else "unknown"} places=${places.size}") } // plain-JVM tests have no Log
-        // Grounding names that matched no source get their id from a quick text search (~1 s), so the model never
-        // has to re-run this ~30 s search just to get ids it can show.
-        coroutineScope { places.filter { it.placeId == null }.map { p -> async { runCatching { resolve(token, project, p, near, at) } } }.awaitAll() }
-        coroutineScope { places.filter { it.placeId != null }.map { p -> async { runCatching { details(token, project, p, day) } } }.awaitAll() }
+        val deep = (args["deep"] as? JsonPrimitive)?.content == "true"
+        val distanceFirst = (args["rank"] as? JsonPrimitive)?.content == "distance"
+        val t0 = System.currentTimeMillis()
+        val places = if (deep) grounded(token, project, query, near, at, day).also { ps ->
+            // Grounding names that matched no source get their id from a quick text search (~1 s), so the model never has to re-run this ~30 s search.
+            coroutineScope { ps.filter { it.placeId == null }.map { p -> async { runCatching { resolve(token, project, p, near, at) } } }.awaitAll() }
+            coroutineScope { ps.filter { it.placeId != null }.map { p -> async { runCatching { details(token, project, p, day) } } }.awaitAll() }
+        } else search(token, project, query, near, at, day, distanceFirst)
+        if (at != null) places.forEach { p -> val la = p.lat; val ln = p.lng; if (la != null && ln != null) p.distance = meters(at.first, at.second, la, ln) }
+        val ordered = if (distanceFirst) places.sortedBy { it.distance ?: Int.MAX_VALUE } else places
+        // Diagnostics (10 Dec walk): where the search ran, how many places came back, how long it took. No query text, no coordinates.
+        runCatching { android.util.Log.i("MisuraPlaces", "search near=${if (near != null) "named" else if (at != null) "phone" else "unknown"} places=${ordered.size} path=${if (deep) "deep" else "fast"} ms=${System.currentTimeMillis() - t0}") } // plain-JVM tests have no Log
         // The "you" dot on the places map: only a search around the phone keeps a fix; a named place or no fix drops it (NearYou).
-        kotlin.coroutines.coroutineContext[com.misura.core.agent.RunningFor]?.session?.let { runCatching { com.misura.phone.hands.NearYou.keep(it, at, places.mapNotNull { p -> p.placeId }) } } // a dot never fails a search
+        kotlin.coroutines.coroutineContext[com.misura.core.agent.RunningFor]?.session?.let { runCatching { com.misura.phone.hands.NearYou.keep(it, at, ordered.mapNotNull { p -> p.placeId }) } } // a dot never fails a search
         return buildJsonObject {
             put("query", query)
             // Coordinates go to Google only; the model just learns which kind of place was searched around.
             put("searchedNear", near ?: if (at != null) "where the phone is now" else "unknown: the phone's location is off, not allowed or not found")
             putJsonArray("places") {
-                places.forEach { p ->
+                ordered.forEach { p ->
                     add(buildJsonObject {
                         put("label", p.label); p.why?.let { put("why", it) }; p.hours?.let { put("hours", it) }
                         if (p.week.isNotEmpty()) put("week", JsonArray(p.week.map { JsonPrimitive(it) }))
@@ -96,10 +105,33 @@ class FindPlaces(
                         p.lat?.let { put("lat", it) }; p.lng?.let { put("lng", it) }
                         p.rating?.let { put("rating", it) }; p.ratingCount?.let { put("ratingCount", it) }; p.price?.let { put("price", it) }; p.kind?.let { put("kind", it) }
                         if (p.photos.isNotEmpty()) put("photos", JsonArray(p.photos))
+                        p.distance?.let { put("distanceMeters", it) }
+                        if (p.reviews.isNotEmpty()) put("reviews", JsonArray(p.reviews.map { JsonPrimitive(it) }))
                     })
                 }
             }
         }
+    }
+
+    /**
+     * One Places text search with everything a card and a recommendation need (hours, rating, price, kind, photos, reviews): no Gemini, no per-place calls.
+     * With [byDistance] Google ranks by distance from the bias circle (the model asks for it on "nearest"); otherwise by relevance.
+     */
+    private suspend fun search(token: String, project: String, query: String, near: String?, at: Pair<Double, Double>?, day: String, byDistance: Boolean): List<Place> {
+        val body = buildJsonObject {
+            put("textQuery", query + (near?.let { " $it" } ?: "")); put("pageSize", 10)
+            if (byDistance) put("rankPreference", "DISTANCE")
+            at?.let { (lat, lng) -> putJsonObject("locationBias") { putJsonObject("circle") { putJsonObject("center") { put("latitude", lat); put("longitude", lng) }; put("radius", 20_000.0) } } }
+        }
+        val (code, text) = http("POST", "$placesBase/places:searchText", googleHeaders(token, project) + ("X-Goog-FieldMask" to
+            "places.id,places.displayName,places.location,places.googleMapsUri,places.regularOpeningHours.weekdayDescriptions,places.rating,places.userRatingCount,places.priceLevel,places.primaryTypeDisplayName,places.photos,places.reviews"), body.toString())
+        if (code == 401) throw BrainError("401", auth = true, code = "401")
+        if (code >= 400) throw BrainError("places search $code", code = "places $code")
+        return (Json.parseToJsonElement(text).jsonObject["places"] as? JsonArray).orEmpty().mapNotNull { e ->
+            val o = e as? JsonObject ?: return@mapNotNull null
+            val name = ((o["displayName"] as? JsonObject)?.get("text") as? JsonPrimitive)?.content ?: return@mapNotNull null
+            Place(name, null, null, o.str("id"), o.str("googleMapsUri")).also { fill(it, o, day) }
+        }.take(10)
     }
 
     private suspend fun grounded(token: String, project: String, query: String, near: String?, at: Pair<Double, Double>?, day: String): List<Place> {
@@ -175,9 +207,13 @@ class FindPlaces(
     }
 
     private suspend fun details(token: String, project: String, p: Place, day: String) {
-        val (code, text) = http("GET", "$placesBase/places/${p.placeId}", googleHeaders(token, project) + ("X-Goog-FieldMask" to "displayName,location,regularOpeningHours.weekdayDescriptions,rating,userRatingCount,priceLevel,primaryTypeDisplayName,photos"))
+        val (code, text) = http("GET", "$placesBase/places/${p.placeId}", googleHeaders(token, project) + ("X-Goog-FieldMask" to "displayName,location,regularOpeningHours.weekdayDescriptions,rating,userRatingCount,priceLevel,primaryTypeDisplayName,photos,reviews"))
         if (code >= 400) return
-        val d = Json.parseToJsonElement(text).jsonObject
+        fill(p, Json.parseToJsonElement(text).jsonObject, day)
+    }
+
+    /** Location, hours, rating, price, kind, photos and reviews from a Places object (a details answer or a text-search hit: the same fields). */
+    private fun fill(p: Place, d: JsonObject, day: String) {
         (d["location"] as? JsonObject)?.let { loc -> p.lat = (loc["latitude"] as? JsonPrimitive)?.doubleOrNull; p.lng = (loc["longitude"] as? JsonPrimitive)?.doubleOrNull }
         // The whole week stays in the result, so "when are they open?" follow-ups don't need another ~30 s search.
         p.week = ((d["regularOpeningHours"] as? JsonObject)?.get("weekdayDescriptions") as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }
@@ -193,6 +229,8 @@ class FindPlaces(
             val a = ((ph["authorAttributions"] as? JsonArray)?.firstOrNull() as? JsonObject)
             buildJsonObject { put("name", name); a?.str("displayName")?.let { put("author", it) }; a?.str("uri")?.let { put("authorUri", it) } }
         }
+        // Text only (no authors, no photos), so the model can say what is good or bad: at most 5, each cut to 300 characters to bound tokens.
+        p.reviews = (d["reviews"] as? JsonArray).orEmpty().mapNotNull { r -> ((r as? JsonObject)?.get("text") as? JsonObject)?.str("text")?.trim()?.takeIf { it.isNotEmpty() }?.take(300) }.take(5)
     }
 
     private fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.content

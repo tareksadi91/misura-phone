@@ -184,7 +184,7 @@ private fun HomeRaw.row(now: Long) = Row(s.id, homeLine(s, asked, stale = now - 
 /** The open task as last read, histories parsed once per read; [present] adds what depends on the clock and the controller. */
 private data class OpenRaw(val s: Session, val asked: String, val echo: String, val facts: Map<String, PlaceFact>, val turn: Int, val items: Map<String, ItemFact>,
     val tasks: Map<String, Task>, val thread: List<com.misura.core.agent.Exchange>, val ids: Set<String>)
-private fun OpenRaw.present(stale: Boolean, checking: Set<String>) = Open(s, asked, echo, if (stale) facts.mapValues { it.value.stale() } else facts, stale, turn, items,
+private fun OpenRaw.present(stale: Boolean, checking: Set<String>) = Open(s, asked, echo, com.misura.core.agent.reasonedFacts(facts, s.places).let { r -> if (stale) r.mapValues { it.value.stale() } else r }, stale, turn, items,
     shownSteps(s.steps, s.say, { tasks[it] }, { it in checking }), tasks, checking,
     // Old answers can carry old hours (Places terms): past 30 days the thread keeps your words only.
     if (stale) thread.map { it.copy(answer = null) } else thread)

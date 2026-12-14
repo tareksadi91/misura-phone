@@ -174,7 +174,7 @@ fun PlaceCard(p: PlaceFact, isPick: Boolean, photos: PhotoLoader?, photo: Pair<D
             if ((photos == null || noPhoto) && isPick) PickTag()
         }
         FactsRow(p, facts(p))
-        Why(p.why.orEmpty(), card = true)
+        p.why?.let { Why(it, card = true) }
     }
 }
 
@@ -200,7 +200,10 @@ private fun FactsRow(p: PlaceFact, rest: String?) = Row(verticalAlignment = Alig
 }
 
 private fun count(n: Int) = if (n >= 1000) "${n / 100 / 10.0}k".replace(".0k", "k") else "$n"
-private fun facts(p: PlaceFact) = listOfNotNull(p.kind, p.price?.let { "€".repeat(it) }).joinToString(" · ").ifEmpty { null }
+private fun facts(p: PlaceFact) = listOfNotNull(p.kind, p.price?.let { "€".repeat(it) }, p.distanceMeters?.let(::distance)).joinToString(" · ").ifEmpty { null }
+/** "650 m", from 1000 "1.2 km": straight line from the phone at search time. */
+internal fun distance(m: Int) = if (m >= 1000) "${(m / 100) / 10.0} km" else "$m m"
+
 
 @Composable
 private fun Why(text: String, card: Boolean = false) = Row(horizontalArrangement = Arrangement.spacedBy(6.u)) {

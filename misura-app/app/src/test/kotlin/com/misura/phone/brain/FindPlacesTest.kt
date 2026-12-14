@@ -29,12 +29,14 @@ class FindPlacesTest {
     private fun tool(http: TinyHttp, here: suspend () -> Pair<Double, Double>? = { null }) =
         FindPlaces({ "t" }, { "test-project" }, vertexBase = http.base, placesBase = http.base + "/v1", here = here)
     private fun args(vararg kv: Pair<String, String>) = JsonObject(kv.associate { it.first to JsonPrimitive(it.second) })
+    /** The slow grounded search is only for an explicit deep = true; everything else is one Places text search. */
+    private fun deep(vararg kv: Pair<String, String>) = args(*kv, "deep" to "true")
     private fun JsonObject.places() = this["places"]!!.jsonArray.map { it.jsonObject }
     private fun JsonObject.s(k: String) = this[k]?.jsonPrimitive?.content
 
     @Test fun groundedAnswerBecomesPlacesWithIds() = runBlocking<Unit> {
         TinyHttp { r -> if (r.path.contains("generateContent")) three else 404 to "{}" }.use { http ->
-            val p = tool(http).run(args("query" to "dinner Príncipe Real")).places()
+            val p = tool(http).run(deep("query" to "dinner Príncipe Real")).places()
             p.map { it.s("label") } shouldBe listOf("Izakaya Lisboa", "Lost In", "Faz Frio")
             p.map { it.s("placeId") } shouldBe listOf("ChIJa", "ChIJb", "ChIJc")
             p[1].s("why") shouldBe "terrace with a view"
@@ -44,17 +46,17 @@ class FindPlacesTest {
 
     @Test fun placesDetailsAddCoordinates() = runBlocking<Unit> {
         TinyHttp { r -> if (r.path.contains("generateContent")) three else details(38.71, -9.14) }.use { http ->
-            val p = tool(http).run(args("query" to "x")).places()
+            val p = tool(http).run(deep("query" to "x")).places()
             p[0].s("lat") shouldBe "38.71"; p[0].s("lng") shouldBe "-9.14"
             val d = http.requests.first { it.path.startsWith("/v1/places/") }
-            d.headers["x-goog-fieldmask"] shouldBe "displayName,location,regularOpeningHours.weekdayDescriptions,rating,userRatingCount,priceLevel,primaryTypeDisplayName,photos"
+            d.headers["x-goog-fieldmask"] shouldBe "displayName,location,regularOpeningHours.weekdayDescriptions,rating,userRatingCount,priceLevel,primaryTypeDisplayName,photos,reviews"
             d.headers["x-goog-user-project"] shouldBe "test-project"
         }
     }
 
     @Test fun placesFailureKeepsPlacesWithoutCoordinates() = runBlocking<Unit> {
         TinyHttp { r -> if (r.path.contains("generateContent")) three else 403 to """{"error":{"message":"disabled"}}""" }.use { http ->
-            val p = tool(http).run(args("query" to "x")).places()
+            val p = tool(http).run(deep("query" to "x")).places()
             p.size shouldBe 3
             p.all { it["lat"] == null } shouldBe true
         }
@@ -62,34 +64,34 @@ class FindPlacesTest {
 
     @Test fun noGroundingChunksStillReturnsNames() = runBlocking<Unit> {
         TinyHttp { grounded(listOf("Prado | natural wine | 19:00–23:00"), emptyList()) }.use { http ->
-            val p = tool(http).run(args("query" to "x")).places().single()
+            val p = tool(http).run(deep("query" to "x")).places().single()
             p.s("label") shouldBe "Prado"; p["placeId"] shouldBe null
         }
     }
 
     @Test fun atMostTenPlaces() = runBlocking<Unit> {
         TinyHttp { r -> if (r.path.contains("generateContent")) grounded((1..12).map { "P$it | why | 10:00" }, emptyList()) else 404 to "{}" }.use { http ->
-            tool(http).run(args("query" to "x")).places().size shouldBe 10
+            tool(http).run(deep("query" to "x")).places().size shouldBe 10
         }
     }
 
     @Test fun prefixedPlaceIdIsNormalised() = runBlocking<Unit> {
         TinyHttp { r -> if (r.path.contains("generateContent")) grounded(listOf("Prado | wine | 19:00"), listOf("Prado" to "places/ChIJp")) else details(1.0, 2.0) }.use { http ->
-            tool(http).run(args("query" to "x")).places().single().s("placeId") shouldBe "ChIJp"
+            tool(http).run(deep("query" to "x")).places().single().s("placeId") shouldBe "ChIJp"
             http.requests.single { it.method == "GET" }.path shouldBe "/v1/places/ChIJp"
         }
     }
 
     @Test fun overlappingTitlesStayUnresolved() = runBlocking<Unit> {
         TinyHttp { r -> if (r.path.contains("generateContent")) grounded(listOf("Prado | wine | 19:00"), listOf("Prado" to "ChIJ1", "Prado" to "ChIJ2", "Prado Mercearia" to "ChIJ3")) else details(1.0, 2.0) }.use { http ->
-            tool(http).run(args("query" to "x")).places().single()["placeId"] shouldBe null
+            tool(http).run(deep("query" to "x")).places().single()["placeId"] shouldBe null
         }
     }
 
     @Test fun hoursForTheRequestedDay() = runBlocking<Unit> {
         TinyHttp { r -> if (r.path.contains("generateContent")) grounded(listOf("Lost In | view | -"), listOf("Lost In" to "ChIJb"))
             else details(1.0, 2.0, listOf("Friday: 12:30 PM – 12:00 AM", "Saturday: 12:30 PM – 1:00 AM")) }.use { http ->
-            tool(http).run(args("query" to "x", "day" to "Saturday")).places().single().s("hours") shouldBe "12:30 PM – 1:00 AM"
+            tool(http).run(deep("query" to "x", "day" to "Saturday")).places().single().s("hours") shouldBe "12:30 PM – 1:00 AM"
             http.requests.first { it.method == "POST" }.body shouldContain "Saturday"
         }
     }
@@ -97,7 +99,7 @@ class FindPlacesTest {
     @Test fun fullWeekIsKeptForFollowUps() = runBlocking<Unit> {
         TinyHttp { r -> if (r.path.contains("generateContent")) grounded(listOf("Lost In | view | 19:00"), listOf("Lost In" to "ChIJb"))
             else details(1.0, 2.0, listOf("Friday: 12:30 PM – 12:00 AM", "Saturday: 12:30 PM – 1:00 AM")) }.use { http ->
-            val p = tool(http).run(args("query" to "x")).places().single()
+            val p = tool(http).run(deep("query" to "x")).places().single()
             p["week"].toString() shouldBe """["Friday: 12:30 PM – 12:00 AM","Saturday: 12:30 PM – 1:00 AM"]"""
         }
     }
@@ -108,7 +110,7 @@ class FindPlacesTest {
 
     @Test fun detailsAddRatingPriceKindAndPhotos() = runBlocking<Unit> {
         TinyHttp { r -> if (r.path.contains("generateContent")) three else rich }.use { http ->
-            val p = tool(http).run(args("query" to "x")).places()[0]
+            val p = tool(http).run(deep("query" to "x")).places()[0]
             p["rating"]!!.jsonPrimitive.content shouldBe "4.6"
             p["ratingCount"]!!.jsonPrimitive.content shouldBe "812"
             p["price"]!!.jsonPrimitive.content shouldBe "2"
@@ -122,14 +124,14 @@ class FindPlacesTest {
 
     @Test fun missingEnrichmentFieldsAreAbsent() = runBlocking<Unit> {
         TinyHttp { r -> if (r.path.contains("generateContent")) three else details(38.71, -9.14) }.use { http ->
-            val p = tool(http).run(args("query" to "x")).places()[0]
+            val p = tool(http).run(deep("query" to "x")).places()[0]
             listOf("rating", "ratingCount", "price", "kind", "photos").forEach { p.containsKey(it) shouldBe false }
         }
     }
 
     @Test fun freePriceIsAbsent() = runBlocking<Unit> {
         TinyHttp { r -> if (r.path.contains("generateContent")) three else 200 to """{"priceLevel":"PRICE_LEVEL_FREE"}""" }.use { http ->
-            tool(http).run(args("query" to "x")).places()[0].containsKey("price") shouldBe false
+            tool(http).run(deep("query" to "x")).places()[0].containsKey("price") shouldBe false
         }
     }
 
@@ -157,7 +159,7 @@ class FindPlacesTest {
             r.path == "/v1/places:searchText" -> 200 to """{"places":[{"id":"ChIJk","googleMapsUri":"https://maps/k","displayName":{"text":"Kimchi Princess"}}]}"""
             else -> details(52.5, 13.4)
         } }.use { http ->
-            val p = tool(http).run(args("query" to "bibimbap", "near" to "Kreuzberg")).places()
+            val p = tool(http).run(deep("query" to "bibimbap", "near" to "Kreuzberg")).places()
             p[1].s("placeId") shouldBe "ChIJk"
             p[1].s("mapsUri") shouldBe "https://maps/k"
             p[1].s("lat") shouldBe "52.5"
@@ -173,7 +175,7 @@ class FindPlacesTest {
             r.path == "/v1/places:searchText" -> 200 to """{"places":[{"id":"ChIJz","displayName":{"text":"Kimchi Palace"}}]}"""
             else -> details(52.5, 13.4)
         } }.use { http ->
-            tool(http).run(args("query" to "bibimbap")).places()[1]["placeId"] shouldBe null
+            tool(http).run(deep("query" to "bibimbap")).places()[1]["placeId"] shouldBe null
         }
     }
 
@@ -183,7 +185,7 @@ class FindPlacesTest {
 
     @Test fun noNamedPlaceSearchesWhereThePhoneIs() = runBlocking<Unit> {
         TinyHttp { r -> if (r.path.contains("generateContent")) one else 200 to """{"places":[]}""" }.use { http ->
-            val result = tool(http) { munich }.run(args("query" to "cafes"))
+            val result = tool(http) { munich }.run(deep("query" to "cafes"))
             val latLng = http.groundingBody()["toolConfig"]!!.jsonObject["retrievalConfig"]!!.jsonObject["latLng"]!!.jsonObject
             latLng.s("latitude") shouldBe "48.137"; latLng.s("longitude") shouldBe "11.575"
             http.requests.first { it.path.endsWith("searchText") }.body shouldContain "\"locationBias\""
@@ -195,7 +197,7 @@ class FindPlacesTest {
     @Test fun aNamedPlaceWinsOverThePhone() = runBlocking<Unit> {
         var asked = false
         TinyHttp { r -> if (r.path.contains("generateContent")) one else 200 to """{"places":[]}""" }.use { http ->
-            val result = tool(http) { asked = true; munich }.run(args("query" to "cafes", "near" to "Kreuzberg, Berlin"))
+            val result = tool(http) { asked = true; munich }.run(deep("query" to "cafes", "near" to "Kreuzberg, Berlin"))
             asked shouldBe false
             http.groundingBody()["toolConfig"] shouldBe null
             (http.requests.first { it.path.endsWith("searchText") }.body.contains("locationBias")) shouldBe false
@@ -205,19 +207,19 @@ class FindPlacesTest {
 
     @Test fun hereInNearMeansThePhone() = runBlocking<Unit> {
         TinyHttp { r -> if (r.path.contains("generateContent")) one else 200 to """{"places":[]}""" }.use { http ->
-            tool(http) { munich }.run(args("query" to "cafes", "near" to "me"))
+            tool(http) { munich }.run(deep("query" to "cafes", "near" to "me"))
             http.groundingBody()["toolConfig"] shouldNotBe null
         }
         for (alias in listOf("near  me", "Around me", "near my location", "my current location", "right here")) {
             TinyHttp { r -> if (r.path.contains("generateContent")) one else 200 to """{"places":[]}""" }.use { http ->
-                tool(http) { munich }.run(args("query" to "cafes", "near" to alias)).s("searchedNear") shouldBe "where the phone is now"
+                tool(http) { munich }.run(deep("query" to "cafes", "near" to alias)).s("searchedNear") shouldBe "where the phone is now"
             }
         }
     }
 
     @Test fun unknownLocationIsSaid() = runBlocking<Unit> {
         TinyHttp { r -> if (r.path.contains("generateContent")) one else 404 to "{}" }.use { http ->
-            val result = tool(http) { null }.run(args("query" to "cafes"))
+            val result = tool(http) { null }.run(deep("query" to "cafes"))
             http.groundingBody()["toolConfig"] shouldBe null
             result.s("searchedNear")!! shouldContain "unknown"
         }
@@ -229,13 +231,75 @@ class FindPlacesTest {
         com.misura.phone.hands.NearYou.clock = { 1L }
         try {
             TinyHttp { r -> if (r.path.contains("generateContent")) three else details(48.14, 11.58) }.use { http ->
-                val ids = kotlinx.coroutines.withContext(com.misura.core.agent.RunningFor("s-you")) { tool(http) { munich }.run(args("query" to "cafes")) }
+                val ids = kotlinx.coroutines.withContext(com.misura.core.agent.RunningFor("s-you")) { tool(http) { munich }.run(deep("query" to "cafes")) }
                     .places().map { it.s("placeId")!! }
                 com.misura.phone.hands.NearYou.at("s-you", ids) shouldBe munich
-                kotlinx.coroutines.withContext(com.misura.core.agent.RunningFor("s-you")) { tool(http) { munich }.run(args("query" to "cafes", "near" to "Kreuzberg")) }
+                kotlinx.coroutines.withContext(com.misura.core.agent.RunningFor("s-you")) { tool(http) { munich }.run(deep("query" to "cafes", "near" to "Kreuzberg")) }
                 com.misura.phone.hands.NearYou.at("s-you", ids) shouldBe null
             }
         } finally { com.misura.phone.hands.NearYou.clock = clock }
+    }
+
+    // 14 Dec: the default is ONE Places text search with reviews (0.4 s), not the 16-28 s grounded search.
+    private fun hit(id: String, name: String, lat: Double, lng: Double, reviews: List<String> = emptyList()) =
+        """{"id":"$id","displayName":{"text":"$name"},"location":{"latitude":$lat,"longitude":$lng},"googleMapsUri":"https://maps/$id","rating":4.5,"userRatingCount":100,"priceLevel":"PRICE_LEVEL_INEXPENSIVE","primaryTypeDisplayName":{"text":"Coffee shop"},""" +
+            """"regularOpeningHours":{"weekdayDescriptions":["Monday: 8 AM - 5 PM","Saturday: 9 AM - 3 PM"]},"photos":[{"name":"places/$id/photos/p1","authorAttributions":[{"displayName":"A","uri":"https://maps/a"}]}],""" +
+            """"reviews":[${reviews.joinToString(",") { """{"rating":5,"authorAttribution":{"displayName":"Someone"},"text":{"text":"$it","languageCode":"en"}}""" }}]}"""
+    private fun fast(vararg hits: String) = 200 to """{"places":[${hits.joinToString(",")}]}"""
+    private fun TinyHttp.searchBody() = Json.parseToJsonElement(requests.single { it.path == "/v1/places:searchText" }.body).jsonObject
+
+    @Test fun defaultIsOnePlacesSearchWithReviewsAndNoGemini() = runBlocking<Unit> {
+        TinyHttp { r -> if (r.path == "/v1/places:searchText") fast(hit("a", "Alpha", 48.1370, 11.5750, listOf("Great flat white"))) else 404 to "{}" }.use { http ->
+            val p = tool(http) { munich }.run(args("query" to "coffee")).places().single()
+            http.requests.map { it.path } shouldBe listOf("/v1/places:searchText") // no Gemini, no details, no resolve
+            val mask = http.requests.single().headers["x-goog-fieldmask"]!!
+            listOf("places.id", "places.displayName", "places.location", "places.googleMapsUri", "places.regularOpeningHours.weekdayDescriptions", "places.rating",
+                "places.userRatingCount", "places.priceLevel", "places.primaryTypeDisplayName", "places.photos", "places.reviews").forEach { (it in mask.split(",")) shouldBe true }
+            val body = http.searchBody()
+            body["pageSize"]!!.jsonPrimitive.content shouldBe "10"
+            body["locationBias"] shouldNotBe null
+            body["rankPreference"] shouldBe null
+            p.s("placeId") shouldBe "a"; p.s("rating") shouldBe "4.5"; p.s("price") shouldBe "1"; p.s("kind") shouldBe "Coffee shop"
+            p.s("hours") shouldNotBe null
+            p["photos"]!!.jsonArray.size shouldBe 1
+            p["reviews"]!!.jsonArray.map { it.jsonPrimitive.content } shouldBe listOf("Great flat white")
+            p.s("distanceMeters") shouldBe "0"
+        }
+    }
+
+    @Test fun rankDistanceAsksGoogleForDistanceAndOrdersByIt() = runBlocking<Unit> {
+        TinyHttp { fast(hit("far", "Far", 48.20, 11.575), hit("near", "Near", 48.1380, 11.575), hit("mid", "Mid", 48.15, 11.575)) }.use { http ->
+            val r = tool(http) { munich }.run(args("query" to "coffee", "rank" to "distance")).places()
+            http.searchBody()["rankPreference"]!!.jsonPrimitive.content shouldBe "DISTANCE"
+            r.map { it.s("placeId") } shouldBe listOf("near", "mid", "far")
+            r.map { it.s("distanceMeters")!!.toInt() }.let { d -> d shouldBe d.sorted() }
+        }
+    }
+
+    @Test fun namedPlaceGoesIntoTheQueryAndDropsTheBias() = runBlocking<Unit> {
+        TinyHttp { fast(hit("a", "Alpha", 52.5, 13.4)) }.use { http ->
+            val r = tool(http) { munich }.run(args("query" to "coffee", "near" to "Kreuzberg")).places().single()
+            http.searchBody()["textQuery"]!!.jsonPrimitive.content shouldBe "coffee Kreuzberg"
+            http.searchBody()["locationBias"] shouldBe null
+            r["distanceMeters"] shouldBe null // no phone fix was used: no distance
+        }
+    }
+
+    @Test fun reviewsAreTextOnlyAtMostFiveEachTrimmed() = runBlocking<Unit> {
+        val long = "x".repeat(500)
+        TinyHttp { fast(hit("a", "Alpha", 48.137, 11.575, listOf(long, "two", "three", "four", "five", "six"))) }.use { http ->
+            val rv = tool(http) { munich }.run(args("query" to "coffee")).places().single()["reviews"]!!.jsonArray.map { it.jsonPrimitive.content }
+            rv.size shouldBe 5
+            rv[0].length shouldBe 300
+            rv.joinToString().contains("Someone") shouldBe false // no author names
+        }
+    }
+
+    @Test fun deepKeepsTheGroundedSearch() = runBlocking<Unit> {
+        TinyHttp { r -> if (r.path.contains("generateContent")) three else details(1.0, 2.0) }.use { http ->
+            tool(http).run(args("query" to "x", "deep" to "true")).places().size shouldBe 3
+            http.requests.any { it.path.contains("generateContent") } shouldBe true
+        }
     }
 
     // 13 Dec walk: a hotel by name took five grounded searches (11-23 s each). A named place is one Places text search: no Gemini, no details;

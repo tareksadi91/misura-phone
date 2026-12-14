@@ -20,7 +20,9 @@ data class Step(
 
 /** The place cards on screen: ids into the session's find_places results, in the model's order. */
 /** [line] = what show_places said about them: kept with the places, so a message card drawn in the same reply cannot take it (11 Dec). */
-@Serializable data class Places(val placeIds: List<String>, val pick: String? = null, val line: String? = null)
+@Serializable data class Places(val placeIds: List<String>, val pick: String? = null, val line: String? = null,
+    /** The model's one-line reason for each other place (placeId → reason): good, at most one catch. A place without one shows none. */
+    val reasons: Map<String, String> = emptyMap())
 
 /** The item cards on screen (things a tool found in an app): ids into the session's tool results, in the model's order. A session shows places or items, never both. */
 @Serializable data class Items(val itemIds: List<String>, val pick: String? = null)

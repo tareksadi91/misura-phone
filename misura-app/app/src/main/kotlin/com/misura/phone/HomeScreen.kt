@@ -558,23 +558,24 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             val thinking = o?.s?.status == SessionStatus.THINKING
             // A target only counts inside its own task (a notification can switch tasks while you type).
             val target: Looking? = targetId?.takeIf { targetSession == openId }?.let { o?.facts?.get(it)?.looking() ?: o?.items?.get(it)?.looking() }
-            // "It" means the card in front: nothing is looked at while the answer, the steps or any other screen is on top (14 Dec).
-            val lookingFront = if (nav.top == Screen.Root || nav.top == Screen.FullMap || nav.top is Screen.Detail) front?.looking() ?: items.getOrNull(nav.index)?.looking() else null
-            // The pinned card follows that: gone with the card (an answer opened over it), back when the cards are, if the field is still being used.
-            val cardsFront = lookingFront != null
-            LaunchedEffect(cardsFront, openId) { if (!cardsFront) targetId = null else if (focused && !cleared) targetId = lookingFront?.id }
             val say = o?.s?.say?.let { if (o.stale && it is Say.Answer && it.citations.isEmpty()) Say.Answer("Older answer. Ask again for current details.") else it }
             // What Misura last answered: the answer itself, or, while a card waits, the answer it gave beside the card (Codex review).
             val answer = (say as? Say.Answer) ?: o?.s?.approvalAnswer?.takeIf { say is Say.Approve }
-            // The latest view wins (owner 14 Dec, option B): a plain answer that is not the places' own line opens as its own screen and the cards
-            // sit one tap back, under the usual "‹ N places"; the pick card keeps the reason saved at show_places. A sourced answer already took
-            // the whole screen ([foundInFront]), so it is left as it was.
-            val shownPlaces = o?.s?.places
-            val laterAnswer = o != null && !o.stale && shownPlaces != null && (say as? Say.Answer)?.let { it.citations.isEmpty() && it.line != shownPlaces.line } == true
-            LaunchedEffect(openId, laterAnswer, o?.turn, o?.s?.status) { // a new owner turn or a status change re-decides; a save alone never pulls you off the cards you went back to
+            // The latest view wins (owner 14 Dec, option B), by turn, never by text: once a turn has ended (not running) with an answer, and that
+            // turn is newer than the one that showed the places, the answer is its own screen and back returns to the cards (under "‹ N places").
+            // A running turn shows its working state where it is. The pick card keeps the reason saved at show_places.
+            val placesTurn = o?.s?.places?.turn
+            val laterAnswer = o != null && !o.stale && !thinking && placesTurn != null && o.turn > placesTurn && say is Say.Answer
+            LaunchedEffect(openId, laterAnswer, thinking) {
                 if (laterAnswer && nav.stack == listOf(Screen.Root)) nav = nav.open(Screen.Answer)
-                else if (!laterAnswer && nav.top == Screen.Answer) nav = nav.back() ?: nav
+                else if (!laterAnswer && !thinking && nav.top == Screen.Answer) nav = nav.back() ?: nav
             }
+            // Cards are only "it" while they are drawn: not under the answer or another screen, and not when a sourced answer took the whole screen.
+            val cited = answer?.citations?.isNotEmpty() == true && placesTurn == null
+            val cardsDrawn = when (val t = nav.top) { is Screen.Detail -> o?.facts?.get(t.placeId) != null; Screen.FullMap -> true; Screen.Root -> (places.isNotEmpty() || items.isNotEmpty()) && !cited; else -> false }
+            val lookingFront = if (cardsDrawn) front?.looking() ?: items.getOrNull(nav.index)?.looking() else null
+            // The pinned card follows that: gone with the cards, back with them if the field is still being used.
+            LaunchedEffect(cardsDrawn, openId) { if (!cardsDrawn) targetId = null else if (focused && !cleared) targetId = lookingFront?.id }
 
             if (notebook != null && notesOn) com.misura.phone.screen.NotesPane(nav, { next -> navEpoch.incrementAndGet(); keyboard?.hide(); focus.clearFocus(); focused = false; nav = next },
                 { navEpoch.incrementAndGet(); keyboard?.hide(); focus.clearFocus(); focused = false; nav = Nav() }, notebook, notesQuery, now, referenceStatus,
@@ -621,7 +622,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                     val turnSteps = (o.thread.lastOrNull()?.let { it.turn..it.last } ?: o.turn..o.turn).let { r -> o.steps.filter { it.turn in r } }
                     // What the task found (places, things) stays in front while a card docks under it; a card's own screen (your words,
                     // the steps with their will line) shows only when nothing was found (11 Dec). One rule with the atmosphere ([foundInFront]).
-                    val found = foundInFront(thinking, places.isNotEmpty() || items.isNotEmpty(), answer?.citations?.isNotEmpty() == true) && nav.top != Screen.Answer
+                    val found = foundInFront(thinking, places.isNotEmpty() || items.isNotEmpty(), cited) && nav.top != Screen.Answer
                     val drafting = say is Say.Approve && !finished && !found
                     // A done card leaves the dock; what it did is said above what was found.
                     val done = (say as? Say.Approve)?.takeIf { finished }?.let { "✓ " + com.misura.core.agent.sentLine(it) + "." }
@@ -860,7 +861,7 @@ private fun atmosphereOf(plainHome: Boolean, earlier: Boolean, requestKeyboard: 
     val say = o.s.say
     val places = o.s.places?.placeIds?.mapNotNull { o.facts[it] }.orEmpty()
     val items = o.s.items?.itemIds?.mapNotNull { o.items[it] }.orEmpty()
-    val cited = ((say as? Say.Answer) ?: o.s.approvalAnswer.takeIf { say is Say.Approve })?.citations?.isNotEmpty() == true
+    val cited = ((say as? Say.Answer) ?: o.s.approvalAnswer.takeIf { say is Say.Approve })?.citations?.isNotEmpty() == true && o.s.places?.turn == null
     val bottomCard = !thinking && when (say) {
         is Say.Question, is Say.Problem -> true
         is Say.Approve -> say.all.mapNotNull { o.tasks[it] }.let { ts -> ts.size == say.all.size && ts.all { it.payload != null } && !ts.all { it.state in SENT } }

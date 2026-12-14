@@ -121,7 +121,7 @@ class HomePlacesAndCardTest {
             rule.waitUntil(10_000) { rule.onAllNodesWithText("Send").fetchSemanticsNodes().isEmpty() }
             assert(carousel()) { "the cafés stay in front after the send" }
             assertEquals(listOf("hi"), commits.toList())
-            runBlocking { assertEquals(Places(listOf("cafe", "bar"), "cafe", "Test Café is closest"), sessions.load(id)!!.places) }
+            runBlocking { assertEquals(Places(listOf("cafe", "bar"), "cafe", "Test Café is closest"), sessions.load(id)!!.places?.copy(turn = null)) }
         } finally { scope.cancel(); db.close() }
     }
 }

@@ -39,6 +39,8 @@ class HomeLatestViewTest {
 
     /** What the model was sent as the owner's words, one entry per follow-up (the "Looking at" note rides in the same text). */
     private val said = mutableListOf<String>()
+    private var gate: CompletableDeferred<Unit>? = null
+    private val LOOKUP = "11111111-2222-3333-4444-555555555555"
     private class Env(val agent: Agent, val id: String, val close: () -> Unit)
 
     private fun env(): Env {
@@ -62,6 +64,9 @@ class HomeLatestViewTest {
         var step = 0
         val brain = object : Brain {
             override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply = when {
+                "gated question" in turns.last().content.toString() -> { gate!!.await(); BrainReply.Text(buildJsonObject { put("role", "model"); putJsonArray("parts") { addJsonObject { put("text", "Gated answer.") } } }, "Gated answer.") }
+                "source question" in turns.last().content.toString() -> calls("look_up" to buildJsonObject { put("question", "when") })
+                "lookup_id" in turns.last().content.toString() -> calls("answer" to buildJsonObject { put("lookup_id", LOOKUP) })
                 "when does it open" in turns.last().content.toString() || "sunday" in turns.last().content.toString() || "again" in turns.last().content.toString() ->
                     turns.last().content.toString().also { said += it }.let { t -> (if ("sunday" in t) "Closed on Sunday." else "Opens at 8.").let { a -> BrainReply.Text(buildJsonObject { put("role", "model"); putJsonArray("parts") { addJsonObject { put("text", a) } } }, a) } }
                 step++ == 0 -> calls(FIND_PLACES to buildJsonObject { put("query", "cafés") })
@@ -69,7 +74,14 @@ class HomeLatestViewTest {
                     putJsonArray("reasons") { addJsonObject { put("placeId", "bar"); put("reason", "Big tables, but loud") } } })
             }
         }
-        val agent = Agent(sessions, brain, listOf(findPlaces), System::currentTimeMillis, scope)
+        val lookUp = object : Tool {
+            override val spec = ToolSpec("look_up", "look up", buildJsonObject { put("type", "object") })
+            override suspend fun run(args: JsonObject) = buildJsonObject { put("status", "complete"); put("lookup_id", LOOKUP); put("provider", "Exa"); put("answer", "Opens at 8, says the source.")
+                putJsonArray("citations") { addJsonObject { put("title", "Source"); put("url", "https://example.org/hours"); put("start", 0); put("end", 5) } } }
+            override fun label(args: JsonObject) = "Looking up"
+            override fun summary(result: JsonObject) = "Looked up"
+        }
+        val agent = Agent(sessions, brain, listOf(findPlaces, lookUp), System::currentTimeMillis, scope)
         val id = runBlocking {
             val id = agent.start("a café near me", TurnOrigin.OWNER)
             withTimeout(10_000) { while (sessions.load(id)?.status != SessionStatus.IDLE) delay(10) }
@@ -119,6 +131,46 @@ class HomeLatestViewTest {
         ask("and again")
         rule.waitUntil(5_000) { said.size == 3 }
         said[2].contains("(Looking at:") shouldBe true // back on the cards
+        e.close()
+    }
+
+    // 14 Dec review: back to the cards, ask about one: the running turn shows its working card; the previous answer must not jump in front.
+    @Test fun aNewQuestionFromTheCardsKeepsTheWorkingCardUntilItsAnswerIsReady() {
+        val e = env()
+        waitFor("Test Café has the best flat white.")
+        ask("when does it open")
+        waitFor("Opens at 8.")
+        rule.onNodeWithText("‹ 2 places").performClick()
+        waitFor("Test Café has the best flat white.")
+        gate = CompletableDeferred()
+        ask("gated question")
+        waitFor("Working on") // the docked card of what is being asked about
+        rule.onAllNodesWithText("‹ 2 places").assertCountEquals(0) // still the root: the old answer did not push itself over the working screen
+        gate!!.complete(Unit)
+        waitFor("Gated answer.") // settled: the newer turn's answer is its own screen
+        rule.onNodeWithText("‹ 2 places").performClick()
+        waitFor("Test Café has the best flat white.")
+        assert(carousel())
+        e.close()
+    }
+
+    // 14 Dec review: a sourced answer is a later view like any other: cards one tap back, and the hidden cards are never "it".
+    @Test fun aSourcedAnswerIsAScreenOverTheCardsAndNothingHiddenIsLookedAt() {
+        val e = env()
+        waitFor("Test Café has the best flat white.")
+        ask("source question")
+        rule.waitUntil(10_000) { rule.onAllNodesWithText("says the source", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        assert(!carousel())
+        ask("is it open sunday")
+        rule.waitUntil(5_000) { said.size == 1 }
+        waitFor("Closed on Sunday.")
+        said[0].contains("(Looking at:") shouldBe false
+        rule.onNodeWithText("‹ 2 places").performClick()
+        waitFor("Test Café has the best flat white.")
+        assert(carousel())
+        ask("and again")
+        rule.waitUntil(5_000) { said.size == 2 }
+        said[1].contains("(Looking at:") shouldBe true
         e.close()
     }
 }

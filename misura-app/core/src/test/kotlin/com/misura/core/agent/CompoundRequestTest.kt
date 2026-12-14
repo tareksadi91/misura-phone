@@ -31,7 +31,7 @@ class CompoundRequestTest {
         val id = agent.start("Find a café and tell FriendA and FriendB to meet there", TurnOrigin.OWNER)
         advanceUntilIdle()
         store.load(id)!!.status shouldBe SessionStatus.IDLE
-        store.load(id)!!.places shouldBe Places(listOf("cafe"), "cafe")
+        store.load(id)!!.places?.copy(turn = null) shouldBe Places(listOf("cafe"), "cafe")
         store.load(id)!!.say shouldBe Say.Question("Which messaging app should I check for FriendA and FriendB?", emptyList())
         contacts.runs shouldBe 7
         requests.last() shouldBe setOf("show_places", "show_items", "ask", "answer")
@@ -60,7 +60,7 @@ class CompoundRequestTest {
         brain.seen.size shouldBe 2
         brain.seen.last().last().content.toString() shouldContain "not started: work call budget exhausted"
         store.load(id)!!.status shouldBe SessionStatus.IDLE
-        store.load(id)!!.places shouldBe Places(listOf("cafe"), "cafe")
+        store.load(id)!!.places?.copy(turn = null) shouldBe Places(listOf("cafe"), "cafe")
         store.load(id)!!.pendingCalls shouldBe null
     }
 
@@ -113,7 +113,7 @@ class CompoundRequestTest {
         advanceUntilIdle()
         brain.seen.size shouldBe 3
         store.load(id)!!.status shouldBe SessionStatus.IDLE
-        store.load(id)!!.places shouldBe Places(listOf("cafe"), "cafe")
+        store.load(id)!!.places?.copy(turn = null) shouldBe Places(listOf("cafe"), "cafe")
         store.load(id)!!.say shouldBe Say.Question("Which messaging app should I check for FriendA and FriendB?", emptyList())
     }
 
@@ -133,10 +133,10 @@ class CompoundRequestTest {
         val id = agent.start("look for cafés and message FriendA hi", TurnOrigin.OWNER)
         advanceUntilIdle()
         // The card drawn after the places in the same reply clears the answer line; the places keep their own (11 Dec).
-        store.load(id)!!.places shouldBe Places(listOf("cafe"), "cafe", "Test Café is closest")
+        store.load(id)!!.places?.copy(turn = null) shouldBe Places(listOf("cafe"), "cafe", "Test Café is closest")
         store.load(id)!!.say shouldBe Say.Approve("task-1", "FriendA", "Testchat", more = true)
         agent.taskSent("task-1"); advanceUntilIdle()
-        store.load(id)!!.places shouldBe Places(listOf("cafe"), "cafe", "Test Café is closest") // the cafés and their line stay after the send
+        store.load(id)!!.places?.copy(turn = null) shouldBe Places(listOf("cafe"), "cafe", "Test Café is closest") // the cafés and their line stay after the send
         store.load(id)!!.say shouldBe Say.Approve("task-1", "FriendA", "Testchat", more = false)
     }
 
@@ -161,7 +161,7 @@ class CompoundRequestTest {
         agent.taskSent("FriendA"); advanceUntilIdle()
         brain.seen.size shouldBe 2
         agent.taskSent("FriendB") { it == "FriendA" }; advanceUntilIdle()
-        store.load(id)!!.places shouldBe Places(listOf("cafe"), "cafe")
+        store.load(id)!!.places?.copy(turn = null) shouldBe Places(listOf("cafe"), "cafe")
         agent.taskSent("FriendB") { true }; advanceUntilIdle()
         brain.seen.size shouldBe 3
         drafted shouldBe listOf("FriendA", "FriendB")

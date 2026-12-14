@@ -833,7 +833,7 @@ class Agent(
         }
     }
 
-    private suspend fun setPlaces(id: String, p: Places, line: String?) { val s = store.load(id)!!; store.save(withSay(s, line?.let { Say.Answer(it) }).copy(places = p.copy(line = line), items = null)) }
+    private suspend fun setPlaces(id: String, p: Places, line: String?) { val s = store.load(id)!!; store.save(withSay(s, line?.let { Say.Answer(it) }).copy(places = p.copy(line = line, turn = turnNumber(store.turns(id))), items = null)) }
     /**
      * Things a tool found stay on the session whatever the turn ends with (owner, 11 Dec: a question at a third app's gate, then a no,
      * left the first two apps' finds unshown). This request's finds in the order found, at most [MAX_ITEMS]; the say is left alone,

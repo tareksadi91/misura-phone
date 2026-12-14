@@ -93,8 +93,9 @@ class A11yHeal(
         /** What to do. Pure. */
         fun decide(listed: Boolean, connected: Boolean, ownerOff: Boolean, shizuku: Boolean, armed: Boolean = true): Action = when {
             connected -> Action.NONE
-            !armed -> Action.SKIPPED_NOT_ARMED
+            // Listed = the owner wants it on: a rebind needs no arming (the first launch after an update is exactly that case, Codex re-check).
             listed -> if (shizuku) Action.REBIND else Action.SKIPPED_NO_SHIZUKU
+            !armed -> Action.SKIPPED_NOT_ARMED
             ownerOff -> Action.SKIPPED_OWNER_OFF
             shizuku -> Action.HEAL
             else -> Action.SKIPPED_NO_SHIZUKU

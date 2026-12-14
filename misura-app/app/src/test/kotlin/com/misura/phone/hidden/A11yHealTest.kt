@@ -26,6 +26,8 @@ class A11yHealLogicTest {
         assertEquals(Action.REBIND, A11yHeal.decide(true, false, false, true))
         assertEquals(Action.REBIND, A11yHeal.decide(true, false, true, true)) // owner turned it back on: listed again
         assertEquals(Action.SKIPPED_NOT_ARMED, A11yHeal.decide(false, false, false, true, armed = false))
+        // Codex re-check 14 Dec: listed but never connected right after an update = rebind, armed or not.
+        assertEquals(Action.REBIND, A11yHeal.decide(true, false, false, true, armed = false))
         assertEquals(Action.SKIPPED_NO_SHIZUKU, A11yHeal.decide(true, false, false, false))
     }
 

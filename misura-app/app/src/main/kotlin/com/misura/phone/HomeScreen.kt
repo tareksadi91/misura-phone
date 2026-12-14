@@ -634,7 +634,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                                 // The same "you" dot as near-me app finds (owner 10 Dec: no dot on the café map); only a search around the phone keeps one.
                                 val pids = places.map { it.id }
                                 val you by remember(o.s.id, pids) { derivedStateOf { now; com.misura.phone.hands.NearYou.at(o.s.id, pids) } }
-                                DecisionScreen(places, o.s.places?.pick, answer?.line ?: o.s.places?.line, nav.index, { nav = nav.select(it) },
+                                DecisionScreen(places, o.s.places?.pick, nav.index, { nav = nav.select(it) },
                                     { id -> detailRevision = o.s.revision; nav = nav.open(Screen.Detail(id)) }, photos,
                                     onMapTap = { if (nav.top != Screen.FullMap) nav = nav.open(Screen.FullMap) }, Modifier.weight(1f), expanded = t == Screen.FullMap, you = you)
                             }

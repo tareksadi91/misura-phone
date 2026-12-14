@@ -18,7 +18,7 @@ class ViewsTest {
     @Test fun moreThanSixIsError() {
         shouldThrow<ViewError> { parseShowPlaces(j("""{"placeIds":["A","B","C","A","B","C","A"]}"""), known) }
     }
-    @Test fun aPickThatIsNoIdOrNameFallsToTheFirstPlace() { parseShowPlaces(j("""{"placeIds":["A"],"pick":"C"}"""), known).first.pick shouldBe "A" }
+    @Test fun aNamedPickThatMatchesNothingIsCorrectedNotTurnedIntoTheFirstPlace() { shouldThrow<ViewError> { parseShowPlaces(j("""{"placeIds":["A","B"],"pick":"Brav"}"""), known, mapOf("A" to "Alpha", "B" to "Bravo")) } }
     @Test fun aPickGivenByNameFindsItsPlace() {
         parseShowPlaces(j("""{"placeIds":["A","B"],"pick":"namsan berlin"}"""), known, mapOf("A" to "Mokpo", "B" to "Namsan Berlin")).first.pick shouldBe "B"
     }

@@ -34,4 +34,9 @@ class PlaceReviewsHistoryTest {
         shown["B"]!!.why shouldBe "Great pretzels, few seats"
         shown["C"]!!.why shouldBe null
     }
+
+    @Test fun distanceComesFromTheLatestResultIncludingNone() {
+        val later = Turn("user", Json.parseToJsonElement("""{"role":"user","parts":[{"functionResponse":{"name":"find_places","response":{"places":[{"placeId":"A","label":"Alpha"}]}}}]}""") as JsonObject)
+        placeFacts(listOf(user("x"), found, user("later"), later))["A"]!!.distanceMeters shouldBe null
+    }
 }

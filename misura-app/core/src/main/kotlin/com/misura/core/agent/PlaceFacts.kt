@@ -53,7 +53,7 @@ fun placeFacts(turns: List<Turn>): Map<String, PlaceFact> {
 /** This place's newer facts, with what it lacks taken from [old]. */
 private fun PlaceFact.over(old: PlaceFact) = copy(why = why ?: old.why, hours = hours ?: old.hours, week = week.ifEmpty { old.week }, lat = lat ?: old.lat,
     lng = lng ?: old.lng, mapsUri = mapsUri ?: old.mapsUri, rating = rating ?: old.rating, ratingCount = ratingCount ?: old.ratingCount,
-    price = price ?: old.price, kind = kind ?: old.kind, photos = photos.ifEmpty { old.photos }, distanceMeters = distanceMeters ?: old.distanceMeters)
+    price = price ?: old.price, kind = kind ?: old.kind, photos = photos.ifEmpty { old.photos }, distanceMeters = distanceMeters) // from the latest result, absent included: not where the phone was before
 
 /** What each card and its detail say about a place: the pick shows the model's line in full, every other shown place its own short reason, none
  *  without one (never the old grounded "why"). Facts themselves stay Places-only. */

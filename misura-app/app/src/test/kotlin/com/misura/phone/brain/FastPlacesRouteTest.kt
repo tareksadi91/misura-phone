@@ -1,5 +1,6 @@
 package com.misura.phone.brain
 
+import io.kotest.matchers.doubles.plusOrMinus
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
@@ -90,6 +91,67 @@ class FastPlacesRouteTest {
             shown["A"]!!.why shouldBe "Alpha: best flat white nearby."
             shown["B"]!!.why shouldBe "Great pretzels, but few seats"
             shown["C"]!!.why shouldBe null
+        }
+    }
+
+    /** Runs the owner's words through the real Agent with find_places over [http]; returns the store, the session id and what the model saw each call. */
+    private suspend fun drive(http: TinyHttp, replies: ArrayDeque<com.misura.core.agent.BrainReply>, here: (suspend () -> Pair<Double, Double>?) = { 48.0 to 11.5 }):
+        Triple<Mem, String, List<List<com.misura.core.agent.Turn>>> {
+        val seen = mutableListOf<List<com.misura.core.agent.Turn>>()
+        val brain = object : com.misura.core.agent.Brain {
+            override suspend fun next(system: String, turns: List<com.misura.core.agent.Turn>, tools: List<com.misura.core.agent.ToolSpec>): com.misura.core.agent.BrainReply { seen += turns; return replies.removeFirst() }
+        }
+        val store = Mem()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        val find = FindPlaces({ "t" }, { "p" }, vertexBase = http.base, placesBase = http.base + "/v1", here = here)
+        val agent = com.misura.core.agent.Agent(store, brain, listOf(find), System::currentTimeMillis, scope)
+        val id = agent.start("a good bakery near me", com.misura.core.agent.TurnOrigin.OWNER)
+        kotlinx.coroutines.withTimeout(10_000) { while (replies.isNotEmpty() || store.load(id)?.status == com.misura.core.agent.SessionStatus.THINKING) kotlinx.coroutines.delay(10) }
+        scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        return Triple(store, id, seen)
+    }
+    private fun bodies(http: TinyHttp) = http.requests.map { Json.parseToJsonElement(it.body).jsonObject }
+
+    // 15 Dec review: "near me" with a 20 km bias and relevance filled the 10 slots with popular places across town.
+    @Test fun nearMeSearchesAWalkSizedBoxFirstAndWidensOnlyWhenItIsEmpty() = runBlocking<Unit> {
+        TinyHttp { r -> val b = Json.parseToJsonElement(r.body).jsonObject
+            if ("locationRestriction" in b) 200 to """{}""" else searchResult }.use { http ->
+            val replies = ArrayDeque(listOf(call("find_places" to obj("""{"query":"bakery"}""")), call("show_places" to obj("""{"placeIds":["A"],"line":"Alpha."}"""))))
+            val (store, id, _) = drive(http, replies)
+            val b = bodies(http)
+            b.size shouldBe 2
+            val rect = b[0]["locationRestriction"]!!.jsonObject["rectangle"]!!.jsonObject
+            b[0]["locationBias"] shouldBe null
+            val low = rect["low"]!!.jsonObject["latitude"]!!.jsonPrimitive.content.toDouble(); val high = rect["high"]!!.jsonObject["latitude"]!!.jsonPrimitive.content.toDouble()
+            ((high - low) * 111_320 / 2) shouldBe (3000.0 plusOrMinus 1.0)
+            b[1]["locationRestriction"] shouldBe null
+            b[1]["locationBias"]!!.jsonObject["circle"]!!.jsonObject["radius"]!!.jsonPrimitive.content.toDouble() shouldBe 20000.0
+            store.load(id)!!.places!!.placeIds shouldBe listOf("A")
+        }
+    }
+
+    @Test fun aFullBoxIsNotSearchedTwiceAndANamedPlaceKeepsTheWideBias() = runBlocking<Unit> {
+        TinyHttp { searchResult }.use { http ->
+            drive(http, ArrayDeque(listOf(call("find_places" to obj("""{"query":"bakery"}""")), call("show_places" to obj("""{"placeIds":["A"],"line":"Alpha."}""")))))
+            http.requests.size shouldBe 1
+        }
+        TinyHttp { searchResult }.use { http ->
+            drive(http, ArrayDeque(listOf(call("find_places" to obj("""{"query":"bakery","near":"Kreuzberg"}""")), call("show_places" to obj("""{"placeIds":["A"],"line":"Alpha."}""")))))
+            bodies(http).single().let { it["locationRestriction"] shouldBe null; it["locationBias"] shouldBe null }
+        }
+    }
+
+    // 15 Dec review: a shortened pick name used to make the first card PICK while the line recommended another place.
+    @Test fun aPickThatMatchesNoPlaceIsCorrectedAndTheCorrectedOneShows() = runBlocking<Unit> {
+        TinyHttp { searchResult }.use { http ->
+            val replies = ArrayDeque(listOf(
+                call("find_places" to obj("""{"query":"bakery"}""")),
+                call("show_places" to obj("""{"placeIds":["A","B"],"pick":"Brav","line":"Bravo has the pretzels."}""")),
+                call("show_places" to obj("""{"placeIds":["A","B"],"pick":"B","line":"Bravo has the pretzels."}""")),
+            ))
+            val (store, id, seen) = drive(http, replies)
+            seen.last().toString() shouldContain "is not one of the shown places"
+            store.load(id)!!.places!!.pick shouldBe "B"
         }
     }
 }

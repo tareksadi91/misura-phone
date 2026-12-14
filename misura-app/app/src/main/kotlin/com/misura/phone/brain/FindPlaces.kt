@@ -116,22 +116,34 @@ class FindPlaces(
     /**
      * One Places text search with everything a card and a recommendation need (hours, rating, price, kind, photos, reviews): no Gemini, no per-place calls.
      * With [byDistance] Google ranks by distance from the bias circle (the model asks for it on "nearest"); otherwise by relevance.
+     * Around the phone it first looks only inside a walk-sized box (a 20 km bias with relevance filled all 10 slots with popular places across town);
+     * an empty box (sparse country) is searched once more with the wide bias. A named place keeps the wide bias.
      */
     private suspend fun search(token: String, project: String, query: String, near: String?, at: Pair<Double, Double>?, day: String, byDistance: Boolean): List<Place> {
-        val body = buildJsonObject {
-            put("textQuery", query + (near?.let { " $it" } ?: "")); put("pageSize", 10)
-            if (byDistance) put("rankPreference", "DISTANCE")
-            at?.let { (lat, lng) -> putJsonObject("locationBias") { putJsonObject("circle") { putJsonObject("center") { put("latitude", lat); put("longitude", lng) }; put("radius", 20_000.0) } } }
+        suspend fun once(box: Boolean): List<Place> {
+            val body = buildJsonObject {
+                put("textQuery", query + (near?.let { " $it" } ?: "")); put("pageSize", 10)
+                if (byDistance) put("rankPreference", "DISTANCE")
+                at?.let { (lat, lng) ->
+                    if (box) putJsonObject("locationRestriction") { putJsonObject("rectangle") {
+                        val dLat = WALK_BOX_M / 111_320.0; val dLng = WALK_BOX_M / (111_320.0 * Math.cos(Math.toRadians(lat)).coerceAtLeast(0.01))
+                        putJsonObject("low") { put("latitude", lat - dLat); put("longitude", lng - dLng) }
+                        putJsonObject("high") { put("latitude", lat + dLat); put("longitude", lng + dLng) }
+                    } }
+                    else putJsonObject("locationBias") { putJsonObject("circle") { putJsonObject("center") { put("latitude", lat); put("longitude", lng) }; put("radius", 20_000.0) } }
+                }
+            }
+            val (code, text) = http("POST", "$placesBase/places:searchText", googleHeaders(token, project) + ("X-Goog-FieldMask" to
+                "places.id,places.displayName,places.location,places.googleMapsUri,places.regularOpeningHours.weekdayDescriptions,places.rating,places.userRatingCount,places.priceLevel,places.primaryTypeDisplayName,places.photos,places.reviews"), body.toString())
+            if (code == 401) throw BrainError("401", auth = true, code = "401")
+            if (code >= 400) throw BrainError("places search $code", code = "places $code")
+            return (Json.parseToJsonElement(text).jsonObject["places"] as? JsonArray).orEmpty().mapNotNull { e ->
+                val o = e as? JsonObject ?: return@mapNotNull null
+                val name = ((o["displayName"] as? JsonObject)?.get("text") as? JsonPrimitive)?.content ?: return@mapNotNull null
+                Place(name, null, null, o.str("id"), o.str("googleMapsUri")).also { fill(it, o, day) }
+            }.take(10)
         }
-        val (code, text) = http("POST", "$placesBase/places:searchText", googleHeaders(token, project) + ("X-Goog-FieldMask" to
-            "places.id,places.displayName,places.location,places.googleMapsUri,places.regularOpeningHours.weekdayDescriptions,places.rating,places.userRatingCount,places.priceLevel,places.primaryTypeDisplayName,places.photos,places.reviews"), body.toString())
-        if (code == 401) throw BrainError("401", auth = true, code = "401")
-        if (code >= 400) throw BrainError("places search $code", code = "places $code")
-        return (Json.parseToJsonElement(text).jsonObject["places"] as? JsonArray).orEmpty().mapNotNull { e ->
-            val o = e as? JsonObject ?: return@mapNotNull null
-            val name = ((o["displayName"] as? JsonObject)?.get("text") as? JsonPrimitive)?.content ?: return@mapNotNull null
-            Place(name, null, null, o.str("id"), o.str("googleMapsUri")).also { fill(it, o, day) }
-        }.take(10)
+        return if (near == null && at != null) once(box = true).ifEmpty { once(box = false) } else once(box = false)
     }
 
     private suspend fun grounded(token: String, project: String, query: String, near: String?, at: Pair<Double, Double>?, day: String): List<Place> {
@@ -243,6 +255,8 @@ class FindPlaces(
     }
 
     private companion object {
+        /** Half-width of the box a near-me search stays in: a walk, not the city (15 Dec review). */
+        const val WALK_BOX_M = 3_000.0
         /** Index + 1 = the €-count we show; FREE and UNSPECIFIED show no price. */
         val HERE_WORDS = setOf("here", "right here", "me", "nearby", "location", "current location", "my location", "my current location", "where i am")
         /** "near  me", "Around me", "near my location"… all mean the phone, not a place called that. */

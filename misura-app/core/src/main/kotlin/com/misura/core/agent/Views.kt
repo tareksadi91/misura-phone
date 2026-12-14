@@ -10,7 +10,7 @@ const val MAX_PLACES = 6
 const val MAX_ITEMS = 10
 const val MAX_CHOICES = 4
 
-/** show_places args → (places, line). Ids not from find_places are dropped; a pick outside the ids is ignored. */
+/** show_places args → (places, line). Ids not from find_places are dropped; a pick that matches none of them is an error. */
 /** [names] = place id → its name, for a pick given by name. */
 fun parseShowPlaces(args: JsonObject, known: Set<String>, names: Map<String, String> = emptyMap()): Pair<Places, String?> {
     val raw = (args["placeIds"] as? JsonArray ?: throw ViewError("show_places needs \"placeIds\" (a list of placeId values from find_places)"))
@@ -21,7 +21,8 @@ fun parseShowPlaces(args: JsonObject, known: Set<String>, names: Map<String, Str
     // The model often names its pick ("Namsan Berlin") instead of giving the id, and the tag never showed. An id wins, then an
     // exact name; with neither, the first place is the pick, since the list is in its order of preference.
     val said = args.str("pick")
-    val pick = said?.takeIf { it in ids } ?: said?.let { n -> ids.firstOrNull { names[it].equals(n, ignoreCase = true) } } ?: ids.first()
+    // A pick that was named but matches nothing is corrected, never turned into "the first card" while the line recommends another place.
+    val pick = said?.takeIf { it in ids } ?: said?.let { n -> ids.firstOrNull { names[it].equals(n, ignoreCase = true) } ?: throw ViewError("pick \"$n\" is not one of the shown places; pass its placeId from placeIds (or its exact name)") } ?: ids.first()
     // One short reason per OTHER place, keyed by id; ids not shown (or the pick, whose reason is the line) are dropped, like unknown placeIds.
     val reasons = (args["reasons"] as? JsonArray).orEmpty().mapNotNull { e ->
         val o = e as? JsonObject ?: return@mapNotNull null

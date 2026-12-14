@@ -89,7 +89,7 @@ const val MOSAIC_TAG = "mosaic"
 /** Decision screen: map on top (only if some place has coordinates), Misura's line, place carousel at the bottom. */
 @Composable
 fun DecisionScreen(
-    places: List<PlaceFact>, pick: String?, line: String?, index: Int, onIndex: (Int) -> Unit, onOpen: (String) -> Unit,
+    places: List<PlaceFact>, pick: String?, index: Int, onIndex: (Int) -> Unit, onOpen: (String) -> Unit,
     photos: PhotoLoader?, onMapTap: () -> Unit = {}, modifier: Modifier = Modifier, expanded: Boolean = false, you: Pair<Double, Double>? = null,
 ) {
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -110,8 +110,8 @@ fun DecisionScreen(
                         .clip(RoundedCornerShape(if (expanded) 0.dp else LocalRadii.current.card)), you = you)
             if (!expanded) {
                 Spacer(Modifier.weight(1f))
-                // Misura's line is the pick's reason, on its card (design-system §4), not screen text over the map.
-                PlaceCarousel(places.map { if (it.id == pick && line != null) it.copy(why = line) else it }, pick, index, onIndex, onOpen, photos,
+                // Misura's line is the pick's reason, on its card (design-system §4): saved once with the places ([reasonedFacts]), so a later answer never replaces it.
+                PlaceCarousel(places, pick, index, onIndex, onOpen, photos,
                     // Measured at its own height, never the room's: a squeezed first frame (a card already docked) would otherwise be
                     // taken for the cards' full height (Codex review). Taller than the room only when even no photo fits (keyboard and
                     // large text): then it keeps its top, title and facts, and the end of the reason is cut (Codex re-check).

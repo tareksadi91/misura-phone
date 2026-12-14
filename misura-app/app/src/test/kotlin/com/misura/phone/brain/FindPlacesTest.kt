@@ -250,17 +250,18 @@ class FindPlacesTest {
 
     @Test fun defaultIsOnePlacesSearchWithReviewsAndNoGemini() = runBlocking<Unit> {
         TinyHttp { r -> if (r.path == "/v1/places:searchText") fast(hit("a", "Alpha", 48.1370, 11.5750, listOf("Great flat white"))) else 404 to "{}" }.use { http ->
-            val p = tool(http) { munich }.run(args("query" to "coffee")).places().single()
+            val p = tool(http) { munich }.run(args("query" to "coffee", "day" to "Monday")).places().single()
             http.requests.map { it.path } shouldBe listOf("/v1/places:searchText") // no Gemini, no details, no resolve
             val mask = http.requests.single().headers["x-goog-fieldmask"]!!
             listOf("places.id", "places.displayName", "places.location", "places.googleMapsUri", "places.regularOpeningHours.weekdayDescriptions", "places.rating",
                 "places.userRatingCount", "places.priceLevel", "places.primaryTypeDisplayName", "places.photos", "places.reviews").forEach { (it in mask.split(",")) shouldBe true }
             val body = http.searchBody()
             body["pageSize"]!!.jsonPrimitive.content shouldBe "10"
-            body["locationBias"] shouldNotBe null
+            body["locationRestriction"] shouldNotBe null // near me: a walk-sized box first
+            body["locationBias"] shouldBe null
             body["rankPreference"] shouldBe null
             p.s("placeId") shouldBe "a"; p.s("rating") shouldBe "4.5"; p.s("price") shouldBe "1"; p.s("kind") shouldBe "Coffee shop"
-            p.s("hours") shouldNotBe null
+            p.s("hours") shouldBe "8 AM - 5 PM"
             p["photos"]!!.jsonArray.size shouldBe 1
             p["reviews"]!!.jsonArray.map { it.jsonPrimitive.content } shouldBe listOf("Great flat white")
             p.s("distanceMeters") shouldBe "0"

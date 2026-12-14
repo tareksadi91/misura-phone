@@ -99,7 +99,9 @@ class ConfiguredBrainTest {
             withTimeout(5000) { while (store.load(id)?.status == SessionStatus.THINKING) delay(10) }
             assertEquals(SessionStatus.IDLE, store.load(id)?.status)
             val sent = Json.parseToJsonElement(http.requests.first { it.method == "POST" }.body).jsonObject
-            assertEquals("48.137", sent["locationBias"]!!.jsonObject["circle"]!!.jsonObject["center"]!!.jsonObject["latitude"]!!.jsonPrimitive.content)
+            val rect = sent["locationRestriction"]!!.jsonObject["rectangle"]!!.jsonObject // near me: a walk-sized box around the fix
+            val mid = (rect["low"]!!.jsonObject["latitude"]!!.jsonPrimitive.double + rect["high"]!!.jsonObject["latitude"]!!.jsonPrimitive.double) / 2
+            assertEquals(48.137, mid, 1e-6)
             assertTrue(seen.last().contains("where the phone is now"))
             assertFalse(seen.any { it.contains("48.137") || it.contains("11.575") })
         }

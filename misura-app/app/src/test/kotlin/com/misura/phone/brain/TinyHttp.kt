@@ -9,6 +9,8 @@ class TinyHttp(private val responseHeaders: Map<String, String> = emptyMap(), pr
     val requests = mutableListOf<Req>()
     /** When set, a 200 answer carries these raw bytes (a zip) instead of the text. */
     @Volatile var binary: ByteArray? = null
+    /** When set, a 200 answer for a path it knows (non-null) carries those raw bytes (images by path). */
+    @Volatile var binaryFor: ((String) -> ByteArray?)? = null
     /** True = answer with no Content-Length (body until the connection closes), as a streaming server would. */
     @Volatile var omitLength = false
     private val server = ServerSocket(0)
@@ -30,7 +32,7 @@ class TinyHttp(private val responseHeaders: Map<String, String> = emptyMap(), pr
                         val req = Req(method, path, headers, body)
                         synchronized(requests) { requests += req }
                         val reply = handle(req) ?: run { Thread.sleep(60_000); return@thread }
-                        val bytes = binary?.takeIf { reply.first == 200 } ?: reply.second.toByteArray()
+                        val bytes = binaryFor?.invoke(path)?.takeIf { reply.first == 200 } ?: binary?.takeIf { reply.first == 200 } ?: reply.second.toByteArray()
                         s.getOutputStream().apply {
                             val extra = responseHeaders.entries.joinToString("") { "${it.key}: ${it.value}\r\n" }
                             write("HTTP/1.1 ${reply.first} X\r\n${extra}Content-Type: application/json\r\n${if (omitLength) "" else "Content-Length: ${bytes.size}\r\n"}Connection: close\r\n\r\n".toByteArray())

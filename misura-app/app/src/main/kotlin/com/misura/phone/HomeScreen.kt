@@ -694,7 +694,8 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                                 // derived, so the map only hears of it when the dot itself changes, not on every tick.
                                 val ids = items.map { it.id }
                                 val you by remember(o.s.id, ids) { derivedStateOf { now; com.misura.phone.hands.NearYou.at(o.s.id, ids) } }
-                                ItemScreen(items, o.s.items?.pick, answer?.line, nav.index, { nav = nav.select(it) }, onOpenItem ?: { item: ItemFact -> agent.openItem(o.s.id, item); Unit }, Modifier.weight(1f), stale = o.stale, you = you)
+                                val cantOpen by agent.cantOpen.collectAsState()
+                                ItemScreen(items, o.s.items?.pick, answer?.line, nav.index, { nav = nav.select(it) }, onOpenItem ?: { item: ItemFact -> agent.openItem(o.s.id, item); Unit }, Modifier.weight(1f), stale = o.stale, you = you, cantOpen = cantOpen)
                             }
                         }
                     }

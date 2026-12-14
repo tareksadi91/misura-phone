@@ -511,7 +511,7 @@ class UseApp(
     }
 
     /** Its own method: work() sits at the JVM method-size limit. */
-    private fun dropOldItemPhotos() { File(filesDir, "items").listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - WEEK_MS }?.forEach { it.delete() } }
+    private fun dropOldItemPhotos() = com.misura.phone.brain.dropOldItemPhotos(filesDir)
 
     private suspend fun work(pkg: String?, args: JsonObject, note: suspend (String) -> Unit, near: Near?): JsonObject {
         if (pkg == null) return err("use_app needs app")
@@ -1209,7 +1209,7 @@ class UseApp(
         const val CUT_OFF = "the picture of that one is cut off; scroll so it is fully on screen, then record it again"
         /** A gesture Android took but never confirmed (HiddenInput null): it may have landed. */
         private const val UNCONFIRMED = "Android did not confirm it"
-        private const val SAFETY_MS = 30_000L; private const val MAX_ITEMS = 10; private const val PIN_MAX = 5; internal const val MAX_COLLECT = MAX_ITEMS; internal const val RESULT_SCROLLS = 6; private const val WEEK_MS = 7 * 24 * 3600 * 1000L
+        private const val SAFETY_MS = 30_000L; private const val MAX_ITEMS = 10; private const val PIN_MAX = 5; internal const val MAX_COLLECT = MAX_ITEMS; internal const val RESULT_SCROLLS = 6
     }
 }
 

@@ -1,6 +1,5 @@
 package com.misura.phone.hidden
 
-import kotlinx.coroutines.launch
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.graphics.Rect
@@ -99,11 +98,7 @@ class MisuraAccessibility : AccessibilityService() {
         return true
     }
     override fun onInterrupt() = Unit
-    override fun onUnbind(intent: Intent?): Boolean { instance = null; SideKey.held = false; gone(); return super.onUnbind(intent) }
-    override fun onDestroy() { instance = null; gone(); super.onDestroy() }
-    /** Seen in a live process: A11yHeal decides whether the owner switched it off (a force-stop kills the process and never gets here). */
-    private fun gone() { A11yHeal.current?.let { h -> com.misura.phone.MisuraGraph.scope.launch { h.serviceGone() } } }
-
+    override fun onUnbind(intent: Intent?): Boolean { instance = null; SideKey.held = false; return super.onUnbind(intent) }
     companion object { @Volatile var instance: MisuraAccessibility? = null }
 }
 

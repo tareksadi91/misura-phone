@@ -25,6 +25,7 @@ class A11yHealLogicTest {
         assertEquals(Action.SKIPPED_NO_SHIZUKU, A11yHeal.decide(false, false, false, false))
         assertEquals(Action.REBIND, A11yHeal.decide(true, false, false, true))
         assertEquals(Action.REBIND, A11yHeal.decide(true, false, true, true)) // owner turned it back on: listed again
+        assertEquals(Action.SKIPPED_NOT_ARMED, A11yHeal.decide(false, false, false, true, armed = false))
         assertEquals(Action.SKIPPED_NO_SHIZUKU, A11yHeal.decide(true, false, false, false))
     }
 
@@ -51,13 +52,14 @@ class A11yHealLogicTest {
         assertTrue(A11yHeal.isListed("com.misura.phone/com.misura.phone.hidden.MisuraAccessibility", US))
     }
 
-    private class Rig(var list: String?, var shizuku: Boolean = true, var connected: Boolean = false, var off: Boolean = false) {
+    private class Rig(var list: String?, var shizuku: Boolean = true, var connected: Boolean = false, var off: Boolean = false, var armed: Boolean = true,
+                      val whileBinding: (Rig) -> Unit = {}) {
         val lines = mutableListOf<String>(); val cmds = mutableListOf<List<String>>()
-        val heal = A11yHeal(US, { list }, { connected }, { shizuku }, { a ->
+        val heal = A11yHeal(US, { list }, { connected }, { shizuku }, { whileBinding(this) }, { a ->
             cmds += a.toList()
             if (a[1] == "put" && a[3] == "enabled_accessibility_services") list = a[4]
             if (a[1] == "delete") list = null
-        }, { off }, { off = it }, { lines += it }, grace = 20, shizukuWait = 20, unbindWait = 10)
+        }, { off }, { off = it }, { armed }, { armed = true }, { lines += it }, grace = 20, shizukuWait = 20)
     }
 
     @Test fun healsWhenUnlisted() = runBlocking {
@@ -69,19 +71,39 @@ class A11yHealLogicTest {
         val a = Rig(null, off = true); a.heal.run(); assertEquals(null, a.list); assertEquals(listOf("skipped-owner-off"), a.lines)
         val b = Rig(null, shizuku = false); b.heal.run(); assertEquals(null, b.list); assertTrue(b.cmds.isEmpty()); assertEquals(listOf("skipped-no-shizuku"), b.lines)
     }
+    @Test fun neverArmedMeansNoHeal() = runBlocking {
+        val r = Rig(OTHER, armed = false); r.heal.run(); assertEquals(OTHER, r.list); assertTrue(r.cmds.isEmpty()); assertEquals(listOf("skipped-not-armed"), r.lines)
+        r.heal.serviceConnected(); assertTrue(r.armed)
+    }
     @Test fun reboundWhenListedButNeverConnects() = runBlocking {
         val r = Rig("$OTHER:$US"); r.heal.run()
         assertEquals("$OTHER:$US", r.list); assertEquals(listOf("rebound"), r.lines)
         assertTrue(r.cmds.any { it[1] == "put" && it[4] == OTHER }) // it was off for a moment, others kept
     }
+    @Test fun aServiceSwitchedOnWhileTheShellBindsIsKept() = runBlocking {
+        val r = Rig(OTHER, whileBinding = { it.list = "$OTHER:com.talk/.Back" }); r.heal.run()
+        assertEquals("$OTHER:com.talk/.Back:$US", r.list)
+        val b = Rig("$OTHER:$US", whileBinding = { it.list = "$OTHER:$US:com.talk/.Back" }); b.heal.run()
+        assertEquals("$OTHER:$US:com.talk/.Back".split(':').sorted(), b.list!!.split(':').sorted()); assertTrue(b.list!!.contains("com.talk/.Back"))
+    }
+    @Test fun ownerSwitchingOffWhileNeverBoundIsSeenByTheObserver() = runBlocking {
+        // listed at start, never connected (no unbind callback ever comes); the owner switches it off in Settings
+        val r = Rig("$OTHER:$US", shizuku = false); val h = r.heal
+        h.run() // start: listed, never connects, no Shizuku yet
+        r.list = OTHER; h.listChanged()
+        assertTrue(r.off)
+        r.shizuku = true; r.heal.run(); assertEquals(OTHER, r.list) // a later start does not heal against it
+    }
     @Test fun connectedMeansNothingAndAThrowingShellNeverEscapes() = runBlocking {
         val a = Rig(US, connected = true); a.heal.run(); assertTrue(a.cmds.isEmpty() && a.lines.isEmpty())
-        val h = A11yHeal(US, { null }, { false }, { true }, { error("boom") }, { false }, {}, { }, 10, 10, 10); h.run()
+        val h = A11yHeal(US, { null }, { false }, { true }, {}, { error("boom") }, { false }, {}, { true }, {}, { }, 10, 10); h.run()
     }
-    @Test fun ownerOffIsSetOnlyWhenGoneFromTheSettingAndClearedOnConnect() = runBlocking {
-        val r = Rig(OTHER); r.heal.serviceGone(); assertTrue(r.off)
+    @Test fun ourOwnRemovalIsNotTheOwnersOffAndConnectClearsIt() = runBlocking {
+        val r = Rig("$OTHER:$US"); r.heal.run() // rebinds: removes and re-adds
+        assertFalse(r.off)
+        r.heal.listChanged(); assertFalse(r.off) // still listed
+        r.list = OTHER; r.heal.listChanged(); assertTrue(r.off)
         r.heal.serviceConnected(); assertFalse(r.off)
-        val still = Rig("$OTHER:$US"); still.heal.serviceGone(); assertFalse(still.off) // listed: not switched off
     }
 }
 
@@ -93,7 +115,8 @@ class A11yHealStartupTest {
         val app = ApplicationProvider.getApplicationContext<com.misura.phone.MisuraApp>()
         val cr = app.contentResolver
         Settings.Secure.putString(cr, "enabled_accessibility_services", OTHER) // what a force-stop leaves: other apps only
-        A11yHeal.shizukuSeam = { true }
+        app.getSharedPreferences("a11y_heal", Context.MODE_PRIVATE).edit().putBoolean("armed", true).commit()
+        A11yHeal.shizukuSeam = { true }; A11yHeal.bindSeam = {}
         A11yHeal.shellSeam = { a -> if (a[1] == "put" && a[3] == "enabled_accessibility_services") Settings.Secure.putString(cr, a[3], a[4]) }
         try {
             app.onCreate() // a new process start
@@ -102,6 +125,6 @@ class A11yHealStartupTest {
             val now = Settings.Secure.getString(cr, "enabled_accessibility_services")
             assertTrue(now, now.startsWith("$OTHER:"))
             assertTrue(Settings.Secure.getString(cr, "enabled_accessibility_services").endsWith("MisuraAccessibility"))
-        } finally { A11yHeal.shizukuSeam = null; A11yHeal.shellSeam = null }
+        } finally { A11yHeal.shizukuSeam = null; A11yHeal.shellSeam = null; A11yHeal.bindSeam = null }
     }
 }

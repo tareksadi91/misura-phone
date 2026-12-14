@@ -101,7 +101,9 @@ private val SHOW_PLACES = ToolSpec("show_places", "Show places from find_places 
         }
         put("required", JsonArray(listOf(JsonPrimitive("placeIds"))))
     })
-private val SHOW_ITEMS = ToolSpec("show_items", "Show things found in an app (products, listings…) as cards with their photos. Use it whenever use_app returned items the user asked to see. Ends the turn.",
+private val SHOW_ITEMS = ToolSpec("show_items", "Show things found in an app (products, listings…) as cards with their photos. Use it whenever use_app returned items the user asked to see. " +
+    "pick = the id of your recommendation. line = your pick first and why, in one or two short sentences (under about 25 words); it is read aloud, so name the pick and its price once. " +
+    "Never list the other cards' titles, prices or conditions (the cards show them); add what you could not check only when it matters for buying. Ends the turn.",
     buildJsonObject {
         put("type", "OBJECT")
         putJsonObject("properties") {

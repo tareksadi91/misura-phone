@@ -6,6 +6,9 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -64,13 +67,14 @@ class HomeNotesTest {
     private fun waitFor(text: String) = rule.waitUntil(30_000) { runCatching { rule.onNodeWithText(text).assertExists() }.isSuccess }
 
     private var refs: RefStatus? = RefStatus(2, System.currentTimeMillis() - 3_600_000L * 3, null)
+    private val request = androidx.compose.runtime.mutableStateOf<OpenRequest?>(null)
     private var dispatcher: androidx.activity.OnBackPressedDispatcher? = null
     private fun open(restoration: StateRestorationTester = StateRestorationTester(rule)): StateRestorationTester {
         val store = Store()
         val agent = Agent(store, brain, emptyList(), System::currentTimeMillis, scope)
         restoration.setContent {
             dispatcher = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
-            HomeScreen(agent, store, null, null, notebook = notebook, referenceStatus = { refs })
+            HomeScreen(agent, store, null, request.value, notebook = notebook, referenceStatus = { refs })
         }
         rule.onNodeWithText("Notes ›").performClick()
         return restoration
@@ -227,6 +231,33 @@ class HomeNotesTest {
         rule.onNodeWithText("typed · ${f("EEE", now - 3 * day)}").assertExists()
         rule.onNodeWithText("on a walk · ${f("d MMM", now - 20 * day)}").assertExists()
         rule.onNodeWithText("Export all notes").assertExists()
+    }
+
+    @Test fun aTapInTheEmptyHeaderDeletesNothingButDeleteDoes() {
+        runBlocking { notebook.add("Do not lose me", "typed", null) }
+        open(); waitFor("Do not lose me"); rule.onNodeWithText("Do not lose me").performClick(); waitFor("Done")
+        val l = rule.onNodeWithText("‹ Notes").fetchSemanticsNode().boundsInRoot; val r = rule.onNodeWithText("Delete").fetchSemanticsNode().boundsInRoot
+        rule.onRoot().performTouchInput { click(androidx.compose.ui.geometry.Offset((l.right + r.left) / 2, r.center.y)) }
+        rule.waitForIdle(); Thread.sleep(500); rule.waitForIdle()
+        rule.onNodeWithText("Done").assertExists()
+        assertEquals(1, runBlocking { notebook.all()!!.size })
+        rule.onNodeWithText("Delete").performClick()
+        waitFor("Say or type: make a note of …")
+        assertTrue(runBlocking { notebook.all()!!.isEmpty() })
+    }
+
+    @Test fun anEditMadeElsewhereIsNeverOverwrittenUnseen() {
+        runBlocking { notebook.add("Original", "typed", null) }
+        open(); waitFor("Original"); rule.onNodeWithText("Original").performClick(); waitFor("Done")
+        runBlocking { notebook.edit(notebook.all()!!.single().id, "Voice edit") }   // by voice, while the editor is open
+        type("Typed edit")
+        rule.onNodeWithText("Done").performClick()
+        waitFor("This note changed meanwhile. Your words are kept here.")
+        rule.onNode(hasSetTextAction()).assertTextEquals("Typed edit")
+        assertEquals("Voice edit", runBlocking { notebook.all()!!.single().text })
+        rule.onNodeWithText("Done").performClick()                                  // told once: the next Done is a knowing one
+        waitFor("Typed edit")
+        assertEquals("Typed edit", runBlocking { notebook.all()!!.single().text })
     }
 
     @Test fun noNotebookNoLink() {

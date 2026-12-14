@@ -62,10 +62,13 @@ internal fun SettingsPage(title: String, back: String?, onBack: (() -> Unit)?, c
     }
 }
 
+/** A group name as drawn: Nothing's look sets it in capitals (one place for every group name). */
+internal fun groupLabel(name: String) = if (Looks.nothing) name.uppercase() else name
+
 /** A titled group of rows; [name] null for a group without a heading (the needs-you rows at the top). */
 @Composable
 internal fun Group(name: String?, note: String? = null, content: @Composable ColumnScope.() -> Unit) {
-    if (name != null) Text(name.let { if (Looks.nothing) it.uppercase() else it }, style = groupName,
+    if (name != null) Text(groupLabel(name), style = groupName,
         modifier = Modifier.padding(horizontal = inset).padding(top = 14.u, bottom = 5.u).semantics { heading() })
     else Spacer(Modifier.height(4.u))
     Column(Modifier.fillMaxWidth().clip(groupShape), verticalArrangement = Arrangement.spacedBy(2.dp)) { content() }

@@ -363,6 +363,56 @@ class NotesScreenTest {
         assertTrue(exported.single().contains("Added by voice") && !exported.single().contains("Old note"))
     }
 
+    /** Codex P2: the Home gesture or a task notification leaves Notes (Home resets the stack) while an editor holds words; Home keeps the draft, as this stand-in does. */
+    @Test fun aDraftSurvivesLeavingNotesAndComingBack() {
+        seed(Triple("Draft target", "typed", null))
+        val restoration = StateRestorationTester(rule)
+        restoration.setContent {
+            MisuraSurface {
+                var nav by rememberSaveable(stateSaver = NavSaver) { mutableStateOf(Nav()) }
+                val drafts = rememberNoteDrafts()          // Home's, not the pane's: it outlives the pane
+                if (nav.top == Screen.Root) Column { Text("Home"); Text("Notes ›", Modifier.clickable { nav = nav.open(Screen.Notes) }) }
+                else Column { Text("Leave", Modifier.clickable { nav = Nav() }); NotesPane(nav, { nav = it }, { nav = Nav() }, notebook, "", now, { null }, {}, drafts = drafts) }
+            }
+        }
+        rule.onNodeWithText("Notes ›").performClick()
+        rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("Draft target").assertExists() }.isSuccess }
+        rule.onNodeWithText("Draft target").performClick()
+        rule.onNode(hasSetTextAction()).performTextReplacement("Half a thought")
+        rule.onNodeWithText("Leave").performClick()                    // what the Home gesture or a notification does to the stack
+        rule.onNodeWithText("Notes ›").performClick()
+        rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("Draft target").assertExists() }.isSuccess }
+        rule.onNodeWithText("Draft target").performClick()
+        rule.onNode(hasSetTextAction()).assertTextEquals("Half a thought")
+        restoration.emulateSavedInstanceStateRestore()                  // and the draft is part of the saved state
+        rule.waitUntil(5_000) { runCatching { rule.onNode(hasSetTextAction()).assertTextEquals("Half a thought") }.isSuccess }
+    }
+
+    /** Codex 2nd P1: a resume re-reads the store while an editor is open; Back with nothing typed must not write the old words over a voice edit. */
+    @Test fun resumeThenBackWithNothingTypedKeepsTheVoiceEdit() {
+        seed(Triple("Original", "typed", null))
+        val owner = TestOwner().also { it.to(androidx.lifecycle.Lifecycle.Event.ON_CREATE); it.to(androidx.lifecycle.Lifecycle.Event.ON_START); it.to(androidx.lifecycle.Lifecycle.Event.ON_RESUME) }
+        val restoration = StateRestorationTester(rule)
+        restoration.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides owner) {
+                MisuraSurface {
+                    var nav by rememberSaveable(stateSaver = NavSaver) { mutableStateOf(Nav().open(Screen.Notes)) }
+                    NotesPane(nav, { nav = it }, { nav = Nav() }, notebook, "", now, { null }, {})
+                }
+            }
+        }
+        rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("Original").assertExists() }.isSuccess }
+        rule.onNodeWithText("Original").performClick()
+        rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("Done").assertExists() }.isSuccess }
+        rule.runOnUiThread { owner.to(androidx.lifecycle.Lifecycle.Event.ON_PAUSE); owner.to(androidx.lifecycle.Lifecycle.Event.ON_STOP) }
+        runBlocking { now += 60_000; notebook.edit(notebook.all()!!.single().id, "Voice edit") }
+        rule.runOnUiThread { owner.to(androidx.lifecycle.Lifecycle.Event.ON_START); owner.to(androidx.lifecycle.Lifecycle.Event.ON_RESUME) }
+        rule.waitForIdle(); Thread.sleep(500); rule.waitForIdle()
+        rule.onNodeWithText("‹ Notes").performClick()
+        rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("Voice edit").assertExists() }.isSuccess }
+        assertEquals("Voice edit", runBlocking { notebook.all()!!.single().text })
+    }
+
     /** Export takes the notebook as it is at the tap, not what the screen last read. */
     @Test fun exportReadsAFreshSnapshotAtTapTime() {
         seed(Triple("Shown note", "typed", null))

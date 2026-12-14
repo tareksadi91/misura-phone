@@ -17,7 +17,7 @@ sealed interface TraceEvent {
     /** A turn ended: the session's status and what it shows (answer, question, approve, problem, none). */
     data class TurnEnd(override val session: String, override val at: Long, val status: String, val say: String) : TraceEvent
 
-    /** One step of a hand run in an app, as its reviewed, word-free log line (action, outcome code, counts, geometry; never screen words). */
+    /** One step of a hand run in an app, or one web listings read or pick, as its reviewed, word-free log line (action, outcome code, counts, geometry, a host; never screen or page words). */
     data class Hand(override val session: String?, override val at: Long, val line: String) : TraceEvent
 }
 

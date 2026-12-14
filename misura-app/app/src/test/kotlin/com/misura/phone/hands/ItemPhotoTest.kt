@@ -153,6 +153,21 @@ class ItemPhotoTest {
         onTile(r, t.bounds, "0,00 €") shouldBe false
     }
 
+    /** Codex re-check, 14 Dec: the whole-amount rule read "3" + "149 €" in separate fields as one grouped number ("3 149 €"); title and price
+     *  are separate fields (or lines) on a tile, and a number never groups across them. Within one field "1 299,99 €" is still one amount. */
+    @Test fun aTitleEndingInANumberAndAPriceInTheirOwnFieldsBothMatch() {
+        for ((title, price) in listOf("Nothing Ear 3" to "149 €", "iPhone 13" to "699 €", "Größe 42" to "149 €")) {
+            val t = n(b(40, 400, 520, 1100), kids = arrayOf(n(b(60, 890, 500, 950), title), n(b(60, 960, 500, 1010), price)))
+            onTile(root(t), t.bounds, title) shouldBe true
+            priceOnTile(root(t), t.bounds, price) shouldBe price
+            val lines = n(b(40, 400, 520, 1100), desc = "$title\n$price")   // one field, two lines
+            priceOnTile(root(lines), lines.bounds, price) shouldBe price
+        }
+        val grouped = n(b(40, 400, 520, 1100), kids = arrayOf(n(b(60, 890, 500, 950), "Sofa"), n(b(60, 960, 500, 1010), "1 299,99 €")))
+        priceOnTile(root(grouped), grouped.bounds, "299,99 €") shouldBe null
+        priceOnTile(root(grouped), grouped.bounds, "1 299,99 €") shouldBe "1 299,99 €"
+    }
+
     @Test fun aPriceWithTheOtherDecimalSeparatorIsTheShownPrice() {
         val t = n(b(40, 400, 520, 1100), kids = arrayOf(n(b(60, 890, 500, 950), "Nothing Ear (3)"), n(b(60, 960, 500, 1010), "153,00 € · 53,00 €")))
         val r = root(t)

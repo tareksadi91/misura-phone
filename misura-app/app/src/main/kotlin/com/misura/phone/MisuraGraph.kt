@@ -93,7 +93,7 @@ object MisuraGraph {
     suspend fun openTarget(ctx: Context, target: com.misura.core.shortcut.Target): Boolean =
         com.misura.phone.shortcut.ShortcutLauncher(ctx, openApp = appOpener).open(target) { bringParked(it) }
 
-    /** Resolves the handler first and pins it, so a protected app is never the one that opens; Android's chooser is left to the owner. */
+    /** Resolves the handler first and pins it, so a protected app is never the one that opens; Android's chooser is left to the owner. Opens map links and web cards' pages. */
     internal fun openDirections(app: Context, url: String) {
         val i = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
         val pm = app.packageManager
@@ -101,7 +101,7 @@ object MisuraGraph {
         // No default (Android's chooser): take the first allowed candidate instead of letting the chooser offer a protected one.
         val owner = if (default != "android") default
             else pm.queryIntentActivities(i, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY).map { it.activityInfo.packageName }.firstOrNull { com.misura.phone.access.AppAccess.allows(it) }
-                ?: throw SecurityException("every app that opens map links is blocked for Misura")
+                ?: throw SecurityException("every app that opens this link is blocked for Misura")
         com.misura.phone.access.AppAccess.refusal(owner)?.let { throw SecurityException(it) }
         app.startActivity(i.setPackage(owner))
     }
@@ -182,13 +182,17 @@ object MisuraGraph {
         val lights = if (BuildConfig.DEBUG) glyphLights(app, scope) else null
         // The Agent's saves pass the lights on their way: a session working or not (the lights' "working").
         val agentSessions = lights?.let { sessions.watchedBy(it) } ?: sessions
-        agent = Agent(agentSessions, ConfiguredBrain, listOf(com.misura.phone.notify.ReadNotifications(app), places, lookup, com.misura.phone.brain.Remember(brainPrefs)) + (memory?.let { (notebook, refs) -> listOf(com.misura.phone.brain.NoteTool(notebook), com.misura.phone.brain.RecallTool(notebook, refs)) } ?: emptyList()) + listOf(useApp, com.misura.phone.hands.OpenApp(app, { apps }) { bringParked(it) }, calendar, com.misura.phone.hands.Clock(app, useApp::beforeHiddenOpen), com.misura.phone.hands.Contacts(app), com.misura.core.agent.Directions({ url -> openDirections(app, url) }, guide = com.misura.phone.nav.Guides, times = com.misura.phone.brain.routedTravelTimes(app)), routineTool, shortcutTool), System::currentTimeMillis, scope, trace = trace ?: com.misura.core.agent.TraceSink.NONE, turnTimeoutMs = 720_000, /* 11 Dec: room for two full app runs (300 s each, while they keep finding things) and the model calls around them */ callTimeoutMs = 60_000, // the call after a long app run carries its items and was timing out at 30 s on a slow evening
+        // read_listings: one word-free line per read and pick (host, shape, counts, why-codes; never page words), to logcat and the run trace.
+        val shopLog: (String) -> Unit = { line -> if (BuildConfig.DEBUG || BuildConfig.DIAGNOSTICS) android.util.Log.i("MisuraAgent", line); trace?.record(com.misura.core.agent.TraceEvent.Hand(null, System.currentTimeMillis(), line)) }
+        agent = Agent(agentSessions, ConfiguredBrain, listOf(com.misura.phone.notify.ReadNotifications(app), places, lookup, com.misura.phone.brain.Remember(brainPrefs)) + (memory?.let { (notebook, refs) -> listOf(com.misura.phone.brain.NoteTool(notebook), com.misura.phone.brain.RecallTool(notebook, refs)) } ?: emptyList()) + listOf(useApp, com.misura.phone.hands.OpenApp(app, { apps }) { bringParked(it) }, calendar, com.misura.phone.hands.Clock(app, useApp::beforeHiddenOpen), com.misura.phone.hands.Contacts(app), com.misura.core.agent.Directions({ url -> openDirections(app, url) }, guide = com.misura.phone.nav.Guides, times = com.misura.phone.brain.routedTravelTimes(app)), routineTool, shortcutTool) + com.misura.phone.brain.shopTools(app.filesDir, log = shopLog), System::currentTimeMillis, scope, trace = trace ?: com.misura.core.agent.TraceSink.NONE, turnTimeoutMs = 720_000, /* 11 Dec: room for two full app runs (300 s each, while they keep finding things) and the model calls around them */ callTimeoutMs = 60_000, // the call after a long app run carries its items and was timing out at 30 s on a slow evening
             // Each turn also starts the phone's location read (11 Dec): by the time a near-me search asks, it has had the model call's seconds too.
             turnContext = { com.misura.phone.brain.PhoneLocation.warm(app, scope); routes.capture() },
             // Matching notes and reference excerpts, per model call; a refresh starts in the background when the last one is over 30 minutes old and the turn never waits for it.
             context = { words -> memory?.let { (notebook, refs) -> refs.refreshIfStale(scope); runCatching { com.misura.phone.brain.memoryContext(words, notebook, refs) }.getOrDefault("") }.orEmpty() },
             onSettled = voice.joined(settled), onAllSent = allSent, // result / needs-you alerts (SYSTEM §5 M3)
-            unavailableTools = { if (ModelRouteContext.current().route.googleAvailable) emptySet() else setOf("find_places", "show_places", "directions") },
+            unavailableTools = { val route = ModelRouteContext.current().route
+                (if (route.googleAvailable) emptySet() else setOf("find_places", "show_places", "directions")) + com.misura.phone.brain.shopUnavailable(route) },
+            openUrl = { url -> openDirections(app, url) },
             // Route to the card's owner by its id prefix (CardGates): use_app's no also drops its parked screen.
             onChoose = gates.onChoose, onStopped = gates.onStopped, chooseNote = gates.chooseNote,
             // Who the user is: their own briefing when one was put on the phone, else the built-in lines.

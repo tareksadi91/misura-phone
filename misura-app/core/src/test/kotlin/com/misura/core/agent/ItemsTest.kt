@@ -55,7 +55,7 @@ class ItemsTest {
     }
     @Test fun stringsAreTrimmedAndCapped() {
         val f = itemFacts(listOf(response("use_app", """{"items":[{"id":"a","title":"${"t".repeat(100)}","price":"${"9".repeat(40)}","detail":"${"d".repeat(100)}"}]}"""))).getValue("a")
-        f.title.length shouldBe 80; f.price!!.length shouldBe 24; f.detail!!.length shouldBe 80
+        f.title.length shouldBe 80; f.price!!.length shouldBe 40; f.detail!!.length shouldBe 80
     }
     @Test fun aLaterResultForTheSameIdWins() {
         itemFacts(listOf(response("use_app", """{"items":[{"id":"a","title":"Old"}]}"""), response("use_app", """{"items":[{"id":"a","title":"New"}]}"""))).getValue("a").title shouldBe "New"
@@ -213,6 +213,60 @@ class ItemsTest {
         store.load(id)!!.say shouldBe Say.Answer("Shipping is 4 €.")
         brain.seen.last().last().content.toString().contains("what is the shipping cost") shouldBe true
         brain.seen.last().last().content.toString().contains("shipping 4 €") shouldBe true // what the step found reaches the model
+    }
+    // Web finds (read_listings) carry their page, its host and the time the results page was read; anything but a clean https page is no page.
+    @Test fun webFactsAreParsedAndBadOnesDropped() {
+        val f = itemFacts(listOf(response("read_listings", """{"items":[
+            {"id":"w1","title":"Fixture lamp","price":"90 € VB","url":"https://shop.example.test/a/1","source":"shop.example.test","checked":1700000000000},
+            {"id":"w2","title":"Insecure","url":"http://shop.example.test/a/2"},
+            {"id":"w3","title":"Script","url":"javascript:alert(1)","checked":"soon"},
+            {"id":"w4","title":"Old","url":"https://shop.example.test/a/4","checked":-5},
+            {"id":"w5","title":"Spaces","url":"https://shop.example.test/a b"},
+            {"id":"w6","title":"Long","url":"https://shop.example.test/${"x".repeat(600)}","source":"${"s".repeat(100)}"}]}""")))
+        f.getValue("w1") shouldBe ItemFact("w1", "Fixture lamp", "90 € VB", url = "https://shop.example.test/a/1", source = "shop.example.test", checked = 1700000000000)
+        f.getValue("w2").url shouldBe null
+        f.getValue("w3").let { listOf(it.url, it.checked) } shouldBe listOf(null, null)
+        f.getValue("w4").checked shouldBe null
+        f.getValue("w5").url shouldBe null
+        f.getValue("w6").let { listOf(it.url, it.source!!.length) } shouldBe listOf(null, 40)
+        itemFacts(listOf(response("use_app", found))).getValue("i1").let { listOf(it.url, it.source) } shouldBe listOf(null, null)
+    }
+    // Codex P3 (rebuild review): a checked range reached the card cut ("EUR 129,99 bis EUR 249,9"). A price is kept whole, or dropped whole when too long, never cut.
+    @Test fun aPriceIsKeptWholeNeverCut() {
+        val long = "EUR 1" + ",00 bis EUR 2".repeat(10)
+        val f = itemFacts(listOf(response("read_listings", """{"items":[{"id":"w1","title":"Lamp","price":"EUR 129,99 bis EUR 249,99","url":"https://shop.example.test/a/1"},
+            {"id":"w2","title":"Lamp","price":"$long","url":"https://shop.example.test/a/2"}]}""")))
+        f.getValue("w1").price shouldBe "EUR 129,99 bis EUR 249,99"
+        f.getValue("w2").price shouldBe null
+    }
+    // A web card opens its page in code, ahead of the session's queue: a running hand never holds the tap, and no model turn is spent.
+    @Test fun aWebCardTapOpensItsPageWhileAHandIsRunning() = runTest {
+        val web = """{"items":[{"id":"w1","title":"Fixture lamp","price":"90 € VB","url":"https://shop.example.test/a/1","source":"shop.example.test"}]}"""
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val opened = mutableListOf<String>()
+        val store = InMemorySessionStore()
+        val brain = ScriptedBrain(call("read_listings"), call("show_items", j("""{"itemIds":["w1"],"line":"One lamp."}""")), call("use_app"), text("Done."))
+        val agent = Agent(store, brain, listOf(FakeTool(ToolSpec("read_listings", "x", JsonObject(emptyMap()))) { j(web) }, FakeTool(useApp) { gate.await(); j("""{"result":"ok"}""") }),
+            clock = { testScheduler.currentTime }, scope = this, openUrl = { opened += it })
+        val id = agent.start("a lamp", TurnOrigin.OWNER); advanceUntilIdle()
+        agent.followUp(id, "also look in the app"); testScheduler.runCurrent()   // the hand now runs and waits on the gate
+        agent.openItem(id, itemFacts(store.turns(id)).getValue("w1")); testScheduler.runCurrent()
+        opened shouldBe listOf("https://shop.example.test/a/1")
+        gate.complete(Unit); advanceUntilIdle()
+        store.turns(id).any { it.content.toString().contains("Open the item with id") } shouldBe false
+    }
+    // Codex P2: fail() put a Try again on the task (it reruns the request) and cleared its approvals. A page no app opens now leaves the task alone.
+    @Test fun aWebCardThatCannotOpenLeavesTheTaskAlone() = runTest {
+        val web = """{"items":[{"id":"w1","title":"Fixture lamp","url":"https://shop.example.test/a/1"}]}"""
+        val store = InMemorySessionStore()
+        val brain = ScriptedBrain(call("read_listings"), call("show_items", j("""{"itemIds":["w1"]}""")))
+        val agent = Agent(store, brain, listOf(FakeTool(ToolSpec("read_listings", "x", JsonObject(emptyMap()))) { j(web) }),
+            clock = { testScheduler.currentTime }, scope = this, openUrl = { throw SecurityException("blocked") })
+        val id = agent.start("a lamp", TurnOrigin.OWNER); advanceUntilIdle()
+        val before = store.load(id)!!
+        agent.openItem(id, itemFacts(store.turns(id)).getValue("w1")); advanceUntilIdle()
+        store.load(id)!!.say shouldBe before.say
+        brain.seen.size shouldBe 2
     }
     @Test fun anItemWithoutItsAppIsOpenedByTheModel() = runTest {
         val noApp = """{"items":[{"id":"i1","title":"Blue jacket"},{"id":"i2","title":"Boots"}]}"""

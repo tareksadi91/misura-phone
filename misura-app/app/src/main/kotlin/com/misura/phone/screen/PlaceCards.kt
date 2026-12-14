@@ -135,7 +135,7 @@ fun PlaceCarousel(places: List<PlaceFact>, pick: String?, index: Int, onIndex: (
 
 /** The swipe row both carousels share: one swipe = the next card, the next one peeks. [noun] names the cards for screen readers. */
 @Composable
-fun CardPager(count: Int, index: Int, onIndex: (Int) -> Unit, noun: String, card: @Composable (Int) -> Unit) {
+fun CardPager(count: Int, index: Int, onIndex: (Int) -> Unit, noun: String, composeAll: Boolean = false, card: @Composable (Int) -> Unit) {
     val state = rememberPagerState(initialPage = index.coerceIn(0, (count - 1).coerceAtLeast(0))) { count }
     val scope = rememberCoroutineScope()
     // The collector outlives recompositions, so it reads the current index and callback, not the first ones.
@@ -145,6 +145,8 @@ fun CardPager(count: Int, index: Int, onIndex: (Int) -> Unit, noun: String, card
     LaunchedEffect(index) { if (index != state.settledPage && index in 0 until count) state.animateScrollToPage(index) }
     HorizontalPager(
         state, contentPadding = PaddingValues(end = 40.u), pageSpacing = M.gap, verticalAlignment = Alignment.Top,
+        // [composeAll]: every card is laid out up front (a set that evens its heights must see them all before the first swipe).
+        beyondViewportPageCount = if (composeAll) count else PagerDefaults.BeyondViewportPageCount,
         // One swipe = the next place, never a fling past it.
         flingBehavior = PagerDefaults.flingBehavior(state, pagerSnapDistance = PagerSnapDistance.atMost(1)),
         modifier = Modifier.fillMaxWidth().testTag(CAROUSEL_TAG).semantics {

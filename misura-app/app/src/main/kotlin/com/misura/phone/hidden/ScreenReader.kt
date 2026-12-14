@@ -1,5 +1,6 @@
 package com.misura.phone.hidden
 
+import kotlinx.coroutines.launch
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.graphics.Rect
@@ -79,6 +80,7 @@ object SideKey {
 class MisuraAccessibility : AccessibilityService() {
     override fun onServiceConnected() {
         instance = this
+        A11yHeal.current?.serviceConnected()
         SideKey.load(this)
         // The system keeps this service bound, so it also holds the wake watcher when WorkingService could not start.
         if (com.misura.phone.sleep.SleepMode.get(this) != com.misura.phone.sleep.Variant.OFF) com.misura.phone.sleep.WakeWatcher.register(this)
@@ -97,7 +99,10 @@ class MisuraAccessibility : AccessibilityService() {
         return true
     }
     override fun onInterrupt() = Unit
-    override fun onUnbind(intent: Intent?): Boolean { instance = null; SideKey.held = false; return super.onUnbind(intent) }
+    override fun onUnbind(intent: Intent?): Boolean { instance = null; SideKey.held = false; gone(); return super.onUnbind(intent) }
+    override fun onDestroy() { instance = null; gone(); super.onDestroy() }
+    /** Seen in a live process: A11yHeal decides whether the owner switched it off (a force-stop kills the process and never gets here). */
+    private fun gone() { A11yHeal.current?.let { h -> com.misura.phone.MisuraGraph.scope.launch { h.serviceGone() } } }
 
     companion object { @Volatile var instance: MisuraAccessibility? = null }
 }

@@ -41,11 +41,19 @@ private val TRAIN_BRAND = Regex("\\b(ICE|TGV|EST)\\s?\\d{1,5}\\b")
 private val FLIGHT_NUMBER = Regex("\\b([A-Z]{2}|[A-Z][0-9]|[0-9][A-Z])\\s?\\d{1,4}\\b")
 private val URL = Regex("https?://[^\\s<>\"]+")
 private val ARROW = Regex("→|->")
+// 13 Dec sample: "ICE 1603: arrival is delayed by 36 min." A German "+36 min" reads the same.
+private val DELAY = Regex("(?:delayed by|\\+)\\s?(\\d{1,3})\\s?min", RegexOption.IGNORE_CASE)
 
 private fun String.startsWithAny(phrases: List<String>) = phrases.firstOrNull { trimStart().startsWith(it, ignoreCase = true) }
 
 private fun trainNumber(e: CalEvent) = TRAIN_NUMBER.find(e.title)?.value ?: TRAIN_NUMBER.find(e.location)?.value
 private fun trainBrand(e: CalEvent) = TRAIN_BRAND.containsMatchIn(e.title) || TRAIN_BRAND.containsMatchIn(e.location)
+/** Minutes late from the rail app's own notes, only from one that names this train's number (spaces ignored); else null: silent, never wrong. */
+internal fun delayMin(number: String?, notes: List<String>): Int? {
+    val n = number?.replace(" ", "") ?: return null
+    return notes.firstOrNull { note -> TRAIN_NUMBER.findAll(note).any { it.value.replace(" ", "") == n } }
+        ?.let { DELAY.find(it)?.groupValues?.get(1)?.toIntOrNull() }?.takeIf { it > 0 }
+}
 private fun flightNumber(e: CalEvent) = FLIGHT_NUMBER.find(e.title)?.value
 
 private fun callUrl(e: CalEvent): String? =
@@ -99,7 +107,7 @@ private fun timeLeft(ms: Long): String {
     return when { h == 0L -> "$m min left"; r == 0L -> "$h h left"; else -> "$h h $r min left" }
 }
 
-private fun build(e: CalEvent, kind: NextKind, now: Long, installed: Set<String>, zone: ZoneId): NextUp {
+private fun build(e: CalEvent, kind: NextKind, now: Long, installed: Set<String>, zone: ZoneId, late: Int?): NextUp {
     val onTheWay = kind.isTrip() && kind != NextKind.CAR && e.validEnd() && now >= e.begin && now < e.end
     val location = e.location.trim()
     val navigate = Target.Link(LinkTemplate.MAPS_NAV, location).takeIf { LinkTemplate.MAPS_NAV.uri(location) != null }
@@ -129,7 +137,8 @@ private fun build(e: CalEvent, kind: NextKind, now: Long, installed: Set<String>
     val where = if (number != null) location.replace(number, "").replace(Regex("\\s+"), " ").trim(' ', ',', '·', '-') else location
     val short = location.substringBefore(',').trim().ifEmpty { location }
     val detail = when {
-        onTheWay -> "arrives ${fmt(e.end, zone)} · ${timeLeft(e.end - now)}"
+        onTheWay -> "arrives ${fmt(e.end, zone)}${late?.let { " (+$it)" }.orEmpty()} · ${timeLeft(e.end - now)}"
+        late != null -> "+$late min · " + (if (where.isEmpty()) inMin(e.begin, now) else "${inMin(e.begin, now)} · $where")
         kind == NextKind.TRAIN || kind == NextKind.FLIGHT ->
             // Time first: the button narrows the line, so the location gets cut, never "in N min" (phone check 8 Dec).
             if (where.isEmpty()) inMin(e.begin, now) else "${inMin(e.begin, now)} · $where"
@@ -140,14 +149,18 @@ private fun build(e: CalEvent, kind: NextKind, now: Long, installed: Set<String>
     return NextUp(e.id, e.begin, kind, onTheWay, label, title, detail, progress, action, open, fallback)
 }
 
-/** The one event to show now, or null. Open windows only; the earliest upcoming wins (same minute: trip, then call, then place), else the latest-started ongoing one. */
-fun nextUp(events: List<CalEvent>, now: Long, installed: Set<String>, zone: ZoneId): NextUp? {
-    val open = events.mapNotNull { e ->
-        val kind = classify(e) ?: return@mapNotNull null
+/** The one event to show now, or null. Open windows only; the earliest upcoming wins (same minute: trip, then call, then place), else the latest-started ongoing one.
+ *  [railNotes]: the texts of the rail app's current notifications; a delay for the train's own number moves its arrival (window, time left, strip). */
+fun nextUp(events: List<CalEvent>, now: Long, installed: Set<String>, zone: ZoneId, railNotes: List<String> = emptyList()): NextUp? {
+    val late = HashMap<Long, Int>()
+    val open = events.mapNotNull { raw ->
+        val kind = classify(raw) ?: return@mapNotNull null
+        val d = if (kind == NextKind.TRAIN && raw.validEnd()) delayMin(trainNumber(raw), railNotes) else null
+        val e = if (d != null) raw.copy(end = raw.end + d * MIN).also { late[it.id] = d } else raw
         if (now >= e.begin - kind.leadMs() && now < until(e, kind)) e to kind else null
     }
     val upcoming = open.filter { it.first.begin > now }
     val pick = if (upcoming.isNotEmpty()) upcoming.minWithOrNull(compareBy({ it.first.begin / MIN }, { it.second.rank() }, { it.first.begin }))
     else open.maxByOrNull { it.first.begin }
-    return pick?.let { build(it.first, it.second, now, installed, zone) }
+    return pick?.let { build(it.first, it.second, now, installed, zone, late[it.first.id]) }
 }

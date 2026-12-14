@@ -84,6 +84,8 @@ REVIEWED_LOG_LINES = {
         "bd2d73e396dc3c0146e25803bf01108eb4dd6021e58efdf1555de67995b1b500",
     },
     "misura-app/app/src/main/kotlin/com/misura/phone/MisuraGraph.kt": {
+        # 14 Dec: read_listings' own word-free lines (host, shape, counts, why-codes; built in ReadListings.kt from no page text), debug/diagnostics only.
+        "fe64852cb8df3681f946528f4cbe28bb211dcddb866eefe42d99fc8a00124e19",
         "9a5b99f7d02f62dc22e1eacc3df189749351ad24b5ae06c304d1b0353cef9f0b",
         "4cb9964d8848e329c3638e587b7c32fe6a1b2d3ddb471fda9a6dd5cd301516f4",
         "949c463055c856666e82b68ff90e080924a94436bf4157d4b6b1a903dcbbd3a4",

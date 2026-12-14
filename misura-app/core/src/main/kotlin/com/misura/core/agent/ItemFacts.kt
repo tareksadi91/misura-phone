@@ -19,7 +19,12 @@ data class ItemFact(
     val lat: Double? = null, val lng: Double? = null,
     /** Why a looked-up venue has no pin: [NO_PIN_SHARED] or [NO_PIN_NONE]; null = it has a pin or was not looked up. */
     val noPin: String? = null,
+    /** Web finds ([url] set, no [pkg]): the https page a tap opens, its host as shown, and when its results page was read fresh (epoch ms). All null for app finds. */
+    val url: String? = null, val source: String? = null, val checked: Long? = null,
 )
+
+/** A price longer than this is no price: kept whole or dropped whole, never cut (a cut range reads as another range, Codex P3). */
+const val PRICE_MAX = 60
 
 const val NO_PIN_SHARED = "shared"
 const val NO_PIN_NONE = "none"
@@ -48,11 +53,12 @@ fun itemsFromResult(result: JsonObject): Map<String, ItemFact> {
         val lng = pin?.num("lng")?.takeIf { it in -180.0..180.0 }
         val pinned = lat != null && lng != null
         ItemFact(
-            id, o.str("title", 80) ?: return@mapNotNull null, o.str("price", 24), o.str("detail", 80),
+            id, o.str("title", 80) ?: return@mapNotNull null, o.str("price", PRICE_MAX + 1)?.takeIf { it.length <= PRICE_MAX }, o.str("detail", 80),
             o.str("photo", 500), from?.str("app", 40), from?.str("pkg", 200),
             o.str("distance", 16), (from?.get("near") as? JsonPrimitive)?.booleanOrNull == true,
             lat.takeIf { pinned }, lng.takeIf { pinned },
             o.str("noPin", 16)?.takeIf { !pinned && it in setOf(NO_PIN_SHARED, NO_PIN_NONE) },
+            httpsUrl(o.str("url", 501)), o.str("source", 40), o.num("checked")?.toLong()?.takeIf { it > 0 },
         )
     }.associateBy { it.id }
 }
@@ -67,6 +73,10 @@ fun itemFacts(turns: List<Turn>): Map<String, ItemFact> {
     }
     return out
 }
+
+/** A web card's page: https with a host, no spaces or control characters, at most 500 characters; anything else is no page (never cut: a cut link opens the wrong thing). */
+private fun httpsUrl(s: String?): String? = s?.takeIf { it.length <= 500 && it.startsWith("https://") && it.none { c -> c.isWhitespace() || c.isISOControl() } &&
+    !runCatching { java.net.URI(it).host }.getOrNull().isNullOrBlank() }
 
 private fun JsonObject.num(k: String) = (this[k] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull?.takeIf { it.isFinite() }
 private fun JsonObject.str(k: String, max: Int) = (this[k] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }?.take(max)

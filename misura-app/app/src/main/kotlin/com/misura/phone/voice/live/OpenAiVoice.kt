@@ -102,7 +102,7 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
                 // A response cut short is not an answer to what the owner said last.
                 calls.mapNotNull { c -> val id = c.str("call_id") ?: return@mapNotNull null
                     when (c.str("name")) { DO_WORK -> handOver(id, c.str("arguments")); ANSWER -> sendArg(c.str("arguments"))?.let { VoiceEvent.Answer(id, it) }; else -> null }
-                } + listOfNotNull(VoiceEvent.SpeechDone.takeIf { whole }) +
+                }.wordsOnlyWhenSplit() + listOfNotNull(VoiceEvent.SpeechDone.takeIf { whole }) +
                     // Word-free: how the response ended (a cancelled one drops its tool calls), and what it held.
                     VoiceEvent.Status("response done ${r?.str("status")}" + (r?.obj("status_details")?.let { d -> " " + (d.str("reason") ?: d.obj("error")?.str("code")).orEmpty() }?.trimEnd().orEmpty()) +
                         " calls=${r?.arr("output").orEmpty().count { (it as? JsonObject)?.str("type") == "function_call" }}")

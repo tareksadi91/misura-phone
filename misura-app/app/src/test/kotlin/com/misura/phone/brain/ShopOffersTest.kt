@@ -41,15 +41,19 @@ class ShopOffersTest {
     }
     private class Ran(val results: List<JsonObject>, val items: Map<String, ItemFact>, val toolsOffered: List<String>)
 
-    /** One conversation: the model makes [calls] in order (one per round), then says "done". */
-    private suspend fun CoroutineScope.ask(exa: TinyHttp, dir: File, calls: List<Pair<String, JsonObject>>, route: ModelRoute = route()): Ran {
+    private fun resultsOf(turns: List<Turn>) = turns.flatMap { (it.content["parts"] as? JsonArray).orEmpty() }
+        .mapNotNull { ((it as? JsonObject)?.get("functionResponse") as? JsonObject)?.get("response") as? JsonObject }
+    private fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull
+
+    /** One conversation: round n makes calls[n] (built from the tool results so far), then the model says "done". */
+    private suspend fun CoroutineScope.ask(exa: TinyHttp, dir: File, calls: List<(List<JsonObject>) -> Pair<String, JsonObject>>, route: ModelRoute = route()): Ran {
         val context = ModelRoutes({ route }, exa.base).capture()
         val offered = mutableListOf<String>()
         var round = 0
         val brain = object : Brain {
             override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
                 if (round == 0) offered += tools.map { it.name }
-                val c = calls.getOrNull(round++)
+                val c = calls.getOrNull(round++)?.invoke(resultsOf(turns))
                 return if (c != null) call(c.first, c.second) else BrainReply.Text(buildJsonObject { put("role", "model"); putJsonArray("parts") { addJsonObject { put("text", "done") } } }, "done")
             }
         }
@@ -59,13 +63,17 @@ class ShopOffersTest {
         val id = agent.start("find me a used floor lamp", TurnOrigin.OWNER)
         withTimeout(10_000) { while (store.load(id)?.status == SessionStatus.THINKING) delay(10) }
         val turns = store.turns(id)
-        val results = turns.flatMap { (it.content["parts"] as? JsonArray).orEmpty() }.mapNotNull { ((it as? JsonObject)?.get("functionResponse") as? JsonObject)?.get("response") as? JsonObject }
-        return Ran(results, itemFacts(turns), offered)
+        return Ran(resultsOf(turns), itemFacts(turns), offered)
     }
     private fun tmp() = Files.createTempDirectory("shop").toFile()
     private fun photoOf(i: ItemFact) = i.photo?.let { cipher.decrypt(File(it).readBytes()) }
-    private fun read(url: String) = READ_LISTINGS to buildJsonObject { put("url", url) }
-    private fun pick(url: String, vararg picks: JsonObject) = READ_LISTINGS to buildJsonObject { put("url", url); putJsonArray("pick") { picks.forEach { add(it) } } }
+    private fun read(url: String): (List<JsonObject>) -> Pair<String, JsonObject> = { READ_LISTINGS to buildJsonObject { put("url", url) } }
+    /** A pick on the [which]-th successful read of this conversation (-1 = the latest), named by its read id. */
+    private fun pick(url: String, vararg picks: JsonObject, which: Int = -1): (List<JsonObject>) -> Pair<String, JsonObject> = { rs ->
+        val reads = rs.mapNotNull { it.str("read") }
+        READ_LISTINGS to buildJsonObject { put("url", url); (if (which < 0) reads.lastOrNull() else reads.getOrNull(which))?.let { put("read", it) }; putJsonArray("pick") { picks.forEach { add(it) } } }
+    }
+    /** [title] is what a model might still send: the card never takes it (its title is the block's own). */
     private fun p(block: Int, title: String, price: String? = null, url: String? = null) = buildJsonObject {
         put("block", block); put("title", title); price?.let { put("price", it) }; url?.let { put("url", it) }
     }
@@ -283,8 +291,8 @@ class ShopOffersTest {
                     p(2, "Floor lamp oak", "30.00 €"),
                     p(2, "Floor lamp oak", "45.00 €"))))
                 ran.cards() shouldBe setOf(
-                    Card("Floor lamp linen", "30.00 €", "https://market-c.example.test/items/3001-floor-lamp-linen?referrer=catalog"),
-                    Card("Floor lamp oak", "45.00 €", "https://market-c.example.test/items/3002-floor-lamp-oak?referrer=catalog"))
+                    Card("Floor lamp linen, brand: Fixture, condition: Very good, 30.00 €, 32.20 €", "30.00 €", "https://market-c.example.test/items/3001-floor-lamp-linen?referrer=catalog"),
+                    Card("Floor lamp oak, brand: Fixture, condition: Good, 45.00 €, 48.10 €", "45.00 €", "https://market-c.example.test/items/3002-floor-lamp-oak?referrer=catalog"))
             }
             // No listing has a destination of its own: no blocks, no cards, the model is sent to the app, no photo call.
             exa(noLinksPage, noLinksText, img.base).use { http ->
@@ -292,6 +300,74 @@ class ShopOffersTest {
                 ran.results.first().getValue("error").jsonPrimitive.content shouldContain "use the app"
                 ran.items shouldBe emptyMap()
                 http.requests.size shouldBe 1
+            }
+        }
+    }
+
+    // Codex P2 (rebuild review): the model's own words for the title dropped the variant ("…3a") or the accessory ("Boîtier …"); the card's title is the block's own.
+    @Test fun aCardsTitleIsTheListingsOwnNeverTheModelsWords() = runBlocking<Unit> {
+        images().use { img ->
+            val page = "https://market-a.example.test/s-fixture-lamp-3/k0"
+            val text = "# 1 - 2 von 2\n\n## Ergebnisse\n\n### [Fixture lamp 3a](https://market-a.example.test/s-anzeige/fixture-lamp-3a/4001-1)\n\nKaum benutzt...\n\n85 € VB\n\n" +
+                "### [Fixture lamp 3](https://market-a.example.test/s-anzeige/fixture-lamp-3/4002-1)\n\nWie neu...\n\n95 € VB"
+            exa(page, text, img.base).use { http ->
+                ask(http, tmp(), listOf(read(page), pick(page, p(1, "Fixture lamp 3", "85 € VB")))).cards() shouldBe
+                    setOf(Card("Fixture lamp 3a", "85 € VB", "https://market-a.example.test/s-anzeige/fixture-lamp-3a/4001-1"))
+            }
+            val labels = "https://market-c.example.test/catalog?search_text=fixture%20lamp%203"
+            val ltext = "# Items\n\n[,, Fixture lamp 3 Boîtier, brand: Fixture, condition: Very good, 30.00 €, 32.20 €](https://market-c.example.test/items/5001-boitier?referrer=catalog)\n\n€30.00"
+            exa(labels, ltext, img.base).use { http ->
+                ask(http, tmp(), listOf(read(labels), pick(labels, p(1, "Fixture lamp 3", "30.00 €")))).cards().map { it.title } shouldBe
+                    listOf("Fixture lamp 3 Boîtier, brand: Fixture, condition: Very good, 30.00 €, 32.20 €")
+            }
+        }
+    }
+
+    // Codex P2 (rebuild review): a pick is checked only against the read it names; reading the page again replaces that read, a failed read leaves none.
+    @Test fun aPickCountsOnlyOnTheReadItNames() = runBlocking<Unit> {
+        images().use { img ->
+            val page = "https://market-a.example.test/s-lamp/k0"
+            fun v(n: Int) = "## Ergebnisse\n\n### [Lamp](https://market-a.example.test/s-anzeige/lamp/$n)\n\n85 € VB\n\n### [Other](https://market-a.example.test/s-anzeige/other/9$n)\n\n20 €"
+            var reads = 0
+            fun server(second: Int) = TinyHttp { r ->
+                val urls = body(r).urls()
+                if (urls == listOf(page)) { reads++
+                    if (reads == 2 && second == 500) 500 to "{}" else 200 to buildJsonObject {
+                        putJsonArray("results") { addJsonObject { put("id", page); put("url", page); put("text", v(reads)) } }
+                        putJsonArray("statuses") { addJsonObject { put("id", page); put("status", "success"); put("source", "crawled") } } }.toString()
+                } else 200 to buildJsonObject { putJsonArray("results") { urls.forEach { u -> addJsonObject { put("id", u); put("url", u); put("image", "${img.base}/x.jpg") } } } }.toString()
+            }
+            // Read twice (the page changed: block 1 is now another listing at the same price): the first read's pick makes no card, the second's opens the second listing.
+            reads = 0
+            server(200).use { http ->
+                val ran = ask(http, tmp(), listOf(read(page), read(page), pick(page, p(1, "Lamp", "85 € VB"), which = 0), pick(page, p(1, "Lamp", "85 € VB"), which = 1)))
+                ran.cards() shouldBe setOf(Card("Lamp", "85 € VB", "https://market-a.example.test/s-anzeige/lamp/2"))
+                ran.results[2].containsKey("error") shouldBe true
+            }
+            // The second read fails: the first read's blocks are gone too.
+            reads = 0
+            server(500).use { http ->
+                val ran = ask(http, tmp(), listOf(read(page), read(page), pick(page, p(1, "Lamp", "85 € VB"), which = 0)))
+                ran.items shouldBe emptyMap()
+                ran.results.last().containsKey("error") shouldBe true
+            }
+        }
+    }
+
+    // Codex P2 (rebuild review): a price is a whole amount: never a cut one ("EUR 19" of "EUR 19,99"), never one end of a range, never the tail of a grouped number.
+    @Test fun aPriceIsAWholeAmountNeverPartOfOne() = runBlocking<Unit> {
+        images().use { img ->
+            val page = "https://shop-b.example.test/sch/i.html?_nkw=lamp"
+            val text = "- [Lamp A](https://shop-b.example.test/itm/1)\n\nEUR 19,99 bis EUR 27,99 Sofort-Kaufen\n" +
+                "- [Lamp B](https://shop-b.example.test/itm/2)\n\n1 299,99 € Festpreis\n" +
+                "- [Lamp C](https://shop-b.example.test/itm/3)\n\nEUR 93,00 0 Gebote"
+            exa(page, text, img.base).use { http ->
+                val ran = ask(http, tmp(), listOf(read(page), pick(page,
+                    p(1, "Lamp A", "EUR 19"), p(1, "Lamp A", "EUR 27"), p(1, "Lamp A", "EUR 19,99"), p(2, "Lamp B", "299,99 €"), p(3, "Lamp C", "EUR 93"),
+                    p(1, "Lamp A", "EUR 19,99 bis EUR 27,99"), p(2, "Lamp B", "1 299,99 €"), p(3, "Lamp C", "EUR 93,00"))))
+                ran.results.last().getValue("refused").jsonArray.size shouldBe 5
+                ran.cards() shouldBe setOf(Card("Lamp A", "EUR 19,99 bis EUR 27,99", "https://shop-b.example.test/itm/1"),
+                    Card("Lamp B", "1 299,99 €", "https://shop-b.example.test/itm/2"), Card("Lamp C", "EUR 93,00", "https://shop-b.example.test/itm/3"))
             }
         }
     }

@@ -2,7 +2,6 @@ package com.misura.phone.brain
 
 import com.misura.core.agent.*
 import com.misura.phone.hands.priceIn
-import com.misura.phone.hands.wordsIn
 import com.misura.phone.store.StorageCipher
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
@@ -36,16 +35,19 @@ internal class ListingsTool(private val exa: ExaListings?, private val pages: Re
     override val app = WEB
     override val spec = ToolSpec(READ_LISTINGS, "Things to buy that can be shipped, or where the price matters more than the place: read a marketplace's search RESULTS page " +
         "before trying use_app. Build the results link yourself from the site's usual search address (for example https://www.kleinanzeigen.de/s-<words>/k0). " +
-        "Call it with url alone: you get the page's listings as numbered blocks of the page's own text, each with its link. Then call it again with the same url and " +
-        "pick: for each listing you want, its block number and its title and price copied exactly as that block shows them (a price range only whole, never one end; " +
-        "leave price out only when the block shows none). Code checks each pick against its block; a refused pick says what that block shows. The cards come back as items for show_items. " +
+        "Call it with url alone: you get a read id and the page's listings as numbered blocks of the page's own text, each with its link. Read each block yourself and pick only " +
+        "listings that are what the user asked for: the exact model or variant, not an accessory, part or bundle of something else. Then call it again with the same url, " +
+        "that read id and pick: for each listing, its block number and its price copied exactly as that block shows it (a price range only whole, never one end; " +
+        "leave price out only when the block shows none). The card's title is the listing's own. Code checks each pick against its block; a refused pick says what that block shows. " +
+        "The cards come back as items for show_items. " +
         "When the place matters (near me, to pick up, a city, something bulky), use use_app instead. Use use_app also when this gives an error, fewer than 3 good matches, " +
         "or blocks that don't match the search (some sites ignore the query). Shop and price-comparison pages are not listings: use look_up for prices there.",
         buildJsonObject {
             put("type", "OBJECT")
             putJsonObject("properties") {
                 putJsonObject("url") { put("type", "STRING") }
-                putJsonObject("pick") { put("type", "ARRAY"); put("items", schema("block" to "integer", "title" to "string", "price" to "string", "url" to "string", "detail" to "string", required = listOf("block", "title"))) }
+                putJsonObject("read") { put("type", "STRING") }
+                putJsonObject("pick") { put("type", "ARRAY"); put("items", schema("block" to "integer", "price" to "string", "url" to "string", "detail" to "string", required = listOf("block"))) }
             }
             put("required", JsonArray(listOf(JsonPrimitive("url"))))
         })
@@ -58,9 +60,12 @@ internal class ListingsTool(private val exa: ExaListings?, private val pages: Re
         return try {
             withTimeoutOrNull(55_000) {
                 val pick = args["pick"] as? JsonArray
-                if (pick == null) e.read(url, pages) else e.pick(url, pick, pages)
-            } ?: buildJsonObject { put("error", "The page read timed out; use the app") }
-        } catch (e: CancellationException) { throw e } catch (_: Exception) { buildJsonObject { put("error", "Can't read this page; use the app") } }
+                if (pick == null) e.read(url, pages) else e.pick(url, args.field("read")?.trim().orEmpty(), pick, pages)
+            } ?: buildJsonObject { put("error", "The page read timed out; use the app") }.also { if (args["pick"] == null) pages.drop(url) }
+        } catch (e: CancellationException) { throw e } catch (_: Exception) {
+            if (args["pick"] == null) pages.drop(url)   // a failed read leaves no blocks for that page
+            buildJsonObject { put("error", "Can't read this page; use the app") }
+        }
     }
 }
 
@@ -116,12 +121,21 @@ private val RANGE_BEFORE = Regex("""\d\s*(eur|€)?\s*(bis|–|-)\s*(eur|€)?\s
 private fun notRangeEnd(before: String, after: String) = !RANGE_AFTER.containsMatchIn(after) && !RANGE_BEFORE.containsMatchIn(before.takeLast(30))
 private val SHOWS_PRICE = Regex("""€|\bEUR\b""", RegexOption.IGNORE_CASE)
 
-/** The last few results pages read, so a pick is checked against exactly the blocks the model was shown. In memory only. */
+/**
+ * The last few successful reads by read id, so a pick is checked against exactly the blocks that read showed (Codex P2: two reads of one page
+ * shared block numbers). A new read of a page replaces its earlier one; a failed read of it drops it. In memory only.
+ */
 internal class ReadPages {
-    class Page(val blocks: List<Block>, val checked: Long?)
-    private val pages = LinkedHashMap<String, Page>()
-    @Synchronized fun put(url: String, p: Page) { pages.remove(url); pages[url] = p; while (pages.size > 4) pages.remove(pages.keys.first()) }
-    @Synchronized fun get(url: String) = pages[url]
+    class Page(val url: String, val blocks: List<Block>, val checked: Long?)
+    private val reads = LinkedHashMap<String, Page>()
+    @Synchronized fun put(p: Page): String {
+        drop(p.url)
+        val id = UUID.randomUUID().toString().take(8)
+        reads[id] = p; while (reads.size > 4) reads.remove(reads.keys.first())
+        return id
+    }
+    @Synchronized fun drop(url: String) { reads.values.removeAll { it.url == url } }
+    @Synchronized fun get(id: String) = reads[id]
 }
 
 internal class ExaListings(private val key: String, private val origin: String, private val files: File?, private val cipher: StorageCipher,
@@ -130,39 +144,43 @@ internal class ExaListings(private val key: String, private val origin: String, 
     /** ONE `/contents` call, crawled now, with inline links; the blocks go to the model numbered, like the hand's numbered elements. */
     suspend fun read(url: String, pages: ReadPages): JsonObject {
         val cant = buildJsonObject { put("error", "Can't read this page as listings; use the app") }
-        val page = httpsPage(url) ?: return cant
+        val page = httpsPage(url) ?: return cant.also { pages.drop(url) }
         val r = post(buildJsonObject {
             putJsonArray("urls") { add(page) }; put("livecrawl", "always"); putJsonObject("text") { put("maxCharacters", 20_000); put("linkStyle", "full") }
         })
-        val first = (r["results"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return cant
+        val first = (r["results"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return cant.also { pages.drop(page) }
         val crawled = (r["statuses"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.any { it.field("source") == "crawled" && it.field("status") == "success" }
         val blocks = listingBlocks(first.field("text").orEmpty()).take(MAX_BLOCKS)
-        if (blocks.isEmpty()) return buildJsonObject { put("error", "No listings with a link of their own on this page; use the app") }
-        pages.put(page, ReadPages.Page(blocks, if (crawled) now() else null))
+        if (blocks.isEmpty()) { pages.drop(page); return buildJsonObject { put("error", "No listings with a link of their own on this page; use the app") } }
+        val read = pages.put(ReadPages.Page(page, blocks, if (crawled) now() else null))
         return buildJsonObject {
-            put("url", page)
+            put("url", page); put("read", read)
             putJsonArray("blocks") { blocks.forEachIndexed { i, b -> addJsonObject { put("block", i + 1); put("link", b.dest); put("text", b.text.take(700)) } } }
         }
     }
 
     /** Code checks each pick against its own block (the hand's onTile rule); the cards that pass get their photos from ONE batched call, keyed by URL. */
-    suspend fun pick(url: String, picks: JsonArray, pages: ReadPages): JsonObject {
-        val page = httpsPage(url)?.let { pages.get(it) } ?: return buildJsonObject { put("error", "Read that page first: call read_listings with the url alone") }
+    suspend fun pick(url: String, read: String, picks: JsonArray, pages: ReadPages): JsonObject {
+        val page = pages.get(read)?.takeIf { it.url == httpsPage(url) }
+            ?: return buildJsonObject { put("error", "That read is gone or is of another page: read the page again (url alone) and pick with its read id") }
         class Card(val id: String, val title: String, val price: String?, val dest: String, val detail: String?)
         val cards = mutableListOf<Card>(); val refused = mutableListOf<JsonObject>()
         fun no(n: Int?, why: String) { refused += buildJsonObject { n?.let { put("block", it) }; put("why", why) } }
         for (p in picks.mapNotNull { it as? JsonObject }) {
             val n = (p["block"] as? JsonPrimitive)?.intOrNull
             val b = n?.let { page.blocks.getOrNull(it - 1) } ?: run { no(n, "not recorded: no such block"); continue }
-            val title = p.field("title")?.trim().orEmpty(); val said = p.field("price")?.trim()?.takeIf { it.isNotEmpty() }
+            val said = p.field("price")?.trim()?.takeIf { it.isNotEmpty() }
             val asked = p.field("url")?.trim()?.takeIf { it.isNotEmpty() }
             if (asked != null && asked != b.dest) { no(n, "not recorded: block $n links to ${b.dest}, not to that address"); continue }
             val price = said?.let { priceIn(b.text, it, ::notRangeEnd) }
             val priceOk = if (said == null) !SHOWS_PRICE.containsMatchIn(b.text) else price != null
-            if (title.isEmpty() || !wordsIn(b.titleText, title) || !priceOk) {
-                no(n, "not recorded: use the title and price exactly as block $n shows them (a range only whole). That block shows: ${b.text.take(300)}"); continue }
+            if (!priceOk || (price?.length ?: 0) > PRICE_MAX) {
+                no(n, "not recorded: use the price exactly as block $n shows it (a range only whole). That block shows: ${b.text.take(300)}"); continue }
             if (cards.any { it.dest == b.dest }) { no(n, "already recorded: block $n"); continue }
             if (cards.size >= MAX_CARDS) { no(n, "not recorded: $MAX_CARDS cards are recorded already"); continue }
+            // The listing's own title, never the model's words (Codex P2: "Ear 3" for a 3a, a case named like the earbuds).
+            val title = b.titleText.trimStart { !it.isLetterOrDigit() }.trim()
+            if (title.isEmpty()) { no(n, "not recorded: block $n has no title of its own"); continue }
             cards += Card(UUID.randomUUID().toString(), title, price, b.dest, p.field("detail")?.trim()?.take(80))
         }
         val images = if (cards.isEmpty()) emptyMap() else runCatching { imagesOf(cards.map { it.dest }) }.getOrElse { if (it is CancellationException) throw it; emptyMap() }

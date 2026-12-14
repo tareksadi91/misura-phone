@@ -83,4 +83,14 @@ class WebCardTapTest {
         assertEquals(modelCalls, calls)   // the task was never rerun
         scope.cancel()
     }
+
+    // Codex P3 (rebuild review): one near-me find in the set sends every card through the near layout, which dropped the web card's open error.
+    @Test fun aWebCardsOpenErrorShowsInTheNearLayoutToo() {
+        val near = ItemFact("a1", "Fixture café", app = "Fixture maps", pkg = "com.example.maps", near = true)
+        val web = ItemFact("w1", "Fixture lamp", "60 € VB", url = "https://market.example.test/l/1", source = "market.example.test")
+        rule.setContent { MisuraSurface { Box(Modifier.fillMaxSize()) {
+            ItemScreen(listOf(web, near), null, null, 0, {}, {}, onDirections = {}, cantOpen = mapOf("w1" to "no app opened it"))
+        } } }
+        rule.waitUntil(5_000) { rule.onAllNodesWithText("Can't open it: no app opened it. Tap to try again.").fetchSemanticsNodes().isNotEmpty() }
+    }
 }

@@ -226,6 +226,8 @@ fun priceIn(text: String, price: String, keep: (before: String, after: String) -
     return swapped.takeIf { it != price && wordsIn(text, it, keep) }
 }
 
+private val GROUP = Regex(" \\d{3}(?!\\d)")
+
 /** [what] in [text], lowercase and spaces collapsed, as a whole token: "20,00 €" is not in "120,00 €" (Codex P2). */
 fun wordsIn(text: String, what: String, keep: (before: String, after: String) -> Boolean = { _, _ -> true }): Boolean {
     val want = norm(what); val all = norm(text)
@@ -233,9 +235,12 @@ fun wordsIn(text: String, what: String, keep: (before: String, after: String) ->
     var from = all.indexOf(want)
     while (from >= 0) {
         val before = all.getOrNull(from - 1); val end = from + want.length; val after = all.getOrNull(end)
-        // Not glued to a digit on the left (also not "1.20" or "1,20" with its first part cut), nor to a digit on the right.
-        val leftOk = before == null || !(before.isDigit() || (before == '.' || before == ',') && all.getOrNull(from - 2)?.isDigit() == true)
-        val rightOk = after == null || !after.isDigit()
+        // A whole amount only (Codex P2, 14 Dec): on neither side a digit, nor a decimal or grouping separator with a digit beyond it
+        // ("19" of "19,99", "299,99" of "1.299,99"), nor a space-grouped part ("299,99" of "1 299,99", "1" of "1 299": a space then three digits).
+        val prevDigit = all.getOrNull(from - 2)?.isDigit() == true
+        val leftOk = before == null || !(before.isDigit() || (before == '.' || before == ',') && prevDigit || before == ' ' && prevDigit && GROUP.matchesAt(" $want", 0))
+        val rightOk = after == null || !(after.isDigit() || (after == '.' || after == ',') && all.getOrNull(end + 1)?.isDigit() == true ||
+            after == ' ' && want.last().isDigit() && GROUP.matchesAt(all, end))
         if (leftOk && rightOk && keep(all.substring(0, from), all.substring(end))) return true
         from = all.indexOf(want, from + 1)
     }

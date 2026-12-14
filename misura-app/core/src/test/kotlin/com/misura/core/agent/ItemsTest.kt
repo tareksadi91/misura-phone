@@ -55,7 +55,7 @@ class ItemsTest {
     }
     @Test fun stringsAreTrimmedAndCapped() {
         val f = itemFacts(listOf(response("use_app", """{"items":[{"id":"a","title":"${"t".repeat(100)}","price":"${"9".repeat(40)}","detail":"${"d".repeat(100)}"}]}"""))).getValue("a")
-        f.title.length shouldBe 80; f.price!!.length shouldBe 24; f.detail!!.length shouldBe 80
+        f.title.length shouldBe 80; f.price!!.length shouldBe 40; f.detail!!.length shouldBe 80
     }
     @Test fun aLaterResultForTheSameIdWins() {
         itemFacts(listOf(response("use_app", """{"items":[{"id":"a","title":"Old"}]}"""), response("use_app", """{"items":[{"id":"a","title":"New"}]}"""))).getValue("a").title shouldBe "New"
@@ -230,6 +230,14 @@ class ItemsTest {
         f.getValue("w5").url shouldBe null
         f.getValue("w6").let { listOf(it.url, it.source!!.length) } shouldBe listOf(null, 40)
         itemFacts(listOf(response("use_app", found))).getValue("i1").let { listOf(it.url, it.source) } shouldBe listOf(null, null)
+    }
+    // Codex P3 (rebuild review): a checked range reached the card cut ("EUR 129,99 bis EUR 249,9"). A price is kept whole, or dropped whole when too long, never cut.
+    @Test fun aPriceIsKeptWholeNeverCut() {
+        val long = "EUR 1" + ",00 bis EUR 2".repeat(10)
+        val f = itemFacts(listOf(response("read_listings", """{"items":[{"id":"w1","title":"Lamp","price":"EUR 129,99 bis EUR 249,99","url":"https://shop.example.test/a/1"},
+            {"id":"w2","title":"Lamp","price":"$long","url":"https://shop.example.test/a/2"}]}""")))
+        f.getValue("w1").price shouldBe "EUR 129,99 bis EUR 249,99"
+        f.getValue("w2").price shouldBe null
     }
     // A web card opens its page in code, ahead of the session's queue: a running hand never holds the tap, and no model turn is spent.
     @Test fun aWebCardTapOpensItsPageWhileAHandIsRunning() = runTest {

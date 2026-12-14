@@ -59,7 +59,7 @@ import java.io.File
 @Composable
 fun ItemScreen(items: List<ItemFact>, pick: String?, line: String?, index: Int, onIndex: (Int) -> Unit, onOpen: (ItemFact) -> Unit, modifier: Modifier = Modifier,
     stale: Boolean = false, onDirections: ((String) -> Unit)? = null, you: Pair<Double, Double>? = null, cantOpen: Map<String, String> = emptyMap()) {
-    if (items.any { it.near }) return NearItems(items, pick, line, index, onIndex, onOpen, modifier, stale, onDirections, you)
+    if (items.any { it.near }) return NearItems(items, pick, line, index, onIndex, onOpen, modifier, stale, onDirections, you, cantOpen)
     Column(modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(M.p)) {
         Spacer(Modifier.weight(1f))
         if (line != null) AnswerText(line, Modifier.padding(horizontal = M.gutter - M.m))
@@ -73,7 +73,7 @@ const val ITEM_PHOTO_TAG = "item-photo"
 
 @Composable
 private fun NearItems(items: List<ItemFact>, pick: String?, line: String?, index: Int, onIndex: (Int) -> Unit, onOpen: (ItemFact) -> Unit, modifier: Modifier,
-    stale: Boolean, onDirections: ((String) -> Unit)?, you: Pair<Double, Double>?) {
+    stale: Boolean, onDirections: ((String) -> Unit)?, you: Pair<Double, Double>?, cantOpen: Map<String, String>) {
     val ctx = LocalContext.current
     val open = onDirections ?: { url: String -> runCatching { com.misura.phone.MisuraGraph.openDirections(ctx.applicationContext, url) }; Unit }
     // Past the places age limit a card keeps its words only: no map, no Directions, no reason about the map.
@@ -89,10 +89,13 @@ private fun NearItems(items: List<ItemFact>, pick: String?, line: String?, index
         if (line != null && !onPick) AnswerText(line, Modifier.padding(horizontal = M.gutter - M.m))
         CardPager(shown.size, index, onIndex, "item") { i ->
             val f = shown[i]
-            NearItemCard(f, f.id == pick, if (f.id == pick) line else null, { onOpen(items[i]) }, f.directionsUrl()?.let { url -> { open(url) } })
+            NearItemCard(f, f.id == pick, if (f.id == pick) line else null, { onOpen(items[i]) }, f.directionsUrl()?.let { url -> { open(url) } }, cantOpen[f.id])
         }
     }
 }
+
+/** What a web card whose page would not open says, in either layout, until a tap opens it. */
+fun cantOpenLine(why: String) = "Can't open it: $why. Tap to try again."
 
 /** What a looked-up card without a pin says on its spare line. */
 fun noPinLine(why: String?): String? = when (why) {
@@ -107,7 +110,7 @@ fun noPinLine(why: String?): String? = when (why) {
  * The buttons are the tap targets, not the card.
  */
 @Composable
-fun NearItemCard(i: ItemFact, isPick: Boolean, line: String?, onOpen: () -> Unit, onDirections: (() -> Unit)?) = Column(
+fun NearItemCard(i: ItemFact, isPick: Boolean, line: String?, onOpen: () -> Unit, onDirections: (() -> Unit)?, cantOpen: String? = null) = Column(
     Modifier.fillMaxWidth().background(M.surface, RoundedCornerShape(LocalRadii.current.card)).padding(M.p),
     verticalArrangement = Arrangement.spacedBy(M.p),
 ) {
@@ -122,7 +125,7 @@ fun NearItemCard(i: ItemFact, isPick: Boolean, line: String?, onOpen: () -> Unit
         Text(meta, style = T.src, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Row(horizontalArrangement = Arrangement.spacedBy(6.u)) {
             if (line != null) Box(Modifier.padding(top = 6.u).size(6.u).background(M.orange, CircleShape))
-            Text(line ?: noPinLine(i.noPin).orEmpty(), style = T.line, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(cantOpen?.let(::cantOpenLine) ?: line ?: noPinLine(i.noPin).orEmpty(), style = T.line, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
     // "Open →" + "Directions", each on one line (owner 26 Nov: "Open in app →" and "Directions" need ~313 dp, a card has ~260 at 1.0 font
@@ -156,7 +159,7 @@ fun ItemCard(i: ItemFact, isPick: Boolean, photo: Boolean = i.photo != null, can
             Text(i.price ?: if (i.url != null && i.pkg == null) "No price shown" else "", style = T.src.copy(color = M.text), maxLines = 1, modifier = Modifier.padding(vertical = 1.u))
         }
         // A web page that would not open says so here; the card stays the tap target, and the next tap tries the page again.
-        Text(cantOpen?.let { "Can't open it: $it. Tap to try again." } ?: i.detail.orEmpty(), style = T.msg, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(cantOpen?.let(::cantOpenLine) ?: i.detail.orEmpty(), style = T.msg, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Text(itemSourceLine(i), style = T.src, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

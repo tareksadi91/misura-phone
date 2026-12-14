@@ -54,6 +54,11 @@ class OpenAiVoiceTest {
         val done = """{"type":"response.done","response":{"status":"completed","output":[{"type":"function_call","name":"do_work","call_id":"c1","arguments":"{\"words\":\"navigate to the nearest coffee shop\"}"}]}}"""
         c.parse(done).first() shouldBe VoiceEvent.HandOver("c1")
     }
+    /** Codex P2: "send it, and start the navigation" = a yes and one call; the call keeps its part, or the yes takes the transcript and navigation is lost. */
+    @Test fun aYesBesideOneCallStillSplitsTheBreath() {
+        val done = """{"type":"response.done","response":{"status":"completed","output":[{"type":"function_call","name":"answer_send","call_id":"a1","arguments":"{\"send\":true}"},{"type":"function_call","name":"do_work","call_id":"c1","arguments":"{\"thread\":1,\"words\":\"start the navigation\"}"}]}}"""
+        c.parse(done).take(2) shouldBe listOf(VoiceEvent.Answer("a1", true), VoiceEvent.HandOver("c1", 1, "start the navigation"))
+    }
     @Test fun eventsAsSent() {
         c.parse("""{"type":"session.updated","session":{}}""") shouldBe listOf(VoiceEvent.Ready)
         c.parse("""{"type":"input_audio_buffer.speech_started"}""") shouldBe listOf(VoiceEvent.SpeechStarted, VoiceEvent.Interrupted)

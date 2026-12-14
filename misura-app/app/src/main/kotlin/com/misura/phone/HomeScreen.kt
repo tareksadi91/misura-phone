@@ -194,8 +194,8 @@ private const val READ_GAP_MS = 300L
 private const val EARLIER_ROWS = 30
 
 internal val NavSaver = Saver<Nav, String>(
-    save = { n -> (listOf("${n.index}") + n.stack.map { when (it) { Screen.Root -> "r"; Screen.FullMap -> "m"; Screen.History -> "h"; Screen.Notes -> "n"; is Screen.Note -> "n:${it.id}"; is Screen.Detail -> "d:${it.placeId}" } }).joinToString("|") },
-    restore = { s -> s.split("|").let { p -> Nav(p.drop(1).map { when { it == "m" -> Screen.FullMap; it == "h" -> Screen.History; it == "n" -> Screen.Notes; it.startsWith("n:") -> Screen.Note(it.drop(2)); it.startsWith("d:") -> Screen.Detail(it.drop(2)); else -> Screen.Root } }, p[0].toInt()) } },
+    save = { n -> (listOf("${n.index}") + n.stack.map { when (it) { Screen.Root -> "r"; Screen.FullMap -> "m"; Screen.History -> "h"; Screen.Answer -> "a"; Screen.Notes -> "n"; is Screen.Note -> "n:${it.id}"; is Screen.Detail -> "d:${it.placeId}" } }).joinToString("|") },
+    restore = { s -> s.split("|").let { p -> Nav(p.drop(1).map { when { it == "m" -> Screen.FullMap; it == "h" -> Screen.History; it == "a" -> Screen.Answer; it == "n" -> Screen.Notes; it.startsWith("n:") -> Screen.Note(it.drop(2)); it.startsWith("d:") -> Screen.Detail(it.drop(2)); else -> Screen.Root } }, p[0].toInt()) } },
 )
 
 /**
@@ -562,6 +562,15 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             val say = o?.s?.say?.let { if (o.stale && it is Say.Answer && it.citations.isEmpty()) Say.Answer("Older answer. Ask again for current details.") else it }
             // What Misura last answered: the answer itself, or, while a card waits, the answer it gave beside the card (Codex review).
             val answer = (say as? Say.Answer) ?: o?.s?.approvalAnswer?.takeIf { say is Say.Approve }
+            // The latest view wins (owner 14 Dec, option B): a plain answer that is not the places' own line opens as its own screen and the cards
+            // sit one tap back, under the usual "‹ N places"; the pick card keeps the reason saved at show_places. A sourced answer already took
+            // the whole screen ([foundInFront]), so it is left as it was.
+            val shownPlaces = o?.s?.places
+            val laterAnswer = o != null && !o.stale && shownPlaces != null && o.s.status != SessionStatus.THINKING && (say as? Say.Answer)?.let { it.citations.isEmpty() && it.line != shownPlaces.line } == true
+            LaunchedEffect(openId, laterAnswer, o?.s?.revision) {
+                if (laterAnswer && nav.stack == listOf(Screen.Root)) nav = nav.open(Screen.Answer)
+                else if (!laterAnswer && nav.top == Screen.Answer) nav = nav.back() ?: nav
+            }
 
             if (notebook != null && notesOn) com.misura.phone.screen.NotesPane(nav, { next -> navEpoch.incrementAndGet(); keyboard?.hide(); focus.clearFocus(); focused = false; nav = next },
                 { navEpoch.incrementAndGet(); keyboard?.hide(); focus.clearFocus(); focused = false; nav = Nav() }, notebook, notesQuery, now, referenceStatus,
@@ -600,7 +609,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                 val openHistory = { if (nav.top != Screen.History) nav = nav.open(Screen.History) }
                 // At the root, your words already show as the echo while Misura works or asks: the nav line doesn't repeat them.
                 val echoed = thinking || (places.isEmpty() && items.isEmpty() && (say !is Say.Approve || !finished))
-                NavLine(backLabel(o.s, o.facts, nav), when (val t = nav.top) { is Screen.Detail -> o.facts[t.placeId]?.label ?: ""; Screen.FullMap -> "Map"; Screen.History -> "Steps"; Screen.Notes -> "Notes"; is Screen.Note -> "Note"; Screen.Root -> if (echoed) "" else o.asked },
+                NavLine(backLabel(o.s, o.facts, nav), when (val t = nav.top) { is Screen.Detail -> o.facts[t.placeId]?.label ?: ""; Screen.FullMap -> "Map"; Screen.History -> "Steps"; Screen.Notes -> "Notes"; is Screen.Note -> "Note"; Screen.Root, Screen.Answer -> if (echoed) "" else o.asked },
                     o.steps.size, onBack = { nav = nav.back() ?: run { keyboard?.hide(); focus.clearFocus(); goHome(); nav } }, onSteps = openHistory,
                     Modifier.padding(horizontal = M.gutter - M.m))
                 Box(Modifier.weight(1f).fillMaxWidth().pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false); pressed = true; waitForUpOrCancellation(); pressed = false } }) {
@@ -608,7 +617,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                     val turnSteps = (o.thread.lastOrNull()?.let { it.turn..it.last } ?: o.turn..o.turn).let { r -> o.steps.filter { it.turn in r } }
                     // What the task found (places, things) stays in front while a card docks under it; a card's own screen (your words,
                     // the steps with their will line) shows only when nothing was found (11 Dec). One rule with the atmosphere ([foundInFront]).
-                    val found = foundInFront(thinking, places.isNotEmpty() || items.isNotEmpty(), answer?.citations?.isNotEmpty() == true)
+                    val found = foundInFront(thinking, places.isNotEmpty() || items.isNotEmpty(), answer?.citations?.isNotEmpty() == true) && nav.top != Screen.Answer
                     val drafting = say is Say.Approve && !finished && !found
                     // A done card leaves the dock; what it did is said above what was found.
                     val done = (say as? Say.Approve)?.takeIf { finished }?.let { "✓ " + com.misura.core.agent.sentLine(it) + "." }
@@ -628,7 +637,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                             // the card down a step at a time (owner, 26 Nov). It comes back with the answer.
                             if (!thinking) front?.let { PlaceDetail(it, photos, today = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate()) }
                         }
-                        Screen.FullMap, Screen.Root -> when {
+                        Screen.FullMap, Screen.Root, Screen.Answer -> when {
                             t == Screen.FullMap || (found && places.isNotEmpty() && items.isEmpty()) -> Column(Modifier.fillMaxSize()) {
                                 if (t != Screen.FullMap) DoneLine(done)
                                 // The same "you" dot as near-me app finds (owner 10 Dec: no dot on the café map); only a search around the phone keeps one.

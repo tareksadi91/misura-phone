@@ -224,6 +224,48 @@ class HomeNotesFormatTest {
         assertEquals("get **bread** now", draft())
     }
 
+    /** Codex P2: an autocorrect (a replacement) right after typing is its own undo step; undo brings back the typed word, not an empty line. */
+    @Test fun undoAfterAutocorrectRestoresTheTypedWord() {
+        pencil()
+        field.performTextInput("Call teh")
+        field.performTextInputSelection(TextRange(5, 8))
+        field.performTextInput("the ")                            // autocorrect, within the same second
+        assertEquals("Call the", draft())
+        field.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.Z) } }
+        field.assertTextEquals("Call teh")
+    }
+
+    /** Codex P2: ☐ over a ticked line and a plain one keeps the tick and boxes only the plain line; again (all boxes) takes them off. */
+    @Test fun checkboxOverMixedLinesKeepsTheTicks() {
+        pencil()
+        field.performTextReplacement("☑ booked train\nbook hotel")
+        field.performTextInputSelection(TextRange(0, 25))
+        tap("Checkbox list")
+        field.assertTextEquals("☑ booked train\n☐ book hotel")
+        tap("Checkbox list")
+        field.assertTextEquals("booked train\nbook hotel")
+    }
+
+    /** Codex P2: a tap on the first word next to a box places the cursor; it never ticks. */
+    @Test fun aTapOnTheFirstWordDoesNotTick() {
+        pencil()
+        field.performTextReplacement("☐ pay rent")
+        val layout = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        field.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layout)
+        val p = layout.single().getBoundingBox(2)                 // the "p" of "pay"
+        field.performTouchInput { click(Offset(p.left + 1f, p.center.y)) }
+        field.assertTextEquals("☐ pay rent")
+    }
+
+    /** Codex P3: Enter between a box and its words splits the item; it is not an empty item (the box and the words stay). */
+    @Test fun enterBeforeTheWordsOfAnItemKeepsTheItem() {
+        pencil()
+        field.performTextReplacement("☑ booked train")
+        field.performTextInputSelection(TextRange(2))
+        field.performTextInput("\n")
+        field.assertTextEquals("☑ \n☑ booked train")
+    }
+
     @Test fun aPastedListKeepsItsGlyphs() {
         pencil()
         field.performTextInput("• eggs\n☐ milk\n☑ bread")        // one insertion, as a paste is

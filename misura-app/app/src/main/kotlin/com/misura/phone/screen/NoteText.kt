@@ -83,7 +83,13 @@ class NoteText(start: NoteDoc, private val clock: () -> Long = System::currentTi
         val typed = (0 until changes.changeCount).map { changes.getRange(it) }
         val inserted = typed.joinToString("") { asCharSequence().substring(it.start, it.end) }
         val now = clock()
-        if (!inRun || now - lastEdit >= TYPING_RUN_MS || abs(length - originalText.length) > 1 || '\n' in inserted) push(before)
+        // A replacement that is not the same word growing or shrinking (autocorrect, a suggestion, typing over a selection) is a step of its own.
+        val replaced = (0 until changes.changeCount).any { i ->
+            val o = changes.getOriginalRange(i); val r = changes.getRange(i)
+            val old = originalText.substring(o.min, o.max); val new = asCharSequence().substring(r.min, r.max)
+            !o.collapsed && !new.startsWith(old) && !old.startsWith(new)
+        }
+        if (!inRun || now - lastEdit >= TYPING_RUN_MS || abs(length - originalText.length) > 1 || '\n' in inserted || replaced) push(before)
         inRun = true; lastEdit = now
         // A replaced stretch (autocorrect, a suggestion, typing over a selection) keeps the marks that covered all of it.
         (0 until changes.changeCount).forEach { i ->
@@ -99,14 +105,18 @@ class NoteText(start: NoteDoc, private val clock: () -> Long = System::currentTi
         if (marks != null) pendingAt = selection.start
     }
 
-    /** Enter at the end of a list item starts the next one (a ticked box continues as an open box); Enter on an empty item ends the list. */
+    /**
+     * Enter in a list item starts the next one with the item's glyph (a new item after a ticked one is an open box; an item split in its words keeps its
+     * state on both halves); Enter on an item with no words at all ends the list.
+     */
     private fun TextFieldBuffer.continueList(newline: Int) {
         val t = asCharSequence()
         val ls = lineStartOf(t, newline)
         val line = t.subSequence(ls, newline)
         val kind = lineKind(line) ?: return
-        if (line.substring(glyphLength(line)).isBlank()) { replace(ls, newline + 1, ""); selection = TextRange(ls); return }
-        val glyph = (if (kind == LineKind.TICKED) LineKind.BOX else kind).glyph
+        val rest = t.subSequence(newline + 1, lineEnd(t, newline + 1))
+        if (line.substring(glyphLength(line)).isBlank() && rest.isBlank()) { replace(ls, newline + 1, ""); selection = TextRange(ls); return }
+        val glyph = (if (kind == LineKind.TICKED && rest.isBlank()) LineKind.BOX else kind).glyph
         replace(newline + 1, newline + 1, glyph)
         selection = TextRange(newline + 1 + glyph.length)
     }
@@ -134,14 +144,17 @@ class NoteText(start: NoteDoc, private val clock: () -> Long = System::currentTi
         act { setMark(m, sel.min, sel.max, on) }
     }
 
-    /** • / ☐: the selected lines become [kind] lines, or plain again when all of them already are (a ticked box counts as a box). */
+    /** • / ☐: the selected lines that are not yet [kind] lines become ones (a ticked box stays ticked), or all go plain when all of them already are. */
     fun list(kind: LineKind) = act {
         val t = asCharSequence().toString()
         val sel = selection
         val starts = listOf(lineStartOf(t, sel.min)) + (sel.min until sel.max).filter { t[it] == '\n' && (it + 1 < sel.max || sel.collapsed) }.map { it + 1 }
         fun same(k: LineKind?) = if (kind == LineKind.BULLET) k == LineKind.BULLET else k == LineKind.BOX || k == LineKind.TICKED
         val allOn = starts.all { same(lineKind(t.substring(it, lineEnd(t, it)))) }
-        starts.reversed().forEach { ls -> replace(ls, ls + glyphLength(t.substring(ls, lineEnd(t, ls))), if (allOn) "" else kind.glyph) }
+        starts.reversed().forEach { ls ->
+            val line = t.substring(ls, lineEnd(t, ls))
+            if (allOn || !same(lineKind(line))) replace(ls, ls + glyphLength(line), if (allOn) "" else kind.glyph)
+        }
     }
 
     /** The checkbox lines now: where each starts, whether it is ticked, its words (TalkBack names its action by them). */

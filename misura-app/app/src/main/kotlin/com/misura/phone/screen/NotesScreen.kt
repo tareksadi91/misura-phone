@@ -330,7 +330,7 @@ fun NoteEditor(session: NoteEditing.Session, editing: NoteEditing, onBack: () ->
 private fun FormatButton(label: String, glyph: String, on: Boolean?, style: androidx.compose.ui.text.TextStyle, onClick: () -> Unit) =
     com.misura.phone.cards.FieldButton(label, on = on, onClick = onClick) { Text(glyph, style = style, color = if (on == true) M.ink else M.text) }
 
-/** The checkbox line whose glyph is at [at] (with [slop] to its right for a finger), as its start; null = not on a box. */
+/** The checkbox line whose glyph is at [at] (with [slop] to its left for a finger, never into the words), as its start; null = not on a box. */
 private fun boxAt(layout: TextLayoutResult?, text: CharSequence, at: Offset, slop: Float): Int? {
     layout ?: return null
     if (text.isEmpty()) return null
@@ -340,7 +340,7 @@ private fun boxAt(layout: TextLayoutResult?, text: CharSequence, at: Offset, slo
     if (kind != LineKind.BOX && kind != LineKind.TICKED) return null
     if (layout.getLineForVerticalPosition(at.y) != layout.getLineForOffset(ls)) return null
     val box = layout.getBoundingBox(ls)
-    return ls.takeIf { at.x <= box.right + slop }
+    return ls.takeIf { at.x >= box.left - slop && at.x <= box.right }
 }
 
 /** The quiet "N / 400" shows only past this many characters. */

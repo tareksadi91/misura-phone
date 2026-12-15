@@ -100,7 +100,7 @@ internal class GeminiVoice(private val token: () -> String, private val project:
             ?.mapNotNull { c -> c.str("id")?.let { VoiceEvent.HandOver(it, (c.obj("args")?.get(THREAD) as? kotlinx.serialization.json.JsonPrimitive)?.content?.toDoubleOrNull()?.toInt(), c.obj("args")?.str(WORDS)) } }?.wordsOnlyWhenSplit()?.takeIf { it.isNotEmpty() }?.let { calls ->
             if (cut) addAll(closeSpoken())
             cut = false
-            addAll(closeWords()); addAll(stopped()); addAll(calls)
+            addAll(closeWords()); addAll(stopped()); add(VoiceEvent.Calls(calls))
         }
         m.obj("toolCallCancellation")?.arr("ids")?.let { ids -> add(VoiceEvent.Cancelled(ids.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content })) }
     } }

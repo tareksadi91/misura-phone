@@ -15,6 +15,8 @@ sealed interface VoiceEvent {
     /** The owner began / stopped talking, as far as the provider says. */
     data object SpeechStarted : VoiceEvent
     data object SpeechStopped : VoiceEvent
+    /** The owner's speech that just started is item [itemId] (OpenAI names it at once; its words come later). */
+    data class Begun(val itemId: String) : VoiceEvent
     /** The provider dropped what the voice was saying (talked over): playback stops, work does not. */
     data object Interrupted : VoiceEvent
     /** The owner's transcribed words. [final] = this item is complete; a provider without finals sends pieces. */
@@ -27,10 +29,12 @@ sealed interface VoiceEvent {
     /** The voice called do_work. [thread] = the number of the thread the words go on with (null = a new thread). [words] = the voice's
      *  quote of the owner's words for this call, only when one breath held requests for several threads (null = all the words heard). */
     data class HandOver(val callId: String, val thread: Int? = null, val words: String? = null) : VoiceEvent
+    /** Every tool call of one completed response of the voice ([HandOver]s and [Answer]s), in its order: one breath. */
+    data class Calls(val calls: List<VoiceEvent>) : VoiceEvent
     data class Cancelled(val callIds: List<String>) : VoiceEvent
     data class Failed(val code: String) : VoiceEvent
-    /** The voice heard the owner answer a readback and called its answer tool: [send] = yes. */
-    data class Answer(val callId: String, val send: Boolean) : VoiceEvent
+    /** The voice heard the owner answer and called its answer tool: [send] = yes. [words] = its part of the breath, only when split. */
+    data class Answer(val callId: String, val send: Boolean, val words: String? = null) : VoiceEvent
     /** Provider state for the timing log only (a response made, done and how, audio committed): never words. The desk ignores it. */
     data class Status(val what: String) : VoiceEvent
 }
@@ -43,6 +47,9 @@ fun interface VoiceSpeaker {
     /** Puts a line into the voice's conversation without making it speak: which number a new thread has. */
     fun note(text: String) {}
     val answers: Boolean get() = false
+    /** True: this speaker tells [VoiceDesk.spoke] when the request to speak what it was given actually went out (OpenAI may hold it
+     *  behind a response still running). False: what it is given is asked to be spoken at once. */
+    val reportsSpeech: Boolean get() = false
 }
 
 /**
@@ -181,6 +188,9 @@ class VoiceDesk(
 
     fun on(e: VoiceEvent) { work.trySend { take(e) } }
 
+    /** The speaker's request to speak went out, covering its first [upTo] calls. Not used yet. */
+    @Suppress("UNUSED_PARAMETER") fun spoke(upTo: Int) {}
+
     /** Every settled session of the app passes here; only this conversation's own counts. */
     fun settled(s: Session) { work.trySend { if (s.id in pending || s.id in owed || s.id in continuing || s.id == offer?.session) look() } }
 
@@ -223,6 +233,7 @@ class VoiceDesk(
             }
             is VoiceEvent.Said -> transcript.said(e.itemId, e.text)
             is VoiceEvent.Answer -> answer(e.callId, e.send)
+            is VoiceEvent.Calls -> for (c in e.calls) take(c)
             is VoiceEvent.Cancelled -> { held.removeAll { it.call in e.callIds }; pending.values.removeAll { it in e.callIds }; calls = pending.size }
             else -> Unit
         }

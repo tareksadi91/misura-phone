@@ -27,11 +27,14 @@ internal class VoiceLink(
     private val voiced = HashSet<String>()
     /** One word-free line per provider event, with ms since this link began (13 Dec walk: 29 s of silence after "ready" left no trace). */
     private fun mark(what: String) = onStep("t=${(System.nanoTime() - born) / 1_000_000} $what")
+    /** The desk's calls that put something to say into the conversation (each reply or tell), counted as the desk counts them. */
+    private var given = 0
     private val desk = deskFor(object : VoiceSpeaker {
-        override fun reply(callId: String, text: String) = send { codec.result(callId, text) }
-        override fun tell(text: String) = send { codec.tell(text) }
+        override fun reply(callId: String, text: String) = send { given++; codec.result(callId, text) }
+        override fun tell(text: String) = send { given++; codec.tell(text) }
         override fun note(text: String) = send { codec.note(text) }
         override val answers get() = codec.answers
+        override val reportsSpeech get() = true
     })
     /** When either side last spoke or the voice last handed over. */
     @Volatile var lastActivity = System.currentTimeMillis(); private set
@@ -44,11 +47,11 @@ internal class VoiceLink(
     /** 100 ms of headset audio. Held (at most 5 s) until the provider is ready. */
     fun mic(pcm: ByteArray) = synchronized(lock) {
         if (closed) return@synchronized
-        if (!ready) { early.addLast(pcm); while (early.size > EARLY) early.removeFirst() } else { if (socket?.send(codec.audio(pcm)) == false) end("connection closed"); for (m in codec.due()) socket?.send(m) }
+        if (!ready) { early.addLast(pcm); while (early.size > EARLY) early.removeFirst() } else { if (socket?.send(codec.audio(pcm)) == false) end("connection closed"); due() }
     }
 
     fun message(text: String) {
-        val events = synchronized(lock) { if (closed) return; codec.parse(text).also { for (m in codec.due()) socket?.send(m) } }
+        val events = synchronized(lock) { if (closed) return; codec.parse(text).also { due() } }
         for (e in events) timing(e)
         for (e in events) when (e) {
             is VoiceEvent.Ready -> synchronized(lock) { if (!ready && !closed) {
@@ -63,7 +66,7 @@ internal class VoiceLink(
             else -> { if (e !is VoiceEvent.SpeechDone && e !is VoiceEvent.Status) lastActivity = System.currentTimeMillis(); desk.on(e) }
         }
     }
-    private fun timing(e: VoiceEvent) = when (e) {
+    private fun timing(e: VoiceEvent): Unit = when (e) {
         is VoiceEvent.Ready -> mark("ready")
         is VoiceEvent.SpeechStarted -> mark("speech started")
         is VoiceEvent.SpeechStopped -> mark("speech stopped")
@@ -71,6 +74,8 @@ internal class VoiceLink(
         is VoiceEvent.Said -> mark("said ${e.text.length} chars")
         is VoiceEvent.SpeechDone -> mark("speech done")
         is VoiceEvent.HandOver -> mark("hand-over call words=${if (e.words == null) "transcript" else "model"}")
+        is VoiceEvent.Calls -> e.calls.forEach { timing(it) }
+        is VoiceEvent.Begun -> Unit
         is VoiceEvent.Cancelled -> mark("cancelled ${e.callIds.size}")
         is VoiceEvent.Answer -> mark("answer")
         is VoiceEvent.Failed -> mark("failed")
@@ -87,7 +92,14 @@ internal class VoiceLink(
     fun isClosed() = synchronized(lock) { closed }
     fun failed(why: String) = synchronized(lock) { end(why) }
 
-    private fun send(make: () -> List<String>) = synchronized(lock) { if (!closed) { lastActivity = System.currentTimeMillis(); for (m in make()) if (socket?.send(m) == false) { end("connection closed"); break } } }
+    private fun send(make: () -> List<String>) = synchronized(lock) { if (!closed) { lastActivity = System.currentTimeMillis(); out(make()) } }
+    /** Under [lock]: what became due (a speech request held behind a response) goes out. */
+    private fun due() = out(codec.due())
+    /** Under [lock]. A speech request that went out tells the desk which of its items the voice was asked to say (15 Dec: a readback takes
+     *  a yes from then on, not from when it was handed over). */
+    private fun out(ms: List<String>) {
+        for (m in ms) { if (socket?.send(m) == false) { end("connection closed"); return }; if (codec.speaks(m)) desk.spoke(given) }
+    }
     private fun end(why: String) { if (!closed) { shut(); ended(why) } }
     private fun shut() { closed = true; early.clear(); desk.close(); runCatching { socket?.close() }; socket = null }
     /** The conversation is over; running work goes on to its card. */

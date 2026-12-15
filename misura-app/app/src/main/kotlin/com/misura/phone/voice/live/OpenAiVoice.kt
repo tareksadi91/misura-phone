@@ -56,7 +56,7 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
                 putJsonObject("parameters") { put("type", "object"); putJsonObject("properties") { putJsonObject(THREAD) { put("type", "integer"); put("description", THREAD_IS) }; putJsonObject(WORDS) { put("type", "string"); put("description", WORDS_IS) } } }
             }; addJsonObject {
                 put("type", "function"); put("name", ANSWER); put("description", ANSWER_IS)
-                putJsonObject("parameters") { put("type", "object"); putJsonObject("properties") { putJsonObject("send") { put("type", "boolean") } }
+                putJsonObject("parameters") { put("type", "object"); putJsonObject("properties") { putJsonObject("send") { put("type", "boolean") }; putJsonObject(WORDS) { put("type", "string"); put("description", ANSWER_WORDS_IS) } }
                     putJsonArray("required") { add("send") } }
             } }
             put("tool_choice", "auto")
@@ -79,7 +79,9 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
         put("type", "conversation.item.create")
         putJsonObject("item") { put("type", "message"); put("role", "system"); putJsonArray("content") { addJsonObject { put("type", "input_text"); put("text", text) } } }
     }.toString())
-    private fun speakIfFree(): String? = if (!ask || responding || talking || clock() < autoUntil) null else { ask = false; responding = true; """{"type":"response.create"}""" }
+    private fun speakIfFree(): String? = if (!ask || responding || talking || clock() < autoUntil) null else { ask = false; responding = true; CREATE }
+    /** Only a response request makes the voice speak what was put in (a result is held until one goes out). */
+    override fun speaks(message: String) = message == CREATE
 
     override fun interrupted(itemId: String, playedMs: Long) = listOf(buildJsonObject {
         put("type", "conversation.item.truncate"); put("item_id", itemId); put("content_index", 0); put("audio_end_ms", playedMs)
@@ -90,7 +92,8 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
     override fun parse(message: String) = readVoice(message) { m ->
         when (m.str("type")) {
             "session.updated" -> listOf(VoiceEvent.Ready)
-            "input_audio_buffer.speech_started" -> { talking = true; listOf(VoiceEvent.SpeechStarted, VoiceEvent.Interrupted) }
+            // The item is named at once: what was at the front when the owner began is what their words answer, however late they come.
+            "input_audio_buffer.speech_started" -> { talking = true; listOfNotNull(VoiceEvent.SpeechStarted, m.str("item_id")?.let { VoiceEvent.Begun(it) }, VoiceEvent.Interrupted) }
             // The server makes its own response to what was just said: a waiting result is spoken after that one.
             "input_audio_buffer.speech_stopped" -> { talking = false; autoUntil = clock() + AUTO_MS; listOf(VoiceEvent.SpeechStopped) }
             // From here the item exists; its words come later, perhaps after the tool call.
@@ -106,10 +109,10 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
                 val r = m.obj("response")
                 val whole = r?.str("status") == "completed"
                 val calls = if (!whole) emptyList() else r?.arr("output").orEmpty().mapNotNull { it as? JsonObject }.filter { it.str("type") == "function_call" }
-                // A response cut short is not an answer to what the owner said last.
-                calls.mapNotNull { c -> val id = c.str("call_id") ?: return@mapNotNull null
-                    when (c.str("name")) { DO_WORK -> handOver(id, c.str("arguments")); ANSWER -> sendArg(c.str("arguments"))?.let { VoiceEvent.Answer(id, it) }; else -> null }
-                }.wordsOnlyWhenSplit() + listOfNotNull(VoiceEvent.SpeechDone.takeIf { whole }) +
+                // A response cut short is not an answer to what the owner said last. All calls of one response are one breath: one event.
+                listOfNotNull(calls.mapNotNull { c -> val id = c.str("call_id") ?: return@mapNotNull null
+                    when (c.str("name")) { DO_WORK -> handOver(id, c.str("arguments")); ANSWER -> sendArg(c.str("arguments"))?.let { VoiceEvent.Answer(id, it, wordsArg(c.str("arguments"))) }; else -> null }
+                }.wordsOnlyWhenSplit().takeIf { it.isNotEmpty() }?.let { VoiceEvent.Calls(it) }) + listOfNotNull(VoiceEvent.SpeechDone.takeIf { whole }) +
                     // Word-free: how the response ended (a cancelled one drops its tool calls), and what it held.
                     VoiceEvent.Status("response done ${r?.str("status")}" + (r?.obj("status_details")?.let { d -> " " + (d.str("reason") ?: d.obj("error")?.str("code")).orEmpty() }?.trimEnd().orEmpty()) +
                         " calls=${r?.arr("output").orEmpty().count { (it as? JsonObject)?.str("type") == "function_call" }}")
@@ -129,11 +132,13 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
     }
     /** {"send": true|false}; anything else is no answer. */
     private fun sendArg(args: String?): Boolean? = boolArg(args, "send")
+    private fun wordsArg(args: String?): String? = runCatching { (voiceJson.parseToJsonElement(args!!) as JsonObject).str(WORDS) }.getOrNull()
     private fun boolArg(args: String?, key: String): Boolean? = runCatching { ((voiceJson.parseToJsonElement(args!!) as JsonObject)[key] as JsonPrimitive).takeIf { !it.isString }?.content?.toBooleanStrictOrNull() }.getOrNull()
 
     override fun toString() = "OpenAiVoice"
     private companion object {
         const val MODEL = "gpt-realtime-2.1"; const val AUTO_MS = 4_000L
+        const val CREATE = """{"type":"response.create"}"""
     }
 }
 

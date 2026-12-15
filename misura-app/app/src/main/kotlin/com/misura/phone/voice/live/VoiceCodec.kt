@@ -43,10 +43,12 @@ internal const val THREAD_IS = "The number of the thread the owner's words build
 internal const val WORDS = "words"
 /** A call's own words count only when one reply split the owner's breath into several parts (a yes to a readback is a part too, Codex P2);
  *  a lone call gets the owner's transcript, never the voice's rewrite (14 Dec walk: a named place went over as "the nearest coffee shop"). */
-internal fun List<VoiceEvent>.wordsOnlyWhenSplit() = if (size > 1) this else map { if (it is VoiceEvent.HandOver) it.copy(words = null) else it }
+internal fun List<VoiceEvent>.wordsOnlyWhenSplit() = if (size > 1) this else map { when (it) { is VoiceEvent.HandOver -> it.copy(words = null); is VoiceEvent.Answer -> it.copy(words = null); else -> it } }
 internal const val WORDS_IS = "Only when what the owner just said holds requests for different threads (\"send it, and start the navigation\"): call do_work once per part, each with its thread and this part of their words, as they said it. Leave it out otherwise."
 internal const val ANSWER = "answer_send"
 internal const val ANSWER_IS = "The owner's answer to the message just read out to them: send true = yes, send it; false = no, don't."
+/** answer_send's own words: like do_work's, only when the same breath also held a request for another thread. */
+internal const val ANSWER_WORDS_IS = "Only when what the owner just said also holds a request for another thread (\"yes, and what time is it\"): this answer's part of their words, as they said it. Leave it out otherwise."
 
 /** One provider's messages. Pure: no socket, no clock. Not thread-safe: one thread parses and writes. */
 internal interface VoiceCodec {
@@ -68,6 +70,9 @@ internal interface VoiceCodec {
     fun due(): List<String>
     /** Has the [ANSWER] tool: a waiting message is read back and the owner's yes or no settles it. */
     val answers: Boolean get() = false
+    /** [message] (one this codec made) asks the voice to speak what was put into its conversation so far: from then on a readback there
+     *  can take a yes (owner, 15 Dec; no playback check). A provider whose result is itself the request to speak says true for all. */
+    fun speaks(message: String): Boolean = true
 }
 
 internal val voiceJson = Json { ignoreUnknownKeys = true }

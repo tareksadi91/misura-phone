@@ -29,6 +29,12 @@ class ViewsTest {
     }
     @Test fun noReasonsMeansNone() { parseShowPlaces(j("""{"placeIds":["A"]}"""), known).first.reasons shouldBe emptyMap() }
     @Test fun askKeepsChoices() { parseAsk(j("""{"line":"Which area?","choices":["Kreuzberg","Mitte"]}""")) shouldBe Say.Question("Which area?", listOf("Kreuzberg", "Mitte")) }
+    /** 15 Dec: a routine card is its title only; the title is its line (history, alerts) and nothing else is shown. */
+    @Test fun aTitledToolCardWithoutLineUsesTheTitle() {
+        toolQuestion(j("""{"askUser":{"id":"rt:1","label":"Routine · every day at 08:00","title":"I'll check if your train is late","choices":["Save","Don't"]}}""")) shouldBe
+            Say.Question("I'll check if your train is late", listOf("Save", "Don't"), gate = "rt:1", label = "Routine · every day at 08:00", title = "I'll check if your train is late")
+        toolQuestion(j("""{"askUser":{"id":"rt:1","choices":["Save","Don't"]}}""")) shouldBe null
+    }
     @Test fun askLimitsChoicesToFour() { shouldThrow<ViewError> { parseAsk(j("""{"line":"?","choices":["1","2","3","4","5"]}""")) } }
     @Test fun citedAnswersUseOnlyTheRecordedTextAndValidSourceRanges() {
         val citation = Citation("Example", "https://example.org", 2, 6)

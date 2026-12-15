@@ -110,6 +110,7 @@ class RoutinesDeviceTest {
         val card = sessions.load(id)!!.say as Say.Question
         (card.gate!!.startsWith("rt:")) shouldBe true
         card.label shouldBe "Routine · weekdays at 08:00"
+        card.line.contains("train is late", ignoreCase = true) shouldBe false // what's proposed, not the request (15 Dec)
         store.all() shouldBe emptyList() // shown, not saved
         a.choose(id, 0, sessions.load(id)!!.revision).await() shouldBe true
         waitFor(5_000) { store.all().size == 1 } shouldBe true

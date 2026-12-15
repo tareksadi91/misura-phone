@@ -168,7 +168,8 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                 Group("Routines", note = if (phone.routines.isEmpty()) "None yet. Ask Misura to add one." else null) {
                     phone.routines.forEach { r ->
                         var open by remember(r.id) { mutableStateOf(false) }
-                        SRow(r.title, sub = com.misura.phone.routine.describe(r.trigger as com.misura.core.routine.Trigger.Time) + " · “" + r.prompt + "”",
+                        // Title and when only, as the card that saved it (15 Dec): the request's words stay stored, not shown.
+                        SRow(r.title, value = com.misura.phone.routine.describe(r.trigger as com.misura.core.routine.Trigger.Time).replaceFirstChar { it.uppercase() },
                             onClick = { open = !open }, trailing = if (!open) null else ({
                                 MButton("Remove", Kind.Secondary, compact = true) {
                                     com.misura.phone.MisuraGraph.scope.launch {

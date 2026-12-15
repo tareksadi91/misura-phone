@@ -43,7 +43,9 @@ fun describe(t: Trigger.Time): String {
 }
 
 /**
- * Scheduled requests. "add" shows the exact routine on a card; only the Save tap stores it ([RoutineGate]).
+ * Scheduled requests. "add" shows the routine on a card (when + what Misura will do; the exact prompt is not shown, owner 15 Dec:
+ * a run can't act outside, as it runs without app control or memory writes ([Routines.DENIED]) and a drafted message still waits
+ * for a tap); only the Save tap stores it, and [RoutineGate] binds that tap to the full routine: title, trigger and prompt.
  * "list" reads stored ones; "remove" and "run" also wait for a tap, so outside text can never add, remove or start a routine.
  */
 class RoutineTool(private val store: RoutineStore, private val gate: RoutineGate = RoutineGate(), private val clock: () -> Long = System::currentTimeMillis,
@@ -79,11 +81,11 @@ class RoutineTool(private val store: RoutineStore, private val gate: RoutineGate
         else -> err("action must be add, list, remove or run")
     }
 
-    /** label = when; title = what it does, in a few words; line = the exact thing the tap acts on (design system: the card shows what the tap does). */
-    private fun card(r: RoutineGate.Result, label: String, title: String, line: String, go: String): JsonObject = when (r) {
+    /** label = when; title = what it does, in a few words. No body line: the card shows what's proposed, not the request's words (15 Dec). */
+    private fun card(r: RoutineGate.Result, label: String, title: String, go: String): JsonObject = when (r) {
         is RoutineGate.Result.Ask -> buildJsonObject {
             put("askUser", buildJsonObject {
-                put("id", r.id); put("label", label); put("title", title); put("line", line)
+                put("id", r.id); put("label", label); put("title", title)
                 put("choices", buildJsonArray { add(JsonPrimitive(go)); add(JsonPrimitive("Don't")) })
             })
         }
@@ -97,8 +99,7 @@ class RoutineTool(private val store: RoutineStore, private val gate: RoutineGate
             if (what == "remove") { store.remove(s.routine.id); changed(); "Routine removed" }
             else { launch { runNow(s.routine) }; "Started; its result arrives on its own" }
         }
-        return card(r, "Routine · ${describe(s.routine.trigger as Trigger.Time)}", if (what == "remove") "Remove this routine?" else "Run it now?",
-            "“${s.routine.prompt}”", if (what == "remove") "Remove" else "Run")
+        return card(r, "Routine · ${describe(s.routine.trigger as Trigger.Time)}", s.routine.title, if (what == "remove") "Remove" else "Run")
     }
 
     private suspend fun add(args: JsonObject): JsonObject {
@@ -119,6 +120,6 @@ class RoutineTool(private val store: RoutineStore, private val gate: RoutineGate
             "Saved: $title, ${describe(trigger)}"
         }
         val summary = args.s("summary")?.take(80) ?: title
-        return card(r, "Routine · ${describe(trigger)}", summary, "“$prompt”", "Save")
+        return card(r, "Routine · ${describe(trigger)}", summary, "Save")
     }
 }

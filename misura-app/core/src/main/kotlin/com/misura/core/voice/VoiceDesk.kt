@@ -398,6 +398,8 @@ class VoiceDesk(
         private const val RECHECK_MS = 3_000L
         private const val RECHECKS = 20
         const val NEEDS_OK = "It is waiting for your OK on the phone."
+        /** After a question's line: its card's options, for the voice, never read out as a list after a line that already names them. */
+        const val CHOICES = "(Its options on the phone, for you only: %s. Say them only if the question above does not already name these options.)"
         /** [VoiceSends.outcome] when every message went out: only then does Misura go on with what is left. */
         private const val SENT = "Sent."
         /** Put before a readback: the voice says it exactly. */
@@ -414,7 +416,9 @@ class VoiceDesk(
                 ?: s.items?.itemIds?.size?.takeIf { it > 0 }?.let { "Found $it ${if (it == 1) "thing" else "things"}." }
             return when (val say = s.say) {
                 is Say.Answer -> say.line.trim().ifEmpty { found ?: "No result." }
-                is Say.Question -> if (say.gate != null) NEEDS_OK else (listOf(say.line) + if (say.choices.isEmpty()) emptyList() else listOf("Choices: " + say.choices.joinToString(", ") + ".")).joinToString(" ")
+                // The line is what is said; the card's buttons go along for the voice only, so a line that already names the options is
+                // not followed by them again (owner, 15 Dec: travel times, then "Walk, Bike, Transit." every time).
+                is Say.Question -> if (say.gate != null) NEEDS_OK else (listOf(say.line) + if (say.choices.isEmpty()) emptyList() else listOf(CHOICES.format(say.choices.joinToString(", ")))).joinToString(" ")
                 is Say.Approve -> listOfNotNull(
                     (s.approvalAside ?: s.approvalAnswer)?.let { spoken(s.copy(say = it, approvalAside = null, approvalAnswer = null)) },
                     if (draftWaits) NEEDS_OK else "Check the message status on the phone.").joinToString(" ")

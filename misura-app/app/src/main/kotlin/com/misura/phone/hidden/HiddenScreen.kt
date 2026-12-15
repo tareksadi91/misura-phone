@@ -101,7 +101,7 @@ open class ShizukuHiddenScreen(private val ctx: Context) : HiddenScreen {
 
     /** A key press on the hidden display only (4 = back, 66 = enter). */
     /** False = not pressed: while a permission question is up only Back (4) goes through ([ScreenReader.permissionQuestion]). */
-    suspend fun key(s: DisplaySession, code: Int): Boolean {
+    open suspend fun key(s: DisplaySession, code: Int): Boolean {
         if (code != 4 && ScreenReader.permissionQuestion(s.displayId)) return false
         return io { live(s).exec(arrayOf("input", "-d", s.displayId.toString(), "keyevent", code.toString())); true }
     }

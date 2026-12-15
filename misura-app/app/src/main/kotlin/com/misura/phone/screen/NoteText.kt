@@ -51,6 +51,8 @@ class NoteText(start: NoteDoc, private val clock: () -> Long = System::currentTi
     private val redos = ArrayDeque<Snap>()
     private var lastEdit = 0L
     private var inRun = false
+    /** Where the last typed change left the cursor: typing continues the run only from there. */
+    private var runEnd = -1
     /** The marks for the next typed letters, set by B / I with no selection; they hold while the cursor stays where typing left it ([pendingAt]). */
     private var pending by mutableStateOf<Set<Mark>?>(null)
     private var pendingAt by mutableIntStateOf(-1)
@@ -83,9 +85,9 @@ class NoteText(start: NoteDoc, private val clock: () -> Long = System::currentTi
         val inserted = typed.joinToString("") { asCharSequence().substring(it.start, it.end) }
         val now = clock()
         // One undo step is at most one word: a run of single letters typed at the cursor, ended by a space, newline or punctuation (it stays with its word)
-        // or a pause. Anything else (a replacement, a suggestion, autocorrect, a deletion, a paste) is a step of its own.
+        // or a pause, or the cursor moving away from where the last edit ended. Anything else (a replacement, a suggestion, autocorrect, a deletion, a paste) is a step of its own.
         val letter = inserted.length == 1 && (0 until changes.changeCount).all { changes.getOriginalRange(it).collapsed }
-        if (!inRun || now - lastEdit >= TYPING_RUN_MS || !letter) push(before)
+        if (!inRun || now - lastEdit >= TYPING_RUN_MS || !letter || originalSelection.start != runEnd) push(before)
         inRun = letter && inserted[0].isLetterOrDigit(); lastEdit = now
         // A replaced stretch (autocorrect, a suggestion, typing over a selection) keeps the marks that covered all of it.
         (0 until changes.changeCount).forEach { i ->
@@ -99,6 +101,7 @@ class NoteText(start: NoteDoc, private val clock: () -> Long = System::currentTi
         }
         if (inserted == "\n" && typed.size == 1 && changes.getOriginalRange(0).collapsed) continueList(typed[0].start)
         if (marks != null) pendingAt = selection.start
+        runEnd = selection.start
     }
 
     /**

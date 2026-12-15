@@ -248,6 +248,16 @@ class HomeNotesFormatTest {
         field.assertTextEquals("Call Ann")
     }
 
+    /** Codex re-check P2: typing after the cursor moved starts a new step: undo of an Enter at the line start keeps the word typed before. */
+    @Test fun undoAfterMovingTheCursorKeepsTheEarlierWord() {
+        pencil()
+        typeKeys("Call Anna")
+        field.performTextInputSelection(TextRange(0))
+        field.performTextInput("\n")
+        ctrlZ()
+        field.assertTextEquals("Call Anna")
+    }
+
     /** Undo takes back the last word, not the whole line typed in one go. */
     @Test fun undoOnALongLineRemovesOnlyTheLastWord() {
         pencil()

@@ -146,7 +146,10 @@ object MisuraGraph {
             // One location read per near run (a fresh warm fix when Misura was opened, else one read): its city, the pins and the map's dot.
             here = { com.misura.phone.brain.PhoneLocation.now(app) }, whereNow = { at -> at?.let { com.misura.phone.brain.PhoneLocation.city(app, it) } },
             // Item 7: map pins for near-me finds through the turn's own Google route (as find_places); no Google access = no lookup.
-            pins = com.misura.phone.brain.routedPins())
+            pins = com.misura.phone.brain.routedPins(),
+            // Any app's media players (walk 15 Dec): one more after a hand's tap = that tap opened media, which can end a live conversation.
+            mediaPlayers = { app.getSystemService(android.media.AudioManager::class.java)?.activePlaybackConfigurations
+                ?.count { it.audioAttributes.usage == android.media.AudioAttributes.USAGE_MEDIA } ?: 0 })
         parkedApp = useApp::beforeHiddenOpen; bringParked = useApp::bringParked
         hands += com.misura.phone.hands.AppSendHand(useApp, app.getSharedPreferences("app_send_evidence", Context.MODE_PRIVATE))
         controller = Controller(tasks, hands, System::currentTimeMillis, scope).apply {

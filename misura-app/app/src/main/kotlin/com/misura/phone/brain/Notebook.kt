@@ -29,8 +29,8 @@ private const val DUPLICATE_WINDOW_MS = 2 * 60_000L
 private const val PROJECT_MAX = 80
 private const val FIND_MAX = 20
 
-/** [origin] is "voice" or "typed": how the owner's words reached Misura. */
-@Serializable data class Note(val id: String, val created: Long, val edited: Long, val text: String, val origin: String, val project: String? = null)
+/** [origin] is "voice" or "typed": how the owner's words reached Misura. [fmt] = [NOTE_MD] when [text] is Markdown from the editor; null = plain text, shown as stored. */
+@Serializable data class Note(val id: String, val created: Long, val edited: Long, val text: String, val origin: String, val project: String? = null, val fmt: String? = null)
 
 /**
  * The owner's notebook: what they asked Misura to keep ("make a note of that idea"). One encrypted JSON list in the "brain" prefs, written only

@@ -12,7 +12,8 @@ internal fun voiceKeywords(vararg groups: Pair<List<String>, Int>): List<String>
         for (raw in names) {
             if (n >= cap || out.size >= MAX) break
             val w = raw.trim().replace(Regex("\\s+"), " ")
-            if (w.length !in 2..MAX_LEN || !seen.add(w.lowercase())) continue
+            // One keyword the provider refuses fails the whole session (live probe 15 Dec: "<", ">" and line breaks), so only plain name characters.
+            if (w.length !in 2..MAX_LEN || !w.all { it.isLetterOrDigit() || it in NAME_PUNCTUATION } || !seen.add(w.lowercase())) continue
             out += w; n++
         }
     }
@@ -20,3 +21,4 @@ internal fun voiceKeywords(vararg groups: Pair<List<String>, Int>): List<String>
 }
 private const val MAX = 40
 private const val MAX_LEN = 40
+private const val NAME_PUNCTUATION = " .,'’-&()!?\""

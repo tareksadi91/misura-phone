@@ -211,6 +211,19 @@ class HomeNotesFormatTest {
         assertEquals("buy **milk**", draft())                     // and redone
     }
 
+    /** What autocorrect does: a styled word replaced by another keeps its style (the replacement covers the whole styled word). */
+    @Test fun aReplacedBoldWordStaysBold() {
+        pencil()
+        field.performTextReplacement("buy milk now")
+        field.performTextInputSelection(TextRange(4, 8)); tap("Bold")
+        field.performTextInputSelection(TextRange(4, 8))
+        field.performTextInput("bread")                           // the word replaced in one change, as a suggestion or autocorrect does
+        assertEquals("buy **bread** now", draft())
+        field.performTextInputSelection(TextRange(0, 3))
+        field.performTextInput("get")                             // an unstyled word stays unstyled
+        assertEquals("get **bread** now", draft())
+    }
+
     @Test fun aPastedListKeepsItsGlyphs() {
         pencil()
         field.performTextInput("• eggs\n☐ milk\n☑ bread")        // one insertion, as a paste is

@@ -85,6 +85,11 @@ class NoteText(start: NoteDoc, private val clock: () -> Long = System::currentTi
         val now = clock()
         if (!inRun || now - lastEdit >= TYPING_RUN_MS || abs(length - originalText.length) > 1 || '\n' in inserted) push(before)
         inRun = true; lastEdit = now
+        // A replaced stretch (autocorrect, a suggestion, typing over a selection) keeps the marks that covered all of it.
+        (0 until changes.changeCount).forEach { i ->
+            val o = changes.getOriginalRange(i); val r = changes.getRange(i)
+            if (!o.collapsed && !r.collapsed) before.doc.marks.filter { it.start <= o.min && o.max <= it.end }.forEach { setMark(it.mark, r.min, r.max, true) }
+        }
         val was = originalSelection
         val marks = pending?.takeIf { was.collapsed && pendingAt == was.start }
         if (marks != null) {

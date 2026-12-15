@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -336,4 +337,35 @@ class HomeNotesFormatTest {
     }
     @Test fun misuraLookDrawsTheFormatButtons() = drawsTheButtons(Look.MISURA)
     @Test fun nothingLookDrawsTheFormatButtons() = drawsTheButtons(Look.NOTHING)
+
+    /** What the share sheet was opened with: the chooser's inner ACTION_SEND text. */
+    private fun sharedText(): String? {
+        val chooser = org.robolectric.Shadows.shadowOf(ApplicationProvider.getApplicationContext<Application>()).nextStartedActivity ?: return null
+        @Suppress("DEPRECATION") val send = chooser.getParcelableExtra<android.content.Intent>(android.content.Intent.EXTRA_INTENT)!!
+        assertEquals(android.content.Intent.ACTION_SEND, send.action)
+        return send.getStringExtra(android.content.Intent.EXTRA_TEXT)
+    }
+    private fun longPress(text: String) = rule.onNodeWithText(text).performTouchInput { longClick() }
+
+    /** Long-press a note (14 Dec mockup): Share sends that note's words as the list shows them, never the Markdown; Delete removes it like the swipe. */
+    @Test fun longPressShareSendsThePlainWordsOfAFormattedNote() {
+        pencil(); field.performTextReplacement("buy oat milk"); field.performTextInputSelection(TextRange(8, 12)); tap("Bold")
+        assertEquals("buy oat **milk**", storedAfterDone())
+        waitFor("buy oat milk")
+        longPress("buy oat milk")
+        waitFor("Share"); rule.onNodeWithText("Delete").assertExists()
+        rule.onNodeWithText("Share").performClick()
+        val text = sharedText()
+        assertEquals("buy oat milk", text)
+        assertFalse(text!!.contains("**"))
+    }
+
+    @Test fun longPressDeleteRemovesTheNote() {
+        runBlocking { notebook.add("Do not keep me", "typed", null) }
+        open(); waitFor("Do not keep me")
+        longPress("Do not keep me")
+        waitFor("Share"); rule.onNodeWithText("Delete").performClick()
+        rule.waitUntil(30_000) { stored().isEmpty() }
+        rule.waitUntil(30_000) { runCatching { rule.onNodeWithText("Do not keep me").assertDoesNotExist() }.isSuccess }
+    }
 }

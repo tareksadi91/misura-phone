@@ -230,7 +230,7 @@ class HomeNotesTest {
         rule.onNodeWithText("typed · ${f("HH:mm", now)}").assertExists()
         rule.onNodeWithText("typed · ${f("EEE", now - 3 * day)}").assertExists()
         rule.onNodeWithText("on a walk · ${f("d MMM", now - 20 * day)}").assertExists()
-        rule.onNodeWithText("Export all notes").assertExists()
+        rule.onNodeWithText("Export all notes").assertDoesNotExist() // Share all notes lives in Settings now (15 Dec)
     }
 
     @Test fun aTapInTheEmptyHeaderDeletesNothingButDeleteDoes() {

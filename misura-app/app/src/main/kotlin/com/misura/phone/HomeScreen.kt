@@ -599,7 +599,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
 
             if (notebook != null && notesOn) com.misura.phone.screen.NotesPane(nav, { next -> navEpoch.incrementAndGet(); keyboard?.hide(); focus.clearFocus(); focused = false; nav = next },
                 { navEpoch.incrementAndGet(); keyboard?.hide(); focus.clearFocus(); focused = false; nav = Nav() }, notebook, notesQuery, now, referenceStatus,
-                { md -> com.misura.phone.screen.shareNotes(context, md) }, Modifier.weight(1f))
+                { text -> com.misura.phone.screen.shareNotes(context, text) }, Modifier.weight(1f))
             else if (openId == null && earlier) Column(Modifier.weight(1f)) {
                 NavLine("Home", "Earlier", 0, onBack = { navEpoch.incrementAndGet(); earlier = false }, onSteps = {}, Modifier.padding(horizontal = M.gutter - M.m), title = true)
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = M.gutter - M.m)) {
@@ -1226,11 +1226,12 @@ internal fun ShortcutSign(app: String?) = Box(Modifier.requiredSize(16.u), conte
 /** One tappable line of screen text, with its sign in front when it has one. Opens, never commits. */
 @Composable
 internal fun TaskLine(text: String, says: String = text, sign: (@Composable () -> Unit)? = null, maxLines: Int = 1,
-    action: String = "Dismiss", onRemove: (suspend () -> Unit)? = null, onLongClick: (() -> Unit)? = null, detail: String? = null, onClick: () -> Unit) {
+    action: String = "Dismiss", onRemove: (suspend () -> Unit)? = null, onLongClick: (() -> Unit)? = null, longLabel: String = "Remove from Home",
+    moreActions: List<androidx.compose.ui.semantics.CustomAccessibilityAction> = emptyList(), detail: String? = null, onClick: () -> Unit) {
     val line: @Composable (Modifier) -> Unit = { actions ->
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).then(
                 if (onLongClick == null) Modifier.clickable(role = Role.Button, onClickLabel = "Open", onClick = onClick)
-                else Modifier.combinedClickable(role = Role.Button, onClickLabel = "Open", onLongClickLabel = "Remove from Home", onLongClick = onLongClick, onClick = onClick))
+                else Modifier.combinedClickable(role = Role.Button, onClickLabel = "Open", onLongClickLabel = longLabel, onLongClick = onLongClick, onClick = onClick))
             .semantics(mergeDescendants = true) { contentDescription = if (detail != null) "$says, $detail" else says }.then(actions).padding(vertical = 12.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.u)) {
             if (sign != null) Box(Modifier.width(14.u), contentAlignment = androidx.compose.ui.Alignment.Center) { sign() }
@@ -1241,7 +1242,7 @@ internal fun TaskLine(text: String, says: String = text, sign: (@Composable () -
             }
         }
     }
-    if (onRemove != null) com.misura.phone.screen.SwipeTaskLine(action, onRemove, content = line) else line(Modifier)
+    if (onRemove != null) com.misura.phone.screen.SwipeTaskLine(action, onRemove, moreActions = moreActions, content = line) else line(Modifier)
 }
 
 /** Nothing look (§13): what you asked in text colour, the dot in the accent, the task's state in text-2 (lines are `homeLine`: asked · state). */

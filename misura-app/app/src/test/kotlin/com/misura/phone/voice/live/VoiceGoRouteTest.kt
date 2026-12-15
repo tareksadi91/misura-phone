@@ -75,12 +75,15 @@ class VoiceGoRouteTest {
     private fun draft(to: String, text: String): BrainReply { val a = buildJsonObject { put("to", to); put("text", text) }
         return BrainReply.Calls(model { putJsonObject("functionCall") { put("name", DRAFT_MESSAGE); put("args", a) } }, listOf(ToolCall(null, DRAFT_MESSAGE, a))) }
     private fun says(t: String) = BrainReply.Text(model { put("text", t) }, t)
+    /** Misura's own question to the owner (the Agent's ask tool): it ends the turn and waits for their answer. */
+    private fun asks(line: String): BrainReply { val a = buildJsonObject { put("line", line) }
+        return BrainReply.Calls(model { putJsonObject("functionCall") { put("name", "ask"); put("args", a) } }, listOf(ToolCall(null, "ask", a))) }
 
     private val rigs = mutableListOf<Rig>()
     /** Every test ends its conversations, so no desk loop outlives it. */
     private fun go(body: suspend TestScope.() -> Unit): kotlinx.coroutines.test.TestResult = runTest { try { body() } finally { rigs.forEach { it.link.close() }; rigs.clear(); advanceUntilIdle() } }
     /** [carriesOn]: a confirmed send tells the Agent, as MisuraGraph wires it (then the model is asked what is left). */
-    private inner class Rig(scope: TestScope, vararg replies: BrainReply, handMs: Long = 0, codec: VoiceCodec = OpenAiVoice("k", { scope.testScheduler.currentTime }), carriesOn: Boolean = false) {
+    private inner class Rig(val scope: TestScope, vararg replies: BrainReply, handMs: Long = 0, codec: VoiceCodec = OpenAiVoice("k", { scope.testScheduler.currentTime }), carriesOn: Boolean = false) {
         init { rigs += this }
         val store = Mem(); val tasks = Tasks(); val hand = Hand1(handMs)
         val controller = Controller(tasks, listOf(hand), { scope.testScheduler.currentTime }, scope)
@@ -102,10 +105,17 @@ class VoiceGoRouteTest {
         init { agent = Agent(store, brain, emptyList(), { scope.testScheduler.currentTime }, scope, drafter = drafter, onSettled = work.joined {})
             if (carriesOn) controller.onSent = { t -> scope.launch { agent.taskSent(t.id) } } }
         val sent = mutableListOf<String>()
+        /** The desk's word-free steps (floor push/give/pop, owner turns), for a failing case's message. */
+        val steps = mutableListOf<String>()
+        /** Off: the voice never finishes a response by itself (a test drives it). */
+        var autoVoice = true
         private fun open(c: VoiceCodec, back: Boolean) = VoiceLink(c, object : VoiceOut {
             override fun play(itemId: String, pcm: ByteArray) {}
             override fun interrupt() = emptyMap<String, Long>()
-        }, { speaker -> work.open(speaker) }, {}, back = back).also { it.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() {} }) }
+        }, { speaker -> work.open(speaker) { steps += it } }, {}, back = back).also { l -> l.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text
+            // The server answers every speech request with a response of its own, which ends (the voice said it): later requests can go.
+            if (autoVoice && text == """{"type":"response.create"}""") scope.launch { l.message("""{"type":"response.created"}"""); l.message("""{"type":"response.done","response":{"status":"completed","output":[]}}""") }
+            return true }; override fun close() {} }) }
         var link = open(codec, false)
         init { if (codec is OpenAiVoice) link.message("""{"type":"session.updated"}""") }
         /** The line dropped: VoiceService closes the link and opens a new socket in the same conversation, which becomes ready. */
@@ -117,11 +127,26 @@ class VoiceGoRouteTest {
             link.message("""{"type":"input_audio_buffer.speech_stopped"}"""); link.message("""{"type":"input_audio_buffer.committed","item_id":"$item"}""")
             link.message(buildJsonObject { put("type", "conversation.item.input_audio_transcription.completed"); put("item_id", item); put("transcript", words) }.toString())
         }
-        fun call(id: String, thread: Int? = null, words: String? = null) = link.message(buildJsonObject { put("type", "response.done"); putJsonObject("response") { put("status", "completed"); putJsonArray("output") { addJsonObject {
-            put("type", "function_call"); put("name", "do_work"); put("call_id", id); put("arguments", buildJsonObject { thread?.let { put("thread", it) }; words?.let { put("words", it) } }.toString()) } } } }.toString())
-        /** The voice heard an answer to the readback and called answer_send. */
-        fun answers(id: String, send: Boolean) = link.message(buildJsonObject { put("type", "response.done"); putJsonObject("response") { put("status", "completed"); putJsonArray("output") { addJsonObject {
-            put("type", "function_call"); put("name", "answer_send"); put("call_id", id); put("arguments", "{\"send\":$send}") } } } }.toString())
+        /** One completed response of the voice with these tool calls: the server says it began first, as it does. */
+        fun responds(vararg calls: JsonObject) { link.message("""{"type":"response.created"}""")
+            link.message(buildJsonObject { put("type", "response.done"); putJsonObject("response") { put("status", "completed"); putJsonArray("output") { calls.forEach { add(it) } } } }.toString()) }
+        fun doWork(id: String, thread: Int? = null, words: String? = null) = buildJsonObject {
+            put("type", "function_call"); put("name", "do_work"); put("call_id", id); put("arguments", buildJsonObject { thread?.let { put("thread", it) }; words?.let { put("words", it) } }.toString()) }
+        fun answerSend(id: String, send: Boolean, words: String? = null) = buildJsonObject {
+            put("type", "function_call"); put("name", "answer_send"); put("call_id", id); put("arguments", buildJsonObject { put("send", send); words?.let { put("words", it) } }.toString()) }
+        fun call(id: String, thread: Int? = null, words: String? = null) = responds(doWork(id, thread, words))
+        /** The voice heard an answer and called answer_send. */
+        fun answers(id: String, send: Boolean) = responds(answerSend(id, send))
+        /** The voice answered the owner itself, no tool (small talk, a filler). */
+        fun voiceAnswers() = responds()
+        /** The voice is in the middle of a response of its own: a speech request asked for now waits until it is done. */
+        fun voiceBusy() = link.message("""{"type":"response.created"}""")
+        /** The owner stops; the item exists but its words come later. */
+        fun stops(item: String) { link.message("""{"type":"input_audio_buffer.speech_stopped"}"""); link.message("""{"type":"input_audio_buffer.committed","item_id":"$item"}""") }
+        /** The owner's transcript arrives only now, after the voice already called a tool on that item (15 Dec walk). */
+        fun late(item: String, words: String) = link.message(buildJsonObject { put("type", "conversation.item.input_audio_transcription.completed"); put("item_id", item); put("transcript", words) }.toString())
+        /** Speech requests that went out on this line. */
+        fun speechRequests() = sent.count { it == """{"type":"response.create"}""" }
         fun results() = sent.filter { "function_call_output" in it }.map { Json.parseToJsonElement(it).jsonObject["item"]!!.jsonObject.let { i -> i["call_id"]!!.jsonPrimitive.content to untag(i["output"]!!.jsonPrimitive.content) } }
         fun task() = tasks.tasks.values.single()
     }
@@ -137,7 +162,7 @@ class VoiceGoRouteTest {
     @Test fun aYesSaidOverTheEndOfTheQuestionSendsOnce() = go {
         val r = Rig(this, draft("FriendA", "Dinner at 8")); offered(r)
         val calls = r.brainCalls
-        r.starts("u2") // while the readback still plays
+        r.starts("u2"); r.stops("u2") // while the readback still plays; its words come after the tool call
         r.answers("a1", true); advanceUntilIdle()
         r.hand.sent shouldBe listOf("Dinner at 8"); r.task().state shouldBe TaskState.DONE
         r.results().last() shouldBe ("a1" to "Sent.")
@@ -294,22 +319,23 @@ class VoiceGoRouteTest {
     @Test fun aReadbackYesIsNotTakenByAnotherThreadsResult() = go {
         val r = Rig(this, draft("FriendA", "Dinner at 8"), says("It is noon."))
         r.owner("u1", "tell FriendA dinner at 8"); r.call("c1")
-        r.owner("u2", "what time is it"); r.call("c2"); advanceUntilIdle()
+        r.owner("u2", "what time is it"); r.call("c2"); advanceTimeBy(10_000) // inside the readback's minute
         r.results() shouldBe listOf("c1" to VoiceDesk.READ + readback) // the time waits for the answer
         r.owner("u3", "yes"); r.answers("a1", true); advanceUntilIdle()
         r.hand.sent shouldBe listOf("Dinner at 8")
         r.results().map { it.first } shouldBe listOf("c1", "a1", "c2")
     }
 
-    /** Codex review: a result ending in a question is still being said when a message's readback is ready: the readback waits for it,
-     *  so a yes to that question never sends the message unheard. */
+    /** Codex review: a result ending in a question is waiting for its answer when a message's readback is ready: the readback waits
+     *  behind it, so a yes to that question never sends the message unheard, and the yes goes on in the question's thread (floor, 15 Dec). */
     @Test fun aReadbackWaitsUntilTheVoiceHasSaidTheResultBeforeIt() = go {
-        val r = Rig(this, says("Found 3 cafés. Want directions?"), draft("FriendA", "Dinner at 8"))
+        val r = Rig(this, says("Found 3 cafés. Want directions?"), draft("FriendA", "Dinner at 8"), says("Directions to the first one."))
         r.owner("u1", "find cafés"); r.call("c1")
-        r.owner("u2", "tell FriendA dinner at 8"); r.call("c2"); advanceUntilIdle()
-        r.results() shouldBe listOf("c1" to "Found 3 cafés. Want directions?") // still being said
-        r.owner("u3", "yes"); r.answers("a1", true); advanceUntilIdle() // to the directions
+        r.owner("u2", "tell FriendA dinner at 8"); r.call("c2"); advanceTimeBy(10_000)
+        r.results() shouldBe listOf("c1" to "Found 3 cafés. Want directions?") // waits for its answer
+        r.owner("u3", "yes"); r.answers("a1", true); advanceTimeBy(10_000) // to the directions
         r.hand.sent shouldBe emptyList()
+        r.told.last() shouldBe "yes"; r.store.s.size shouldBe 2
         r.results().last { it.first == "c2" }.second shouldBe VoiceDesk.READ + readback // read out afterwards
     }
 
@@ -345,6 +371,228 @@ class VoiceGoRouteTest {
         r.sent.last { "toolResponse" in it } shouldContain VoiceDesk.NEEDS_OK
         r.sent.none { VoiceDesk.READ in it } shouldBe true
         r.sent.first() shouldContain WAITS_OK.trim()
+    }
+
+    // ---- 15 Dec: one floor queue for everything Misura says; one owner turn = one decision (plan voice-floor-2026-12-15). ----
+
+    /** 15 Dec walk (a): Misura asked a question; the voice heard "yes" and called answer_send before the transcript came. The yes goes on
+     *  in that thread as the owner's own words, not dropped as "nothing was read out". */
+    @Test fun aYesToMisurasQuestionReachesItsThread() = go {
+        val r = Rig(this, asks("Shall I book it for 8?"), says("Booked for 8."))
+        r.owner("u1", "book a table at the corner place"); r.call("c1"); advanceUntilIdle()
+        r.results().single() shouldBe ("c1" to "Shall I book it for 8?")
+        r.starts("u2"); r.stops("u2"); r.answers("a1", true); r.late("u2", "yes"); advanceUntilIdle()
+        r.store.s.size shouldBe 1
+        r.told.last() shouldBe "yes"
+        r.results().last() shouldBe ("a1" to "Booked for 8.")
+    }
+
+    /** Astra P1: "Want me to take you there?" at the end of an answer is a question like any other (what is spoken decides): the yes goes
+     *  to its thread, and a readback waiting behind it cannot take that yes. */
+    @Test fun aYesToATrailingTakeYouThereReachesItsThreadAndNeverSendsTheDraftBehindIt() = go {
+        val r = Rig(this, says("Café Aën is 5 minutes away. Want me to take you there?"), draft("FriendA", "Dinner at 8"), says("Navigating, walking to Café Aën."))
+        r.owner("u1", "where is café aen"); r.call("c1")
+        r.owner("u2", "tell FriendA dinner at 8"); r.call("c2"); advanceTimeBy(10_000)
+        r.results().map { it.first } shouldBe listOf("c1")
+        r.starts("u3"); r.stops("u3"); r.answers("a1", true); r.late("u3", "yes"); advanceTimeBy(10_000)
+        r.hand.sent shouldBe emptyList(); r.task().state shouldBe TaskState.NEEDS_APPROVAL
+        r.told.last() shouldBe "yes"; r.store.s.size shouldBe 2
+        r.results().toMap()["c2"] shouldBe VoiceDesk.READ + readback // next in the queue
+        advanceTimeBy(65_000) // nobody answers the readback: its minute ends, the answer's result is said
+        r.results().toMap()["a1"] shouldBe "Navigating, walking to Café Aën."
+        r.hand.sent shouldBe emptyList()
+    }
+
+    /** Codex P1 (15 Dec): a filler the voice answered itself leaves Misura's question open; a readback behind it never takes the next yes. */
+    @Test fun aFillerKeepsTheQuestionAndAYesNeverSendsAnUnreadMessage() = go {
+        val r = Rig(this, asks("Shall I book it for 8?"), draft("FriendA", "Dinner at 8"), says("Booked for 8."))
+        r.owner("u1", "book a table at the corner place"); r.call("c1")
+        r.owner("u2", "tell FriendA dinner at 8"); r.call("c2"); advanceTimeBy(10_000)
+        r.results() shouldBe listOf("c1" to "Shall I book it for 8?")
+        r.owner("u3", "uh"); r.voiceAnswers(); advanceTimeBy(10_000)
+        r.results().map { it.first } shouldBe listOf("c1") // still waits
+        r.owner("u4", "yes"); r.answers("a1", true); advanceTimeBy(10_000)
+        r.hand.sent shouldBe emptyList()
+        r.told.last().endsWith("yes") shouldBe true // to the question's thread (the filler before it is the owner's words too, as ever)
+        r.store.s.size shouldBe 2
+    }
+
+    /** Owner rule (4 Dec, 15 Dec): a readback can take a yes once its speech request went out, even a yes over it. Before that, a yes sends nothing. */
+    @Test fun aYesBeforeTheReadbacksSpeechRequestWentOutSendsNothing() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"))
+        r.owner("u1", "tell FriendA dinner at 8"); r.call("c1"); r.voiceBusy(); advanceUntilIdle() // the voice is still saying "on it"
+        r.results().single() shouldBe ("c1" to VoiceDesk.READ + readback)
+        val asked = r.speechRequests()
+        r.owner("u2", "yes"); r.answers("a1", true); advanceUntilIdle()
+        r.hand.sent shouldBe emptyList(); r.task().state shouldBe TaskState.NEEDS_APPROVAL
+        (r.speechRequests() > asked) shouldBe true // now it went out
+        r.owner("u3", "yes"); r.answers("a2", true); advanceUntilIdle()
+        r.hand.sent shouldBe listOf("Dinner at 8")
+    }
+
+    /** One breath, both orders, transcript early or late, to a question or a readback: the answer goes where it belongs, the rest is new. */
+    private fun TestScope.oneBreath(answerFirst: Boolean, late: Boolean, readbackAsked: Boolean) {
+        val r = if (readbackAsked) Rig(this, draft("FriendA", "Dinner at 8"), says("It is noon."), says("Okay."))
+                else Rig(this, asks("Shall I book it for 8?"), says("Booked for 8."), says("It is noon."), says("Okay."))
+        if (readbackAsked) offered(r) else { r.owner("u1", "book a table at the corner place"); r.call("c1"); advanceUntilIdle() }
+        val yes = if (readbackAsked) "send it" else "yes"
+        val whole = if (answerFirst) "$yes, and what time is it" else "what time is it, and $yes"
+        val parts = listOf(r.answerSend("a1", true, yes), r.doWork("c2", words = "what time is it")).let { if (answerFirst) it else it.reversed() }
+        if (late) { r.starts("u2"); r.stops("u2"); r.responds(*parts.toTypedArray()); r.late("u2", whole) }
+        else { r.owner("u2", whole); r.responds(*parts.toTypedArray()) }
+        advanceUntilIdle()
+        if (readbackAsked) { r.hand.sent shouldBe listOf("Dinner at 8"); r.results().toMap()["a1"] shouldBe "Sent." }
+        else { r.told.contains("yes") shouldBe true; r.results().toMap()["a1"] shouldBe "Booked for 8." }
+        r.told.count { it == "what time is it" } shouldBe 1
+        r.results().toMap()["c2"] shouldBe "It is noon."
+        r.store.s.size shouldBe 2
+        // Words are used once: the next request is only its own words.
+        r.owner("u3", "thanks"); r.call("c3"); advanceUntilIdle()
+        r.told.last() shouldBe "thanks"
+    }
+    @Test fun yesAndARequestEarlyToAQuestion() = go { oneBreath(answerFirst = true, late = false, readbackAsked = false) }
+    @Test fun yesAndARequestLateToAQuestion() = go { oneBreath(answerFirst = true, late = true, readbackAsked = false) }
+    @Test fun aRequestAndYesEarlyToAQuestion() = go { oneBreath(answerFirst = false, late = false, readbackAsked = false) }
+    @Test fun aRequestAndYesLateToAQuestion() = go { oneBreath(answerFirst = false, late = true, readbackAsked = false) }
+    @Test fun yesAndARequestEarlyToAReadback() = go { oneBreath(answerFirst = true, late = false, readbackAsked = true) }
+    @Test fun yesAndARequestLateToAReadback() = go { oneBreath(answerFirst = true, late = true, readbackAsked = true) }
+    @Test fun aRequestAndYesEarlyToAReadback() = go { oneBreath(answerFirst = false, late = false, readbackAsked = true) }
+    @Test fun aRequestAndYesLateToAReadback() = go { oneBreath(answerFirst = false, late = true, readbackAsked = true) }
+
+    /** 15 Dec walk (b): the answer to a readback whose transcript comes after the tool call never rides along with the next request. */
+    @Test fun aReadbackAnswersLateTranscriptNeverJoinsTheNextRequest() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), says("It is noon.")); offered(r)
+        r.starts("u2"); r.stops("u2"); r.answers("a1", true); r.late("u2", "yes"); advanceUntilIdle()
+        r.hand.sent shouldBe listOf("Dinner at 8")
+        r.owner("u3", "what time is it"); r.call("c2"); advanceUntilIdle()
+        r.told.last() shouldBe "what time is it"
+    }
+
+    /** A yes when nothing was asked: nothing sent, nothing handed over, and the yes never joins the next request. */
+    @Test fun aYesWhenNothingWasAskedSendsAndLeaksNothing() = go {
+        val r = Rig(this, says("It is noon."))
+        r.starts("u1"); r.stops("u1"); r.answers("a1", true); r.late("u1", "yes"); advanceUntilIdle()
+        r.results().single() shouldBe ("a1" to VoiceDesk.NOTHING_ASKED)
+        r.brainCalls shouldBe 0; r.tasks.tasks shouldBe emptyMap()
+        r.owner("u2", "what time is it"); r.call("c1"); advanceUntilIdle()
+        r.told.single() shouldBe "what time is it"
+    }
+
+    /** 15 Dec walk (c): thread 2's result came right after thread 1's question and buried it. Now it waits until the question is
+     *  answered, and a reply without a thread goes to the question at the front. */
+    @Test fun aWaitingQuestionIsNotTalkedOverAndTheReplyGoesToIt() = go {
+        val r = Rig(this, asks("Shall I book it for 8?"), says("It is noon."), says("Booked for 8."))
+        r.owner("u1", "book a table at the corner place"); r.call("c1")
+        r.owner("u2", "what time is it"); r.call("c2"); advanceTimeBy(10_000)
+        r.results() shouldBe listOf("c1" to "Shall I book it for 8?") // the time waits
+        r.owner("u3", "yes please"); r.call("c3"); advanceUntilIdle()
+        r.store.s.size shouldBe 2 // no new thread for the reply
+        r.told.last() shouldBe "yes please"
+        r.results().toMap() shouldBe mapOf("c1" to "Shall I book it for 8?", "c2" to "It is noon.", "c3" to "Booked for 8.")
+    }
+
+    /** Codex P2 (15 Dec): "Should I add that she brings wine?" said beside a waiting draft is a question: its yes goes to that thread and sends nothing. */
+    @Test fun aQuestionBesideADraftGetsItsAnswer() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), asks("Should I add that she brings wine?"), draft("FriendA", "Dinner at 8, bring wine")); offered(r)
+        r.owner("u2", "also about wine"); r.call("c2", thread = 1); advanceTimeBy(10_000) // the readback waits behind the question
+        r.results().last() shouldBe ("c2" to "Should I add that she brings wine?")
+        r.owner("u3", "yes"); r.answers("a1", true); advanceTimeBy(10_000)
+        r.hand.sent shouldBe emptyList()
+        r.told.last() shouldBe "yes"; r.store.s.size shouldBe 1
+    }
+
+    /** Codex P2 (15 Dec): a question Misura asks after a spoken yes sent the message (the after-send path) waits for its answer like any other. */
+    @Test fun aQuestionAfterASendGetsItsAnswer() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), asks("Shall I book a table too?"), says("Booked."), carriesOn = true); offered(r)
+        r.owner("u2", "send it"); r.answers("a1", true); advanceUntilIdle()
+        r.sent.any { "Shall I book a table too?" in it } shouldBe true
+        r.owner("u3", "yes"); r.answers("a2", true); advanceUntilIdle()
+        r.told.last() shouldBe "yes"
+        r.results().last() shouldBe ("a2" to "Booked.")
+    }
+
+    /** Codex P2 (15 Dec): the line drops (Wi-Fi to mobile) while Misura's question waits: the new line asks it again and the yes reaches it. */
+    @Test fun aQuestionWaitingWhenTheLineDropsIsAskedAgainAndAnswered() = go {
+        val r = Rig(this, asks("Shall I book it for 8?"), says("Booked for 8."))
+        r.owner("u1", "book a table at the corner place"); r.call("c1"); advanceUntilIdle()
+        val before = r.sent.size
+        r.reconnect(); advanceUntilIdle()
+        r.sent.drop(before).any { "Shall I book it for 8?" in it } shouldBe true
+        r.owner("u2", "yes"); r.answers("a1", true); advanceUntilIdle()
+        r.told.last() shouldBe "yes"
+        r.store.s.size shouldBe 1
+    }
+
+    /** Owner rule: a reconnect never carries a readback's approval. The new line reads it again; a yes begun before that went out sends nothing. */
+    @Test fun aReadbackIsReadAgainAfterTheLineDropsAndItsOldApprovalIsGone() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8")); offered(r)
+        val before = r.sent.size
+        r.autoVoice = false // the new line's "I'm back" is still being said
+        r.reconnect(); advanceUntilIdle()
+        r.sent.drop(before).any { "Dinner at 8" in it && VoiceDesk.READ in it } shouldBe true // read again on the new line
+        r.owner("u2", "yes"); r.answers("a1", true); advanceUntilIdle()
+        r.hand.sent shouldBe emptyList()
+        r.owner("u3", "yes"); r.answers("a2", true); advanceUntilIdle()
+        r.hand.sent shouldBe listOf("Dinner at 8")
+    }
+
+    /** Codex P2 (15 Dec): a question nobody answers stops holding other results once its minute is up; a filler on the way doesn't restart it. */
+    @Test fun anUnansweredQuestionStopsHoldingResultsAfterAMinute() = go {
+        val r = Rig(this, asks("Shall I book it for 8?"), says("It is noon."))
+        r.owner("u1", "book a table at the corner place"); r.call("c1")
+        r.owner("u2", "what time is it"); r.call("c2"); advanceTimeBy(10_000)
+        r.results().map { it.first } shouldBe listOf("c1")
+        r.link.busy shouldBe true // a result still to say keeps the line open (VoiceService closes a quiet one)
+        advanceTimeBy(30_000); r.owner("u3", "uh"); r.voiceAnswers(); advanceTimeBy(15_000)
+        r.results().map { it.first } shouldBe listOf("c1")
+        advanceTimeBy(20_000)
+        r.results().map { it.first } shouldBe listOf("c1", "c2")
+        r.link.busy shouldBe false
+    }
+
+    /** Codex P2 (15 Dec): the deadline survives a dropped line; the replayed question does not hold results for a new minute. */
+    @Test fun theQuestionsMinuteSurvivesAReconnect() = go {
+        val r = Rig(this, asks("Shall I book it for 8?"), says("It is noon."))
+        r.owner("u1", "book a table at the corner place"); r.call("c1")
+        r.owner("u2", "what time is it"); r.call("c2"); advanceTimeBy(40_000)
+        r.results().map { it.first } shouldBe listOf("c1")
+        val before = r.sent.size
+        r.reconnect(); advanceTimeBy(5_000)
+        r.sent.drop(before).any { "Shall I book it for 8?" in it } shouldBe true // asked again first
+        r.sent.drop(before).none { "It is noon." in it } shouldBe true // still waits behind it
+        advanceTimeBy(20_000) // 65 s after the question was first asked
+        r.sent.drop(before).any { "It is noon." in it } shouldBe true
+    }
+
+    /** Astra P2: Home's dismissal of the asking thread moves the queue on at once. */
+    @Test fun aQuestionDismissedOnHomeMovesTheQueueOn() = go {
+        val r = Rig(this, asks("Shall I book it for 8?"), says("It is noon."))
+        r.owner("u1", "book a table at the corner place"); r.call("c1")
+        r.owner("u2", "what time is it"); r.call("c2"); advanceTimeBy(10_000)
+        r.results().map { it.first } shouldBe listOf("c1")
+        r.agent.dismiss(r.store.s.values.first { it.say is Say.Question }.id).await(); runCurrent()
+        r.results().map { it.first } shouldBe listOf("c1", "c2")
+    }
+
+    /** Plan item 7: an answer belongs to what was at the front when the owner began. Words begun before the question was said never answer it. */
+    @Test fun aLateTranscriptNeverAnswersANewerQuestion() = go {
+        val r = Rig(this, asks("Shall I book it for 8?"))
+        r.holdAt = 1
+        r.owner("u1", "book a table at the corner place"); r.call("c1"); runCurrent()
+        r.starts("u2"); r.stops("u2"); r.voiceAnswers() // the owner said something; the voice answered it itself
+        r.hold.complete(Unit); advanceUntilIdle()
+        r.results().single() shouldBe ("c1" to "Shall I book it for 8?")
+        r.answers("a1", true); r.late("u2", "yes"); advanceUntilIdle() // a stray call about those older words
+        r.told.none { it == "yes" } shouldBe true
+        r.results().last() shouldBe ("a1" to VoiceDesk.NOTHING_ASKED)
+    }
+
+    /** A question alone, nothing behind it: it doesn't keep the line open (the question stays on the phone). */
+    @Test fun aQuestionAloneDoesNotKeepTheLineBusy() = go {
+        val r = Rig(this, asks("Shall I book it for 8?"))
+        r.owner("u1", "book a table at the corner place"); r.call("c1"); advanceUntilIdle()
+        r.results().single() shouldBe ("c1" to "Shall I book it for 8?")
+        r.link.busy shouldBe false
     }
 
     /** OpenAI's prompt and tools: the answer tool, and no "waits for an OK". */

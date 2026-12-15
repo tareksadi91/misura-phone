@@ -51,7 +51,7 @@ REVIEWED_LOG_LINES = {
     },
     # 10 Dec diagnostics: reason codes and counts only, no coordinates, no query text. 14 Dec: plus the path (fast/deep) and the search's milliseconds.
     "misura-app/app/src/main/kotlin/com/misura/phone/brain/FindPlaces.kt": {
-        "be5c40094853113de6045c21888993d31fb6921e7e733366ec783851867fe7dc",
+        "fa9106f7e8f9fd157b43496f12f04e11567aaeda5574312bc26109d95f5a0f30",
     },
     # 10 Dec diagnostics: reason codes and counts only, no coordinates, no query text.
     # Why a sent message taught no route: fixed reason codes and task kind/state enums, never a name or words (11 Dec).

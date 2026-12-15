@@ -81,15 +81,16 @@ class FindPlaces(
         val deep = (args["deep"] as? JsonPrimitive)?.content == "true"
         val distanceFirst = (args["rank"] as? JsonPrimitive)?.content == "distance"
         val t0 = System.currentTimeMillis()
+        var area = "grounded"
         val places = if (deep) grounded(token, project, query, near, at, day).also { ps ->
             // Grounding names that matched no source get their id from a quick text search (~1 s), so the model never has to re-run this ~30 s search.
             coroutineScope { ps.filter { it.placeId == null }.map { p -> async { runCatching { resolve(token, project, p, near, at) } } }.awaitAll() }
             coroutineScope { ps.filter { it.placeId != null }.map { p -> async { runCatching { details(token, project, p, day) } } }.awaitAll() }
-        } else search(token, project, query, near, at, day, distanceFirst)
+        } else search(token, project, query, near, at, day, distanceFirst).let { (ps, a) -> area = a; ps }
         if (at != null) places.forEach { p -> val la = p.lat; val ln = p.lng; if (la != null && ln != null) p.distance = meters(at.first, at.second, la, ln) }
         val ordered = if (distanceFirst) places.sortedBy { it.distance ?: Int.MAX_VALUE } else places
-        // Diagnostics (10 Dec walk): where the search ran, how many places came back, how long it took. No query text, no coordinates.
-        runCatching { android.util.Log.i("MisuraPlaces", "search near=${if (near != null) "named" else if (at != null) "phone" else "unknown"} places=${ordered.size} path=${if (deep) "deep" else "fast"} ms=${System.currentTimeMillis() - t0}") } // plain-JVM tests have no Log
+        // Diagnostics (10 Dec walk): where the search ran, the area kind and rank sent to Google, how many places came back, how long it took. No query text, no coordinates.
+        runCatching { android.util.Log.i("MisuraPlaces", "search near=${if (near != null) "named" else if (at != null) "phone" else "unknown"} places=${ordered.size} path=${if (deep) "deep" else "fast"} ms=${System.currentTimeMillis() - t0} area=$area rank=${if (distanceFirst) "distance" else "relevance"}") } // plain-JVM tests have no Log
         // The "you" dot on the places map: only a search around the phone keeps a fix; a named place or no fix drops it (NearYou).
         kotlin.coroutines.coroutineContext[com.misura.core.agent.RunningFor]?.session?.let { runCatching { com.misura.phone.hands.NearYou.keep(it, at, ordered.mapNotNull { p -> p.placeId }) } } // a dot never fails a search
         return buildJsonObject {
@@ -115,22 +116,26 @@ class FindPlaces(
 
     /**
      * One Places text search with everything a card and a recommendation need (hours, rating, price, kind, photos, reviews): no Gemini, no per-place calls.
-     * With [byDistance] Google ranks by distance from the bias circle (the model asks for it on "nearest"); otherwise by relevance.
-     * Around the phone it first looks only inside a walk-sized box (a 20 km bias with relevance filled all 10 slots with popular places across town);
-     * an empty box (sparse country) is searched once more with the wide bias. A named place keeps the wide bias.
+     * With [byDistance] Google ranks by distance from the centre of a bias circle (the model asks for it on "nearest"); otherwise by relevance.
+     * Around the phone a relevance search first looks only inside a walk-sized box (a 20 km bias with relevance filled all 10 slots with popular
+     * places across town); a distance search uses a walk-sized circle on the phone instead, since DISTANCE needs a centre (15 Dec live calls: with
+     * only the box "nearest" came back 1.3-1.8 km away, unordered; box + bias together is a 400). An empty first answer (sparse country) is searched
+     * once more with the wide bias. A named place keeps the wide bias. Returns the places and the area kind used (box|circle|wide|named|none).
      */
-    private suspend fun search(token: String, project: String, query: String, near: String?, at: Pair<Double, Double>?, day: String, byDistance: Boolean): List<Place> {
-        suspend fun once(box: Boolean): List<Place> {
+    private suspend fun search(token: String, project: String, query: String, near: String?, at: Pair<Double, Double>?, day: String, byDistance: Boolean): Pair<List<Place>, String> {
+        suspend fun once(area: String): List<Place> {
             val body = buildJsonObject {
                 put("textQuery", query + (near?.let { " $it" } ?: "")); put("pageSize", 10)
                 if (byDistance) put("rankPreference", "DISTANCE")
                 at?.let { (lat, lng) ->
-                    if (box) putJsonObject("locationRestriction") { putJsonObject("rectangle") {
+                    if (area == "box") putJsonObject("locationRestriction") { putJsonObject("rectangle") {
                         val dLat = WALK_BOX_M / 111_320.0; val dLng = WALK_BOX_M / (111_320.0 * Math.cos(Math.toRadians(lat)).coerceAtLeast(0.01))
                         putJsonObject("low") { put("latitude", lat - dLat); put("longitude", lng - dLng) }
                         putJsonObject("high") { put("latitude", lat + dLat); put("longitude", lng + dLng) }
                     } }
-                    else putJsonObject("locationBias") { putJsonObject("circle") { putJsonObject("center") { put("latitude", lat); put("longitude", lng) }; put("radius", 20_000.0) } }
+                    else putJsonObject("locationBias") { putJsonObject("circle") {
+                        putJsonObject("center") { put("latitude", lat); put("longitude", lng) }; put("radius", if (area == "circle") WALK_BOX_M else 20_000.0)
+                    } }
                 }
             }
             val (code, text) = http("POST", "$placesBase/places:searchText", googleHeaders(token, project) + ("X-Goog-FieldMask" to
@@ -143,7 +148,10 @@ class FindPlaces(
                 Place(name, null, null, o.str("id"), o.str("googleMapsUri")).also { fill(it, o, day) }
             }.take(10)
         }
-        return if (near == null && at != null) once(box = true).ifEmpty { once(box = false) } else once(box = false)
+        if (near != null) return once("named") to "named"
+        if (at == null) return once("none") to "none"
+        val first = if (byDistance) "circle" else "box"
+        return once(first).let { if (it.isNotEmpty()) it to first else once("wide") to "wide" }
     }
 
     private suspend fun grounded(token: String, project: String, query: String, near: String?, at: Pair<Double, Double>?, day: String): List<Place> {
@@ -255,7 +263,7 @@ class FindPlaces(
     }
 
     private companion object {
-        /** Half-width of the box a near-me search stays in: a walk, not the city (15 Dec review). */
+        /** Half-width of the box a near-me search stays in, and the radius of the circle a nearest search ranks from: a walk, not the city (15 Dec review). */
         const val WALK_BOX_M = 3_000.0
         /** Index + 1 = the €-count we show; FREE and UNSPECIFIED show no price. */
         val HERE_WORDS = setOf("here", "right here", "me", "nearby", "location", "current location", "my location", "my current location", "where i am")

@@ -277,6 +277,21 @@ class FindPlacesTest {
         }
     }
 
+    // 15 Dec, live Places calls: DISTANCE with only a rectangle ranked from nothing usable ("nearest" pharmacy/coffee/ATM came back 1.3-1.8 km
+    // away, unordered, while the true nearest were 0-122 m). DISTANCE needs a centre: a walk-sized bias circle on the phone, never the rectangle.
+    @Test fun nearestNearMeRanksByDistanceFromACircleOnThePhoneNotTheBox() = runBlocking<Unit> {
+        TinyHttp { fast(hit("near", "Near", 48.1380, 11.575)) }.use { http ->
+            tool(http) { munich }.run(args("query" to "pharmacy", "rank" to "distance"))
+            val body = http.searchBody()
+            body["rankPreference"]!!.jsonPrimitive.content shouldBe "DISTANCE"
+            body["locationRestriction"] shouldBe null // rectangle + bias is a 400, and a rectangle alone gives DISTANCE no centre
+            val circle = body["locationBias"]!!.jsonObject["circle"]!!.jsonObject
+            circle["center"]!!.jsonObject["latitude"]!!.jsonPrimitive.content.toDouble() shouldBe munich.first
+            circle["center"]!!.jsonObject["longitude"]!!.jsonPrimitive.content.toDouble() shouldBe munich.second
+            circle["radius"]!!.jsonPrimitive.content.toDouble() shouldBe 3000.0
+        }
+    }
+
     @Test fun namedPlaceGoesIntoTheQueryAndDropsTheBias() = runBlocking<Unit> {
         TinyHttp { fast(hit("a", "Alpha", 52.5, 13.4)) }.use { http ->
             val r = tool(http) { munich }.run(args("query" to "coffee", "near" to "Kreuzberg")).places().single()

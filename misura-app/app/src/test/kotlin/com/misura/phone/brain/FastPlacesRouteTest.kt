@@ -72,7 +72,15 @@ class FastPlacesRouteTest {
 
             // One Places call, no Gemini; ranked by distance.
             http.requests.map { it.path } shouldBe listOf("/v1/places:searchText")
-            Json.parseToJsonElement(http.requests.single().body).jsonObject["rankPreference"]!!.jsonPrimitive.content shouldBe "DISTANCE"
+            val sent = Json.parseToJsonElement(http.requests.single().body).jsonObject
+            sent["rankPreference"]!!.jsonPrimitive.content shouldBe "DISTANCE"
+            // 15 Dec live calls: DISTANCE inside a rectangle had no centre ("nearest" came back 1.3-1.8 km away). It ranks from a circle on the phone.
+            sent["locationRestriction"] shouldBe null
+            sent["locationBias"]!!.jsonObject["circle"]!!.jsonObject.let { c ->
+                c["center"]!!.jsonObject["latitude"]!!.jsonPrimitive.content.toDouble() shouldBe 48.0
+                c["center"]!!.jsonObject["longitude"]!!.jsonPrimitive.content.toDouble() shouldBe 11.5
+                c["radius"]!!.jsonPrimitive.content.toDouble() shouldBe 3000.0
+            }
             // The model reads the review texts in the call right after find_places.
             seen[1].toString() shouldContain "Best flat white in town"
 

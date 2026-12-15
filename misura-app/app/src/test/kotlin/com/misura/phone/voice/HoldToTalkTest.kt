@@ -49,4 +49,19 @@ class HoldToTalkTest {
         field = "typed, not sent"; talk.cancel()
         assertEquals("typed, not sent", field); assertEquals(emptyList<String>(), asked)
     }
+    @Test fun lockingThePhoneAfterLettingGoStillAsks() {
+        talk.down(); talk.up(); talk.cancel() // released, the transcriber still working, then the screen goes off
+        v.final!!("directions to Stachus")
+        assertEquals(listOf("directions to Stachus"), asked)
+    }
+
+    @Test fun pressingAgainBeforeTheLastAnswerArrivesStartsNoExtraRecorder() {
+        talk.down(); talk.up(); val first = v.final!!      // first press still being transcribed
+        talk.down(); assertEquals(2, v.starts)            // second press listening
+        first("directions to Stachus")                    // the first answer arrives late
+        assertEquals(2, v.starts)                          // no third recorder left running
+        assertEquals(listOf("directions to Stachus"), asked)
+        talk.up(); v.final!!("and Sendlinger Tor")
+        assertEquals(listOf("directions to Stachus", "and Sendlinger Tor"), asked); assertEquals(false, listening)
+    }
 }

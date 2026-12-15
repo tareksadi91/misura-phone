@@ -99,18 +99,23 @@ class HoldToTalk(private val voice: Voice, private val onWords: (String) -> Unit
     private var listening = false
     private var heard = ""
 
-    fun down() { held = true; dropped = false; heard = ""; listen() }
+    private var press = 0
+    fun down() { press++; held = true; dropped = false; heard = ""; listen() }
     fun up() { held = false; if (listening) voice.stop() else finish() }
-    /** The screen went away mid-hold: nothing heard is asked or approved. Does nothing when no hold is running. */
+    /** The screen went away mid-hold: nothing heard is asked or approved. Does nothing when no hold is running: words already let go of
+     *  (the transcriber still working when the phone locks) still go out. */
     fun cancel() {
-        if (!held && !listening) return
+        if (!held) return
         held = false; dropped = true
         if (listening) voice.stop() else drop()
     }
 
     private var dropped = false
     private fun listen() {
+        val mine = press
         set(voice.start({ if (!dropped) onWords("$heard $it".trim()) }) { said ->
+            // An earlier press answering after a new one began: its words are their own ask, and it never listens again (no second recorder).
+            if (mine != press) { if (said != null) onSubmit(said); return@start }
             if (dropped) return@start drop()
             if (said != null) heard = "$heard $said".trim()
             when {

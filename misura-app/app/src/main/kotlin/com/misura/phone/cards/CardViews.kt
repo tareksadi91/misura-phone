@@ -66,6 +66,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -265,11 +266,16 @@ fun fieldSurface(shape: Shape, focused: Boolean = false): Modifier = if (Looks.n
     else Modifier.background(M.sunk, shape)
         .border(if (focused) 2.dp else 1.dp, if (focused) Color(0xFFAAA49B) else Color(0xFF4C4640), shape)
 
-/** A round button in the field's style, beside a field in the same row (Notes' pencil): [width] wide, fills the row's height, 48 dp at least. */
+/**
+ * A round button in the field's style, beside a field in the same row (Notes' pencil, the editor's format buttons): 52 dp wide, 48 dp tall at least.
+ * [on] makes it a toggle: filled in the text colour when on (draw the icon in ink then), TalkBack "on" / "off"; null = a plain button.
+ */
 @Composable
-fun FieldButton(label: String, modifier: Modifier = Modifier, onClick: () -> Unit, icon: @Composable () -> Unit) {
-    Box(modifier.width(52.dp).heightIn(min = 48.dp).clip(RoundedCornerShape(50)).then(fieldSurface(RoundedCornerShape(50)))
-        .clickable(role = Role.Button, onClickLabel = label, onClick = onClick).semantics { contentDescription = label }, contentAlignment = Alignment.Center) { icon() }
+fun FieldButton(label: String, modifier: Modifier = Modifier, on: Boolean? = null, onClick: () -> Unit, icon: @Composable () -> Unit) {
+    val shape = RoundedCornerShape(50)
+    Box(modifier.width(52.dp).heightIn(min = 48.dp).clip(shape).then(if (on == true) Modifier.background(M.text, shape) else fieldSurface(shape))
+        .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+        .semantics { contentDescription = label; on?.let { stateDescription = if (it) "on" else "off" } }, contentAlignment = Alignment.Center) { icon() }
 }
 
 @Composable

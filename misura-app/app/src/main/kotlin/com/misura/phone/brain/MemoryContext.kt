@@ -27,7 +27,7 @@ private fun refSource(path: String) = if (path.startsWith(NOTE_PREFIX) || path.s
 
 /** Every note and reference file as one searchable list; a note's source is `note:<id>`. An unreadable notebook counts as no notes. */
 private fun docs(notebook: Notebook, refs: References, now: Long): List<MemDoc> =
-    notebook.all().orEmpty().map { MemDoc(NOTE_PREFIX + it.id, it.project.orEmpty(), it.text, ageWords(it.edited, now), note = true) } +
+    notebook.all().orEmpty().map { MemDoc(NOTE_PREFIX + it.id, it.project.orEmpty(), it.spoken, ageWords(it.edited, now), note = true) } +
         refs.files().map { MemDoc(refSource(it.path), it.path.substringAfterLast('/').removeSuffix(".md"), it.text, refs.ageOf(it) ?: UNKNOWN_AGE) }
 
 private fun oneLine(s: String) = s.replace(Regex("\\s+"), " ").trim()
@@ -91,7 +91,7 @@ class RecallTool(private val notebook: Notebook, private val refs: References, p
             if (path.startsWith(NOTE_PREFIX)) {
                 // A note id first; a reference file that merely has such a name is read as the file it is.
                 notebook.all()?.firstOrNull { NOTE_PREFIX + it.id == path }?.let { n ->
-                    return buildJsonObject { put("path", path); put("age", ageWords(n.edited, now)); put("text", n.text) }
+                    return buildJsonObject { put("path", path); put("age", ageWords(n.edited, now)); put("text", n.spoken) }
                 }
             }
             val files = refs.files()

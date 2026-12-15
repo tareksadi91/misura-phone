@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.misura.core.agent.*
 import com.misura.phone.store.StorageCipher
+import com.misura.phone.store.putSecret
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -184,6 +185,29 @@ class MemoryContextTest {
         assertEquals(1, ownerArgs.size); assertEquals(1, asked.size)
         (ownerArgs + asked).forEach { c -> (c.system + c.turns).let { assertFalse(it.contains("MEMORY_CONTEXT_MARK")); assertFalse(it.contains("NOTE_CONTEXT_MARK")); assertFalse(it.contains("Matching excerpts")) } }
         assertTrue(notebook.all()!!.any { it.text == "Kayak trip in June" })
+    }
+
+    /** A note written in the editor is stored as Markdown; the agent (context, recall by query and by path) reads plain words, checkboxes as "to do:" / "done:". */
+    @Test fun recallAndContextReadAFormattedNoteAsPlainWords() = runTest {
+        val r = refs(mapOf("other.md" to "# Other\nnothing here"))
+        val md = Note("n1", now, now, "Harbor list\n- [ ] call **Ana** about the kayak\n- [x] book the *harbor* slot", "typed", fmt = NOTE_MD)
+        notePrefs.putSecret(NOTEBOOK_KEY, Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(Note.serializer()), listOf(md)), cipher)
+        val plain = "Harbor list\nto do: call Ana about the kayak\ndone: book the harbor slot"
+        val store = Store(); val systems = mutableListOf<String>(); var main = 0
+        val brain = object : Brain { override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
+            systems += system
+            return when (main++) {
+                0 -> BrainReply.Calls(buildJsonObject { put("role", "model") }, listOf(ToolCall(null, "recall", buildJsonObject { put("query", "harbor kayak") })))
+                1 -> BrainReply.Calls(buildJsonObject { put("role", "model") }, listOf(ToolCall(null, "recall", buildJsonObject { put("path", "note:n1") })))
+                else -> answer("ok")
+            }
+        } }
+        val agent = Agent(store, brain, listOf(RecallTool(notebook, r, { now })), { now }, this, context = { memoryContext(it, notebook, r, now) })
+        val id = agent.start("what is on my harbor kayak list", TurnOrigin.OWNER); advanceUntilIdle()
+        val seen = store.turns(id).joinToString { it.content.toString() } + systems.joinToString()
+        assertTrue(seen, seen.contains("to do: call Ana about the kayak"))
+        assertTrue(seen, store.turns(id).joinToString { it.content.toString() }.contains(Json.encodeToString(kotlinx.serialization.json.JsonPrimitive.serializer(), kotlinx.serialization.json.JsonPrimitive(plain)).trim('"')))
+        listOf("**", "*harbor*", "[ ]", "[x]").forEach { assertFalse(it, seen.contains(it)) }
     }
 
     @Test fun aThrowingContextDoesNotStopTheTurn() = runTest {

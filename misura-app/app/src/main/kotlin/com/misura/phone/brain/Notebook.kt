@@ -29,8 +29,8 @@ private const val DUPLICATE_WINDOW_MS = 2 * 60_000L
 private const val PROJECT_MAX = 80
 private const val FIND_MAX = 20
 
-/** [origin] is "voice" or "typed": how the owner's words reached Misura. */
-@Serializable data class Note(val id: String, val created: Long, val edited: Long, val text: String, val origin: String, val project: String? = null)
+/** [origin] is "voice" or "typed": how the owner's words reached Misura. [fmt] = [NOTE_MD] when [text] is Markdown from the editor; null = plain text, shown as stored. */
+@Serializable data class Note(val id: String, val created: Long, val edited: Long, val text: String, val origin: String, val project: String? = null, val fmt: String? = null)
 
 /**
  * The owner's notebook: what they asked Misura to keep ("make a note of that idea"). One encrypted JSON list in the "brain" prefs, written only
@@ -65,15 +65,15 @@ class Notebook(private val prefs: SharedPreferences, private val clock: () -> Lo
 
     private fun save(notes: List<Note>) = prefs.putSecret(NOTEBOOK_KEY, json.encodeToString(list, notes), cipher).also { if (it) confirmed = notes }
 
-    /** The saved note, or the one already saved from the same words within 2 minutes (a retried or repeated save); null = not saved. */
-    suspend fun add(text: String, origin: String, project: String?): Note? = lock.withLock { synchronized(state) { addLocked(text, origin, project) } }
+    /** The saved note, or the one already saved from the same words within 2 minutes (a retried or repeated save); null = not saved. [markdown] = the editor's words (marked [NOTE_MD]); the voice tool writes plain. */
+    suspend fun add(text: String, origin: String, project: String?, markdown: Boolean = false): Note? = lock.withLock { synchronized(state) { addLocked(text, origin, project, markdown) } }
 
-    private fun addLocked(text: String, origin: String, project: String?): Note? {
+    private fun addLocked(text: String, origin: String, project: String?, markdown: Boolean): Note? {
         val notes = all() ?: return null
         val now = clock()
         val words = text.trim()
         notes.firstOrNull { now - it.created < DUPLICATE_WINDOW_MS && it.text.trim().equals(words, ignoreCase = true) }?.let { return it }
-        val note = Note(UUID.randomUUID().toString(), now, now, words, origin, project?.trim()?.takeIf { it.isNotEmpty() })
+        val note = Note(UUID.randomUUID().toString(), now, now, words, origin, project?.trim()?.takeIf { it.isNotEmpty() }, if (markdown) NOTE_MD else null)
         return if (save(notes + note)) note else null
     }
 
@@ -81,21 +81,22 @@ class Notebook(private val prefs: SharedPreferences, private val clock: () -> Lo
     enum class Edited { SAVED, FORKED }
 
     /**
-     * Saves an editor's words over note [id] only if it still says [expected] (what the editor opened with), checked under the same lock as the write.
+     * Saves an editor's words (Markdown, marked [NOTE_MD]) over note [id] only if it still says [expected] (what the editor opened with), checked under the same lock as the write.
      * Changed or deleted meanwhile: nothing is overwritten, the words are kept as a new typed note ([Edited.FORKED]). null = not saved.
      */
     suspend fun editOrFork(id: String, expected: String, text: String): Edited? = lock.withLock { synchronized(state) {
         val notes = all() ?: return@synchronized null
         val cur = notes.firstOrNull { it.id == id }
         if (cur != null && cur.text.trim() == expected.trim()) {
-            if (save(notes.map { if (it.id == id) it.copy(text = text.trim(), edited = clock()) else it })) Edited.SAVED else null
-        } else addLocked(text, "typed", null)?.let { Edited.FORKED }
+            if (save(notes.map { if (it.id == id) it.copy(text = text.trim(), edited = clock(), fmt = NOTE_MD) else it })) Edited.SAVED else null
+        } else addLocked(text, "typed", null, markdown = true)?.let { Edited.FORKED }
     } }
 
+    /** The voice tool's edit: plain words, so the note is plain again (its formatting is gone; its words are never read as Markdown). */
     suspend fun edit(id: String, text: String): Boolean = lock.withLock { synchronized(state) {
         val notes = all() ?: return@synchronized false
         if (notes.none { it.id == id }) return@synchronized false
-        save(notes.map { if (it.id == id) it.copy(text = text.trim(), edited = clock()) else it })
+        save(notes.map { if (it.id == id) it.copy(text = text.trim(), edited = clock(), fmt = null) else it })
     } }
 
     suspend fun delete(id: String): Boolean = lock.withLock { synchronized(state) {
@@ -108,10 +109,10 @@ class Notebook(private val prefs: SharedPreferences, private val clock: () -> Lo
     fun find(query: String): List<Note> = all().orEmpty().matching(query)
 }
 
-/** The notes whose text or project contains [query] (blank = all), newest first: one rule for the tool's find and the Notes screen's search. */
+/** The notes whose words (as shown: no Markdown) or project contain [query] (blank = all), newest first: one rule for the tool's find and the Notes screen's search. */
 fun List<Note>.matching(query: String): List<Note> {
     val q = query.trim()
-    return filter { q.isEmpty() || it.text.contains(q, ignoreCase = true) || it.project?.contains(q, ignoreCase = true) == true }.sortedByDescending { it.created }
+    return filter { q.isEmpty() || it.shown.contains(q, ignoreCase = true) || it.project?.contains(q, ignoreCase = true) == true }.sortedByDescending { it.created }
 }
 
 /**
@@ -157,7 +158,7 @@ class NoteTool(private val notebook: Notebook) : Tool {
             }
             "find" -> buildJsonObject {
                 put("notes", buildJsonArray { notebook.find(args.s("query").orEmpty()).take(FIND_MAX).forEach { n ->
-                    add(buildJsonObject { put("id", n.id); put("text", n.text); n.project?.let { put("project", it) } }) } })
+                    add(buildJsonObject { put("id", n.id); put("text", n.spoken); n.project?.let { put("project", it) } }) } })
             }
             "edit" -> {
                 val id = args.s("id") ?: return error("note edit needs the id")

@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.misura.core.agent.*
 import com.misura.phone.store.StorageCipher
+import com.misura.phone.store.putSecret
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -153,6 +154,20 @@ class NoteToolTest {
         assertTrue(store(r, id).contains("Three check-in questions"))
     }
     private suspend fun store(r: Rig, id: String) = r.store.turns(id).toString()
+
+    /** find through the Agent reads a formatted note as plain words; a voice edit of it is plain again (no marker), so its words are never read as Markdown. */
+    @Test fun findReadsAFormattedNotePlainAndAVoiceEditMakesItPlain() = runTest {
+        val md = Note("n1", now, now, "- [ ] buy **oat** milk", "typed", fmt = NOTE_MD)
+        prefs.putSecret(NOTEBOOK_KEY, Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(Note.serializer()), listOf(md)), cipher)
+        val r = Rig(script = { turns -> if (lastIsResponse(turns)) say("Found.") else calls("note", noteArgs("find", query = "oat milk")) })
+        val id = r.agent(this).start("what was the milk note", TurnOrigin.OWNER); advanceUntilIdle()
+        val seen = store(r, id)
+        assertTrue(seen, seen.contains("to do: buy oat milk")); assertFalse(seen, seen.contains("**"))
+        val edit = Rig(script = { turns -> if (lastIsResponse(turns)) say("Done.") else calls("note", noteArgs("edit", "buy 2 * oat milk", id = "n1")) })
+        edit.agent(this).start("make it two oat milks", TurnOrigin.OWNER); advanceUntilIdle()
+        val n = notebook.all()!!.single()
+        assertEquals("buy 2 * oat milk", n.text); assertNull(n.fmt); assertEquals("buy 2 * oat milk", n.shown)
+    }
 
     @Test fun editAndDeleteById() = runTest {
         val n = notebook.add("Pricing idea", "typed", null)!!

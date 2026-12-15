@@ -4,6 +4,34 @@ import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import com.misura.phone.brain.LineKind
+import com.misura.phone.brain.Mark
+import com.misura.phone.brain.NOTE_ITALIC
+import com.misura.phone.brain.fromMarkdown
+import com.misura.phone.brain.lineKind
+import com.misura.phone.brain.plainLength
+import com.misura.phone.brain.shown
+import com.misura.phone.brain.toMarkdown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Alignment
@@ -13,8 +41,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -181,10 +207,10 @@ fun NotesPane(nav: Nav, onNav: (Nav) -> Unit, onHome: () -> Unit, notebook: Note
             val note = notes?.firstOrNull { it.id == top.id }
             // The note is gone (deleted on the phone, or the list could not be read): back to the list rather than an empty editor.
             LaunchedEffect(loaded, note == null) { if (loaded && note == null) back() }
-            if (note != null) NoteEditor(remember(top) { editing.begin(note.id, note.text) }, editing, onBack = ::back)
+            if (note != null) NoteEditor(remember(top) { editing.begin(note) }, editing, onBack = ::back)
         } else if (top == Screen.NewNote) {
             // Typed by hand: origin "typed", no project.
-            NoteEditor(remember(top) { editing.begin(null, "") }, editing, onBack = ::back)
+            NoteEditor(remember(top) { editing.begin(null) }, editing, onBack = ::back)
         } else {
             NavLine("Home", "Notes", 0, onBack = ::back, onSteps = {}, Modifier.padding(horizontal = M.gutter - M.m), title = true)
             if (loaded) NotesList(notes, query, status?.let { referencesLine(it, now) }, line ?: editing.notice, now, zone, locale,
@@ -219,7 +245,7 @@ fun NotesList(notes: List<Note>?, query: String, references: String?, note: Stri
             Text(groupLabel(g.label), style = groupName,
                 modifier = Modifier.padding(top = 14.u, bottom = 5.u).semantics { heading() })
             inGroup.forEach { n -> androidx.compose.runtime.key(n.id) {
-                TaskLine(n.text, maxLines = 2, action = "Delete", onRemove = { onRemove(n) }, detail = noteDetail(n, now, zone, locale)) { onOpen(n) }
+                TaskLine(n.shown, maxLines = 2, action = "Delete", onRemove = { onRemove(n) }, detail = noteDetail(n, now, zone, locale)) { onOpen(n) }
             } }
         } }
         note?.let { Text(it, style = ST.step, color = M.text2, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(vertical = 12.dp)) }
@@ -232,13 +258,17 @@ fun NotesList(notes: List<Note>?, query: String, references: String?, note: Stri
 /**
  * The full-screen editor for one note, new or open: it draws [session] and forwards. Done, "‹ Notes" and the system Back all ask [editing] to leave; Delete asks it to
  * delete. Nothing is saved from here and nothing when this screen is torn down (rotation); a problem comes back as [NoteEditing.Session.message] and keeps the words.
+ * Formatting (PR B): the words show with their list glyphs and styles, never a Markdown symbol; [NoteText] holds them, the session gets them as Markdown.
  */
 @Composable
 fun NoteEditor(session: NoteEditing.Session, editing: NoteEditing, onBack: () -> Unit) {
-    var field by remember(session.token) { mutableStateOf(session.text.let { TextFieldValue(it, TextRange(it.length)) }) }
+    val note = remember(session.token) { NoteText(fromMarkdown(session.text)) }
     val busy = session.state != NoteEditing.State.OPEN
+    val locked by rememberUpdatedState(busy)   // read by the long-lived tap handler
     LaunchedEffect(session.state) { if (session.state == NoteEditing.State.DONE && session.goBack) onBack() }
-    val length = field.text.trim().length
+    // Every change of words or styles reaches the session as Markdown (the one save path reads it there).
+    LaunchedEffect(note) { snapshotFlow { toMarkdown(note.doc()) }.collect { md -> if (md != session.text) editing.type(session, md) } }
+    val length = fromMarkdown(session.text).plainLength()
     val over = session.over
     val existing = session.id != null
     fun finish() = editing.leave(session, explicit = true)
@@ -246,14 +276,36 @@ fun NoteEditor(session: NoteEditing.Session, editing: NoteEditing, onBack: () ->
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(Unit) { runCatching { focus.requestFocus(); keyboard?.show() } }
+    var layout by remember { mutableStateOf<() -> TextLayoutResult?>({ null }) }
+    val boxes = note.boxes()
+    val slop = with(LocalDensity.current) { 12.dp.toPx() }
     Column(Modifier.fillMaxSize()) {
         NavLine("Notes", if (existing) "Delete" else "typed · now", 0, onBack = { finish() }, onSteps = {}, Modifier.padding(horizontal = M.gutter - M.m),
             onWords = if (existing) ({ editing.delete(session) }) else null)
         // The words fill the screen and scroll inside it; locked while a save is out.
         Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = M.gutter - M.m, vertical = 8.dp)) {
-            if (field.text.isEmpty()) Text(NOTE_PLACEHOLDER, style = ST.said, color = M.text2)
-            BasicTextField(field, { if (!busy) { field = it; editing.type(session, it.text) } }, textStyle = ST.said, cursorBrush = SolidColor(M.orange),
-                modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Note text" })
+            if (note.state.text.isEmpty()) Text(NOTE_PLACEHOLDER, style = ST.said, color = M.text2)
+            BasicTextField(note.state, readOnly = busy, inputTransformation = note.input, outputTransformation = note.output, textStyle = ST.said, cursorBrush = SolidColor(M.orange),
+                onTextLayout = { get -> layout = get },
+                modifier = Modifier.fillMaxWidth().focusRequester(focus)
+                    // A tap on a checkbox's glyph ticks it (before the field places the cursor there).
+                    .pointerInput(note) { awaitEachGesture {
+                        val down = awaitFirstDown(pass = PointerEventPass.Initial)
+                        val line = boxAt(layout(), note.state.text, down.position, slop) ?: return@awaitEachGesture
+                        down.consume()
+                        waitForUpOrCancellation(PointerEventPass.Initial)?.let { it.consume(); if (!locked) note.tick(line) }
+                    } }
+                    // Undo and redo are the editor's own (words and styles together); the field's own undo is never reached.
+                    .onPreviewKeyEvent { e ->
+                        val redo = e.isCtrlPressed && (e.key == Key.Y || e.key == Key.Z && e.isShiftPressed)
+                        val undo = e.isCtrlPressed && e.key == Key.Z && !e.isShiftPressed
+                        if (e.type == KeyEventType.KeyDown && !busy) { if (undo) note.undo(); if (redo) note.redo() }
+                        undo || redo
+                    }
+                    .semantics {
+                        contentDescription = "Note text"
+                        customActions = boxes.map { (ls, ticked, words) -> CustomAccessibilityAction((if (ticked) "Uncheck: " else "Check: ") + words) { if (!busy) note.tick(ls); !busy } }
+                    })
         }
         val say = if (over) "$length characters, over the $NOTE_MAX limit. Shorten it." else session.message
         Row(Modifier.fillMaxWidth().padding(horizontal = M.gutter - M.m), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -261,13 +313,35 @@ fun NoteEditor(session: NoteEditing.Session, editing: NoteEditing, onBack: () ->
             else Spacer(Modifier.weight(1f))
             if (say == null && length > COUNT_FROM) Text("$length / $NOTE_MAX", style = ST.date, modifier = Modifier.padding(start = 12.dp))
         }
-        // Rides on the keyboard (Home's column insets); the left is for the format buttons (PR B).
-        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = M.gutter - M.m), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+        // Rides on the keyboard (Home's column insets): the format buttons, then Done.
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = M.gutter - M.m), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            FormatButton("Bold", "B", note.on(Mark.BOLD), ST.step.copy(fontWeight = FontWeight.Bold)) { if (!busy) note.toggle(Mark.BOLD) }
+            if (NOTE_ITALIC) FormatButton("Italic", "I", note.on(Mark.ITALIC), ST.step.copy(fontStyle = FontStyle.Italic)) { if (!busy) note.toggle(Mark.ITALIC) }
+            FormatButton("Bullet list", "•", null, ST.step) { if (!busy) note.list(LineKind.BULLET) }
+            FormatButton("Checkbox list", "☐", null, ST.step) { if (!busy) note.list(LineKind.BOX) }
+            Spacer(Modifier.weight(1f))
             MButton("Done", Kind.Commit, enabled = !over && !busy, compact = true) { finish() }
         }
     }
 }
 
+/** One round format button (the pencil's component); [on] = a toggle's state (filled when on, TalkBack "on" / "off"), null = an action. */
+@Composable
+private fun FormatButton(label: String, glyph: String, on: Boolean?, style: androidx.compose.ui.text.TextStyle, onClick: () -> Unit) =
+    com.misura.phone.cards.FieldButton(label, on = on, onClick = onClick) { Text(glyph, style = style, color = if (on == true) M.ink else M.text) }
+
+/** The checkbox line whose glyph is at [at] (with [slop] to its left for a finger, never into the words), as its start; null = not on a box. */
+private fun boxAt(layout: TextLayoutResult?, text: CharSequence, at: Offset, slop: Float): Int? {
+    layout ?: return null
+    if (text.isEmpty()) return null
+    val offset = layout.getOffsetForPosition(at).coerceIn(0, text.length)
+    val ls = if (offset <= 0) 0 else text.lastIndexOf('\n', offset - 1) + 1
+    val kind = lineKind(text.subSequence(ls, text.indexOf('\n', ls).let { if (it < 0) text.length else it }))
+    if (kind != LineKind.BOX && kind != LineKind.TICKED) return null
+    if (layout.getLineForVerticalPosition(at.y) != layout.getLineForOffset(ls)) return null
+    val box = layout.getBoundingBox(ls)
+    return ls.takeIf { at.x >= box.left - slop && at.x <= box.right }
+}
 
 /** The quiet "N / 400" shows only past this many characters. */
 private const val COUNT_FROM = 300

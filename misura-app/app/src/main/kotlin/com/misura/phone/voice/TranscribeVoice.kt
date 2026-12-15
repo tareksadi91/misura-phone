@@ -88,7 +88,7 @@ class TranscribeVoice(private val activity: Activity, private val key: () -> Str
         const val CHUNK = RATE / 10 * 2 // 100 ms of 16-bit mono
         const val MIN_BYTES = RATE * 2 * 3 / 10 // a press shorter than 0.3 s is a tap, not words
         // calibration: chunk loudness in dB below full scale for a quiet room and a clear voice at arm's length (see the MisuraVoice log line).
-        const val QUIET_DB = -55f; const val LOUD_DB = -25f
+        const val QUIET_DB = -55f; const val LOUD_DB = -30f // 15 Dec walk: speech peaked -28..-31 dBFS
         private val HTTP by lazy { OkHttpClient.Builder().callTimeout(30, TimeUnit.SECONDS).build() }
 
         fun dbfs(pcm: ByteArray, n: Int): Float {

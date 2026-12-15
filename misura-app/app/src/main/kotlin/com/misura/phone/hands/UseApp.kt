@@ -567,6 +567,22 @@ class UseApp(
     ) {
         var resumed = use != null
         var keep: Parked? = null // set on the two exits that keep the screen open
+        /**
+         * A message send (the goal draft_message's fallback writes: send exactly "<text>" to <who>; walk 15 Dec): it ends only at the commit
+         * gate's stop (the message card) or as a failure, never with done. Read from the goal in this one place, like the step's label.
+         * [committed]: a send the user already said yes to went through (the run after an old question card), so done is right again.
+         */
+        val sends = thing == null && SEND_GOAL.find(goalIn) != null
+        var committed = false
+        fun mustStop() = sends && !committed
+        /** How the run ended, for the end line (reason tags only): set where the result alone can't tell. */
+        var ended: String? = null
+        /** A gate refusal: logged by its tag only, never the screen's words. */
+        fun refused(tag: String, why: String): String { log("use_app $pkg: gate-refused:$tag"); return why }
+        /** Queued steps dropped: the reason tag only. */
+        fun dropQueue(tag: String) { if (queue.isNotEmpty()) { log("use_app $pkg: steps dropped why=$tag left=${queue.size}"); queue.clear() } }
+        /** Out of steps or out of time. */
+        fun outOf(first: String) = gaveUp(first).also { ended = "budget" }
         fun norm(x: String) = x.lowercase().trim().replace(Regex("\\s+"), " ")
         val did = (use?.did.orEmpty() + listOfNotNull(use?.let { if (it.ask) "${it.did.size + 1}. the user was asked and answered; the screen is still open where you stopped" else "1. the app is still open on the page where the things were recorded" })).toMutableList()
         var told = 0
@@ -720,9 +736,15 @@ class UseApp(
         // Steps (speed, 22 Nov): the rest of a steps call, run as rounds without a model call. Bound to what the model knew when it
         // planned them ([plannedWith] = words heard then); any stop clears them and the model sees the screen there (Codex audit).
         val queue = ArrayDeque<JsonObject>(); var plannedWith = 0; var stepNo = 0; var stepsTotal = 0; var modelRounds = 0; var lateNudged = false
-        fun stopSteps(why: String) { if (queue.isNotEmpty()) { did += "${did.size + 1}. steps stopped before step ${stepNo + 1} of $stepsTotal: $why; the remaining ${queue.size} were not run"; queue.clear() } }
+        fun stopSteps(why: String) { if (queue.isNotEmpty()) { log("use_app $pkg: steps dropped why=${stepTag(why)} left=${queue.size}"); did += "${did.size + 1}. steps stopped before step ${stepNo + 1} of $stepsTotal: $why; the remaining ${queue.size} were not run"; queue.clear() } }
 
-        suspend fun go(): JsonObject {
+        /** The run, then one end line: reason and goal kind, never words (walk 15 Dec: six runs, no line said how each ended). */
+        suspend fun go(): JsonObject = play().also { r ->
+            val reason = ended ?: when { "prepared" in r || "askUser" in r -> "gate-stop"; "result" in r -> "done"; else -> "error" }
+            log("use_app $pkg: end reason=$reason goal=${if (sends) "send" else "other"}")
+        }
+
+        private suspend fun play(): JsonObject {
         if (use != null) { runCatching { hidden.again(s) }; log("use_app $pkg: resumed kind=${use.kind} age_ms=${use.ageMs}") }
         else {
             runCatching { hidden.allowNotifications(pkg) }
@@ -734,13 +756,13 @@ class UseApp(
             budget = StepBudget(maxActions, ceiling)
             repeat(ceiling) { n -> round(n)?.let { return it } }
             // Out of steps, not out of time. Repeated taps are named only when they happened (a long, productive run doesn't claim circles).
-            return gaveUp(budget.out(ceiling, repeats))
+            return outOf(budget.out(ceiling, repeats))
         }
 
         /** One round: null = go on with the next one; a JsonObject = the run ends with it. */
         private suspend fun round(n: Int): JsonObject? {
-            if (!budget.step(n, things.size + found.size)) return gaveUp(budget.out(n, repeats))
-            if (late()) return gaveUp("took too long")
+            if (!budget.step(n, things.size + found.size)) return outOf(budget.out(n, repeats))
+            if (late()) return outOf("took too long")
             if (queue.isNotEmpty() && synchronized(lock) { heard.size } > plannedWith) stopSteps("the user said something new")
             val t0 = System.nanoTime()
             var l0: Look? = screen(s, tries = if (backed || resumed) 10 else 50)
@@ -788,18 +810,18 @@ class UseApp(
             // nudge also comes once when 2/5 of them are left with nothing recorded (live: a nudge at 5 left came too late to collect).
             // Once, on a real model call: a round run from queued steps sends no prompt (Codex review P2).
             val lateNudge = things.isEmpty() && !lateNudged && budget.left(n) <= maxActions * 2 / 5 // 10 of 25: room left to collect after it
-            val user = handPrompt(goal, thing, count, words, did, things.isEmpty() && ((modelRounds + 1) in NUDGE_ROUNDS || lateNudge), seen, near?.line(), budget.left(n), collectOf(count, near))
+            val user = handPrompt(goal, thing, count, words, did, things.isEmpty() && ((modelRounds + 1) in NUDGE_ROUNDS || lateNudge), seen, near?.line(), budget.left(n), collectOf(count, near), mustStop())
             if (queued == null && lateNudge) lateNudged = true
-            if (late()) return gaveUp("took too long")
+            if (late()) return outOf("took too long")
             val t1 = System.nanoTime()
             val turns = listOf(Turn("user", buildJsonObject { put("role", "user"); put("parts", buildJsonArray { add(buildJsonObject { put("text", user) }) }) }))
             var reply: BrainReply? = if (queued != null) BrainReply.Calls(buildJsonObject {}, listOf(queued)) else null
             // The nudges count model calls, not rounds: queued steps take rounds without one (Codex audit P3).
             if (queued == null) modelRounds++
             // A network blip is tried once more after 1.5 s; no reply in time ends the run; sign-in and 4xx errors are not blips ([askHand]).
-            if (queued == null) askHand { withTimeoutOrNull((deadline - System.nanoTime()) / 1_000_000 + SAFETY_MS / 2) { brain.next(PROMPT, turns, actionsFor(stuck) + listOfNotNull(AREA.takeIf { near != null })) } }
+            if (queued == null) askHand { withTimeoutOrNull((deadline - System.nanoTime()) / 1_000_000 + SAFETY_MS / 2) { brain.next(PROMPT, turns, actionsFor(stuck).filter { it.name != "done" || !mustStop() } + listOfNotNull(AREA.takeIf { near != null })) } }
                 .let { (r, why) -> why?.let { return gaveUp(it) }; reply = r }
-            if (reply == null) return gaveUp("took too long")
+            if (reply == null) return outOf("took too long")
             val calls = (reply as? BrainReply.Calls)?.calls.orEmpty()
             // The model call can run past the budget: a reply that arrives late acts on nothing. Recording things only reads, so those stay.
             if (late()) {
@@ -807,7 +829,7 @@ class UseApp(
                 val root = if (calls.any { it.name == "item" }) ScreenReader.read(s) ?: look.root else look.root
                 calls.filter { it.name == "item" }.forEach { ic -> did += "${did.size + 1}. " + recordItem(ic, root, seen) { _, _ -> } }
                 log("use_app $pkg: late reply, nothing done but ${calls.count { it.name == "item" }} item(s) reread=${ms(tr)}ms")
-                return gaveUp("took too long")
+                return outOf("took too long")
             }
             val modelMs = if (queued != null) 0L else ms(t1)
             val tok = if (queued != null) " step=$stepNo/$stepsTotal" else reply?.usage?.let { " ${it.line()}" }.orEmpty()
@@ -831,21 +853,21 @@ class UseApp(
              */
             suspend fun gated(label: String, target: Seen?, what: String): Any? {
                 // Steps never pass the approval gate: refused here, before any yes is looked at, used or asked for (Codex audit P1).
-                if (batched) { queue.clear(); return "not done: this ${what.substringBefore(' ')} sends, pays or books, which never runs inside steps (any later steps were not run). Do it as its own action" }
+                if (batched) { dropQueue("commit"); return refused("steps", "not done: this ${what.substringBefore(' ')} sends, pays or books, which never runs inside steps (any later steps were not run). Do it as its own action") }
                 // A search (a run with a count) never sends, pays or books: refused in code, no card (phone, 12 Dec: "find me a used …" reached
                 // a listing's "Kaufen"; Astra second opinion). The prompt says so too; this holds when the model doesn't listen.
                 // Taps only: Enter in a search box the gate can't tell from a form keeps its card, or the search itself would stop (Codex P2).
                 // Once the user has said anything into the run ("buy that one"), the count no longer holds and the gate asks as before (Codex P2).
                 // Nor on a run resumed after a question: the user may have just said yes to exactly this tap (Codex re-check).
-                if (label != "Enter" && use?.ask != true && counting()) { queue.clear(); return "not done: this is a search, it never sends, pays or books. Go back and record what the results list shows, or call done" }
+                if (label != "Enter" && use?.ask != true && counting()) { dropQueue("commit"); return refused("search", "not done: this is a search, it never sends, pays or books. Go back and record what the results list shows, or call done") }
                 // The model took seconds to answer: judge the screen as it is now, not as it was (Codex P1). The element, the
                 // typed words and the chat name must all still be where the model saw them.
                 // The whole screen, not the model's first 150 lines: a field further down still counts (Codex browser audit).
                 val now = screen(s, tries = 5)?.root?.let { flatten(it, W, H, max = Int.MAX_VALUE) } ?: return out(err("the app's screen can't be verified before this ${what.substringBefore(' ')}"))
                 fun same(x: Seen) = now.firstOrNull { it.words == x.words && it.bounds.contentEquals(x.bounds) && it.editable == x.editable }
-                if (target != null && same(target) == null) return "the screen changed before the ${what.substringBefore(' ')} on ${target.line}; look again"
+                if (target != null && same(target) == null) return refused("changed", "the screen changed before the ${what.substringBefore(' ')} on ${target.line}; look again")
                 // Enter goes where focus is now: a yes for one field is never spent while focus sits in another (Codex review).
-                if (label == "Enter" && target != null && target.focused && same(target)?.focused != true) return "focus moved before pressing Enter; look again"
+                if (label == "Enter" && target != null && target.focused && same(target)?.focused != true) return refused("focus", "focus moved before pressing Enter; look again")
                 // What would go out, read off the screen by code: every filled field (a hint alone is no text), and the chat name the model pointed at.
                 val fields = now.filter { it.editable && it.text.isNotBlank() }.map { it.text }
                 // The name must sit in the top tenth of the screen, where an open chat's title is: a message bubble that
@@ -857,9 +879,9 @@ class UseApp(
                 // New words since the model looked can be a "don't": checked before a yes is used up, so a tap you just
                 // called off never goes out on the old yes (Codex P1). ponytail: words landing in the few ms between this
                 // line and the tap are too late, like a "stop" said as a finger comes down.
-                if (synchronized(lock) { heard.size > words.size }) return "not done: the user said something new, see The user added"
+                if (synchronized(lock) { heard.size > words.size }) return refused("heard", "not done: the user said something new, see The user added")
                 // Reading the screen again took time: past the budget nothing is done and no yes is used up.
-                if (late()) return gaveUp("took too long")
+                if (late()) return outOf("took too long")
                 // A yes covers this goal and this spot on the screen: another goal, or the same words on another row, asks again (Codex audit 21 Nov).
                 val at = target?.bounds?.toList().orEmpty()
                 // ...and every word on its row, numbers and times included (a record "101" or "08:30" can be its only name): a list that put
@@ -871,13 +893,13 @@ class UseApp(
                 val item = target?.let { t -> onRow.filter { "] button " !in it.line && it.bounds[2] <= t.bounds[0] }.maxByOrNull { it.bounds[2] } }?.words ?: onRow.firstOrNull { "] button " !in it.line }?.words
                 if (gate.allows(pkg, label, session, goal = norm(goalIn), at = at, row = row, fits = ::fits)) return null
                 // One typed text and a send: no card without the chat's name on it. The model is sent back to point at it.
-                if (fields.size == 1 && who == null) return "not done: this sends a message. Do it again with to = the element in the top bar that shows the open chat's name"
+                if (fields.size == 1 && who == null) return refused("no-to", "not done: this sends a message. Do it again with to = the element in the top bar that shows the open chat's name")
                 // Every yes is tied to the typed text; with a name, to that chat as well. Nothing typed: the plain question.
                 // A named chat with one typed text is a message card (label = chat, spoken "go" allowed). With several filled fields the
                 // name is still bound and shown, but in the line: only a tap answers that card (HomeScreen gives voice to labelled cards).
                 val out = CommitGate.Out(who?.takeIf { fields.isNotEmpty() }?.words.orEmpty(), who?.takeIf { fields.isNotEmpty() }?.bounds?.toList().orEmpty(), fields.joinToString("\n"))
                 // The card must not ask about words the user has just corrected.
-                if (heardMore(heard, words.size)) return "not done: the user said something new, see The user added"
+                if (heardMore(heard, words.size)) return refused("heard", "not done: the user said something new, see The user added")
                 prepareMessage(s, pkg, app, label, target, out, fields)?.let { return this@Run.out(it) } // the prepared card, with what this run recorded
                 val askId = gate.ask(pkg, label, out, session, goal = norm(goalIn), at = at, row = row)
                 val short = cardWords(label)
@@ -931,7 +953,7 @@ class UseApp(
                 val here = ScreenReader.under(s, x, y) ?: return "the screen can't be read right now; look again"
                 val i = here.indexOfLast { it.bounds.contentEquals(b) && it.label() == e.words && it.editable == e.editable }
                 if (i < 0) return "the screen changed before the tap on ${e.line}; look again"
-                if (late()) return gaveUp("took too long")
+                if (late()) return outOf("took too long")
                 // What takes the tap: the element if it is clickable, else its nearest clickable parent (a plain word inside a "Send" button).
                 val taker = here.take(i + 1).lastOrNull { it.clickable } ?: here[i]
                 // A wordless button made of a few parts says what it does through them; a big wordless row (a chat in a list) does not.
@@ -956,9 +978,10 @@ class UseApp(
                 if (earlier.size >= 2 && refused.add(key)) { repeats++; return "not made: the third same tap on ${e.line} on a same-looking screen (steps ${earlier.joinToString(" and ")}); it changed nothing. Do something else: record what the list shows (a condition you can't see stays unverified), go back, or call done or fail. Only if this tap really makes progress the screen doesn't show, make it again" }
                 // New words since the model looked can be a "don't" for any tap, not only one behind a card (Codex review, 1 Dec: deletes no longer ask).
                 if (synchronized(lock) { heard.size > words.size }) return "not done: the user said something new, see The user added"
-                if (label != null) when (val g = gated(label, e, "tap “${cardWords(label)}”")) { null -> Unit; else -> return g }
+                val approved = label != null && when (val g = gated(label, e, "tap “${cardWords(label)}”")) { null -> true; else -> return g }
                 val went = HiddenInput.tap(s, x, y)
                 if (went == false) return if (ScreenReader.permissionQuestion(s.displayId)) PERMISSION_Q else "tap on ${e.line} did not go through"
+                if (approved) committed = true // the user's yes went out (or may have): done says what happened
                 tappedAt[key] = earlier + (did.size + 1) // an unconfirmed tap may have landed: it counts as made
                 if (del != null) deletedHere = true
                 if (went == null) return "tap on ${e.line}: $UNCONFIRMED, so it may have landed. Look at the screen before tapping again" + if (del != null) " $DELETED" else ""
@@ -980,7 +1003,7 @@ class UseApp(
                 // The whole screen (a field past the model's 150 lines still counts), and the field that has focus: Enter goes there.
                 val root = screen(s, tries = 5)?.root ?: return "the screen can't be read right now; look again"
                 val now = flatten(root, W, H, max = Int.MAX_VALUE)
-                if (late()) return gaveUp("took too long")
+                if (late()) return outOf("took too long")
                 val focus = now.firstOrNull { it.focused }
                 val typed = now.filter { it.editable && it.text.isNotBlank() && !it.search }
                 val anyFocus = root.find { it.focused }
@@ -993,9 +1016,10 @@ class UseApp(
                 if (focus == null && typed.isNotEmpty()) return "not done: no field has focus; tap the field Enter is for, then press enter"
                 // A focused search box searches. Otherwise typed words ask, tied to the focused field; the gate re-checks that focus is still
                 // there before a yes is spent, so a yes for form A never presses Enter in form B.
-                if (focus != null && !focus.search && typed.isNotEmpty())
-                    when (val g = gated("Enter", focus, "press Enter")) { null -> Unit; else -> return g }
+                val approved = focus != null && !focus.search && typed.isNotEmpty() &&
+                    when (val g = gated("Enter", focus, "press Enter")) { null -> true; else -> return g }
                 if (!hidden.key(s, 66)) return PERMISSION_Q
+                if (approved) committed = true
                 tappedAt[ek] = pressed + (did.size + 1); return "pressed enter"
             }
             // What the step line says right now, in plain words; nothing for done/fail (the step closes).
@@ -1005,9 +1029,11 @@ class UseApp(
             // ponytail: the small swipes that pull a cut-off photo into view don't count; the 10-thing limit still bounds the run.
             if (c.name == "scroll" && c.args.str("direction") != "up" && near != null && count != null && things.isNotEmpty() && near.resultScrolls >= RESULT_SCROLLS && counting() && !heardMore(heard, words.size)) { keepItems(); return out(buildJsonObject { put("result", "checked about 3 screens of results, recorded ${things.size}"); put("actions", did.size) }) }
             // Last look before a queued step touches anything: new words from the user win over the plan (Codex audit P1).
-            if (batched && synchronized(lock) { heard.size } > plannedWith) { did += "${did.size + 1}. step $stepNo of $stepsTotal not run: the user said something new"; queue.clear(); return null } // step 1 too (Codex review P1)
+            if (batched && synchronized(lock) { heard.size } > plannedWith) { did += "${did.size + 1}. step $stepNo of $stepsTotal not run: the user said something new"; dropQueue("heard"); return null } // step 1 too (Codex review P1)
             val note: String = when (c.name) {
                 "done" -> if (heardMore(heard, words.size)) "not finished yet: the user said something new, see The user added" else {
+                    // A send never ends with done: typed is not sent, and no card was made (walk 15 Dec). The model isn't offered done; this holds if it calls it anyway.
+                    if (mustStop()) { ended = "done-refused"; return gaveUp("couldn't get to Send in $app") }
                     val done = buildJsonObject { put("result", c.args.str("result") ?: "Done"); put("actions", did.size) }
                     log("use_app $pkg #${did.size + 1}: done screen=${screenMs}ms model=${modelMs}ms nodes=$nodes lines=${seen.size}$tok show=$show")
                     // Left open on the user's screen: the task moves over first, then the finally below lets the hidden display go.
@@ -1016,13 +1042,13 @@ class UseApp(
                 }
                 // gaveUp keeps what was noted on the way (Codex audit 23 Nov: fail dropped the notes; items were kept by out already).
                 // A sign-in wall is said as such (owner list item 5): the main model offers to open the app; what was found stays.
-                "fail" -> return gaveUp(c.args.str("reason") ?: "could not do it").let { r -> if ((c.args["login"] as? JsonPrimitive)?.booleanOrNull == true) JsonObject(r + ("needsLogin" to JsonPrimitive(true))) else r }
+                "fail" -> return gaveUp(c.args.str("reason") ?: "could not do it").also { ended = "fail"; log("use_app $pkg #${did.size + 1}: fail login=${(c.args["login"] as? JsonPrimitive)?.booleanOrNull == true}") }.let { r -> if ((c.args["login"] as? JsonPrimitive)?.booleanOrNull == true) JsonObject(r + ("needsLogin" to JsonPrimitive(true))) else r }
                 "item" -> { val tr = System.nanoTime(); val root = ScreenReader.read(s) ?: look.root; split.append(" reread=${ms(tr)}ms"); recordItem(c, root, seen) { what, from -> split.append(" $what=${ms(from)}ms") }.let { r -> if (r == CUT_OFF && !late()) { scrolledOne = true; recordScrolled(c, root, words.size) } else r }.also { r -> split.append(why(r)) } }
                 "tap" -> el()?.let { e -> when (val r = tapOn(e)) { is JsonObject -> return r; else -> r as String } } ?: "no such element"
                 "type" -> el()?.let { e ->
                     val text = c.args.str("text").orEmpty()
                     if (queued != null) typeCheck(s, e, c.args[FOCUSED_SEARCH] != null, ::late) { synchronized(lock) { heard.size } > plannedWith }?.let { why ->
-                        if (why == LATE) return gaveUp("took too long"); queue.clear(); return@let why }
+                        if (why == LATE) return outOf("took too long"); dropQueue("type-check"); return@let why }
                     typeInto(s, e, text)
                 } ?: "no such element"
                 "key" -> when (c.args.str("name")) {
@@ -1030,7 +1056,7 @@ class UseApp(
                     "enter" -> when (val r = pressEnter()) { is JsonObject -> return r; else -> r as String }
                     else -> "unknown key"
                 }
-                "scroll" -> scrollOnce(c.args.str("direction") == "up").also { if (it === TOO_LATE) return gaveUp("took too long") }
+                "scroll" -> scrollOnce(c.args.str("direction") == "up").also { if (it === TOO_LATE) return outOf("took too long") }
                 "wait" -> { delay(1000); "waited" }
                 // ponytail: a note costs a whole round (~4 s); let tap/key carry one if research jobs get slow.
                 "note" -> c.args.str("text")?.take(400)?.let { found += it; "noted: $it" } ?: "nothing to note"
@@ -1125,8 +1151,8 @@ class UseApp(
     }
 
     /** One round's text for the hand's model: the goal, the thing to open, the count, the user's words, what was done, the nudge and the screen. */
-    private fun handPrompt(goal: String, thing: Pair<String, String?>?, count: Int?, words: List<String>, did: List<String>, nudge: Boolean, seen: List<Seen>, near: String? = null, left: Int? = null, collect: Int? = count) =
-        "Goal: $goal\n" + (left?.let { "Steps left: $it\n" } ?: "") + (near?.let { "$it\n" } ?: "") + thingBlock(thing) + (if (count == null) "" else if (collect != count) "The user wants $count. Collect up to $collect fitting things over about 3 screens of results (the nearest may be further down), all fitting ones on each screen at once; don't stop at $count.\n" else "Record up to $count thing${if (count == 1) "" else "s"}. When scrolling stops showing new candidates, call done with what you found; don't search again with other words just to reach $count.\n") + (if (words.isEmpty()) "" else "The user added while you worked (newest last):\n${words.joinToString("\n") { "- $it" }}\n") + "Done so far:\n${did.joinToString("\n").ifEmpty { "(nothing yet)" }}\n" + (if (nudge) "$NUDGE\n" else "") + "Screen:\n${seen.joinToString("\n") { it.line }}"
+    private fun handPrompt(goal: String, thing: Pair<String, String?>?, count: Int?, words: List<String>, did: List<String>, nudge: Boolean, seen: List<Seen>, near: String? = null, left: Int? = null, collect: Int? = count, send: Boolean = false) =
+        "Goal: $goal\n" + (if (send) "$SEND_END\n" else "") + (left?.let { "Steps left: $it\n" } ?: "") + (near?.let { "$it\n" } ?: "") + thingBlock(thing) + (if (count == null) "" else if (collect != count) "The user wants $count. Collect up to $collect fitting things over about 3 screens of results (the nearest may be further down), all fitting ones on each screen at once; don't stop at $count.\n" else "Record up to $count thing${if (count == 1) "" else "s"}. When scrolling stops showing new candidates, call done with what you found; don't search again with other words just to reach $count.\n") + (if (words.isEmpty()) "" else "The user added while you worked (newest last):\n${words.joinToString("\n") { "- $it" }}\n") + "Done so far:\n${did.joinToString("\n").ifEmpty { "(nothing yet)" }}\n" + (if (nudge) "$NUDGE\n" else "") + "Screen:\n${seen.joinToString("\n") { it.line }}"
 
     /**
      * Right before a queued type writes (by position): the same field must still be there, and without a label still the focused search box,
@@ -1202,6 +1228,8 @@ class UseApp(
         private const val FOCUSED_SEARCH = "_focused_search"
         // Live: a find ask spent 25 actions in filter and sort screens and recorded nothing. Twice, while nothing is recorded, the model is told to record first.
         private val NUDGE_ROUNDS = setOf(6, 12)
+        /** A send run's end, said each round (walk 15 Dec): done is not among its tools. */
+        const val SEND_END = "This run sends a message: it ends only when you tap Send with to = the chat's name (the user is then asked before it goes out). There is no done for it; if you can't get there, call fail with the reason."
         const val NUDGE = "If the goal is to find or compare things: once the category for the kind of thing is set (or the app has none for it), record the things on this screen now with item. Don't look for more filters or reopen one that didn't change. A condition you can't see on a thing stays unverified: record it and say so in detail."
         private const val TOO_LATE = "\u0000too late"
         /** What the hand is told when an action is refused because a permission question is up (only Back goes through there). */
@@ -1211,6 +1239,13 @@ class UseApp(
         private const val UNCONFIRMED = "Android did not confirm it"
         private const val SAFETY_MS = 30_000L; private const val MAX_ITEMS = 10; private const val PIN_MAX = 5; internal const val MAX_COLLECT = MAX_ITEMS; internal const val RESULT_SCROLLS = 6
     }
+}
+
+/** A dropped steps call's reason as a tag for the log: the reason itself can carry an element's words. */
+private fun stepTag(why: String) = when {
+    "said something new" in why -> "heard"; "could not be read" in why -> "unreadable"; "more than one element" in why -> "ambiguous"
+    why.startsWith("no element") -> "no-element"; "not among the lines" in why -> "off-lines"; "not confirmed" in why -> "unconfirmed"
+    "did not go through" in why -> "failed"; else -> "other"
 }
 
 /** How many things a run collects: near the user up to [MAX_ITEMS] whatever the count (the nearest may be further down), else the count. */

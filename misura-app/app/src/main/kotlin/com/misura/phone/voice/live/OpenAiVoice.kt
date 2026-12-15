@@ -29,6 +29,9 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
     /** After the owner's words the server starts its own response: ours waits for that one, but not for ever. */
     private var autoUntil = 0L
     private val due = mutableListOf<String>()
+    /** The owner's latest committed item, and the one the response now running was made for (the server makes it right after the commit). */
+    private var committed: String? = null
+    private var answering: String? = null
 
     override fun setup() = buildJsonObject {
         put("type", "session.update")
@@ -97,10 +100,11 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
             // The server makes its own response to what was just said: a waiting result is spoken after that one.
             "input_audio_buffer.speech_stopped" -> { talking = false; autoUntil = clock() + AUTO_MS; listOf(VoiceEvent.SpeechStopped) }
             // From here the item exists; its words come later, perhaps after the tool call.
-            "input_audio_buffer.committed" -> listOfNotNull(VoiceEvent.Status("committed"), m.str("item_id")?.let { VoiceEvent.Heard(it, "", false) })
+            "input_audio_buffer.committed" -> { committed = m.str("item_id"); listOfNotNull(VoiceEvent.Status("committed"), m.str("item_id")?.let { VoiceEvent.Heard(it, "", false) }) }
             "conversation.item.input_audio_transcription.completed" -> listOfNotNull(m.str("item_id")?.let { VoiceEvent.Heard(it, m.str("transcript").orEmpty(), true) })
             "conversation.item.input_audio_transcription.failed" -> listOfNotNull(m.str("item_id")?.let { VoiceEvent.Heard(it, "", true) })
-            "response.created" -> { responding = true; autoUntil = 0; listOf(VoiceEvent.Status("response created")) }
+            // A response answers the item committed before it; one asked by us after no new commit answers none.
+            "response.created" -> { responding = true; autoUntil = 0; answering = committed; committed = null; listOf(VoiceEvent.Status("response created")) }
             // The voice's own words for one item, once complete (the transcript of what it generated, heard or not).
             "response.output_audio_transcript.done" -> listOfNotNull(m.str("item_id")?.let { id -> m.str("transcript")?.takeIf { it.isNotBlank() }?.let { VoiceEvent.Said(id, it) } })
             "response.output_audio.delta" -> listOfNotNull(m.str("delta")?.let { VoiceEvent.Audio(m.str("item_id").orEmpty(), unb64(it)) })
@@ -112,7 +116,7 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
                 // A response cut short is not an answer to what the owner said last. All calls of one response are one breath: one event.
                 listOfNotNull(calls.mapNotNull { c -> val id = c.str("call_id") ?: return@mapNotNull null
                     when (c.str("name")) { DO_WORK -> handOver(id, c.str("arguments")); ANSWER -> sendArg(c.str("arguments"))?.let { VoiceEvent.Answer(id, it, wordsArg(c.str("arguments"))) }; else -> null }
-                }.wordsOnlyWhenSplit().takeIf { it.isNotEmpty() }?.let { VoiceEvent.Calls(it) }) + listOfNotNull(VoiceEvent.SpeechDone.takeIf { whole }) +
+                }.wordsOnlyWhenSplit().takeIf { it.isNotEmpty() }?.let { VoiceEvent.Calls(it, answering) }).also { answering = null } + listOfNotNull(VoiceEvent.SpeechDone.takeIf { whole }) +
                     // Word-free: how the response ended (a cancelled one drops its tool calls), and what it held.
                     VoiceEvent.Status("response done ${r?.str("status")}" + (r?.obj("status_details")?.let { d -> " " + (d.str("reason") ?: d.obj("error")?.str("code")).orEmpty() }?.trimEnd().orEmpty()) +
                         " calls=${r?.arr("output").orEmpty().count { (it as? JsonObject)?.str("type") == "function_call" }}")

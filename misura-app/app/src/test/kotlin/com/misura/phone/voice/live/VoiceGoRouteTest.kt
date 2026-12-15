@@ -595,6 +595,36 @@ class VoiceGoRouteTest {
         r.link.busy shouldBe false
     }
 
+    // ---- Codex review of the floor (16 Dec). ----
+
+    /** Codex P1: after a readback, "change it to nine" then a separate "yes". Both transcripts arrive while the correction's call waits for
+     *  its words: the call is the first item's only, so the yes can never send the original draft through it. Both orders of the second
+     *  item's commit (before or after the voice's response to the first). */
+    private fun TestScope.correctionThenYes(secondCommittedFirst: Boolean) {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), draft("FriendA", "Dinner at 9")); offered(r)
+        r.starts("u2"); r.stops("u2"); r.voiceBusy() // the voice's response to "change it to nine" begins
+        if (secondCommittedFirst) { r.starts("u3"); r.stops("u3") }
+        r.link.message(buildJsonObject { put("type", "response.done"); putJsonObject("response") { put("status", "completed"); putJsonArray("output") { add(r.doWork("c2", thread = 1)) } } }.toString())
+        if (!secondCommittedFirst) { r.starts("u3"); r.stops("u3") }
+        r.late("u2", "change it to nine"); r.late("u3", "yes"); advanceTimeBy(10_000)
+        r.hand.sent shouldBe emptyList()
+        r.tasks.tasks.values.first { it.payload!!["content"] == "Dinner at 8" }.state shouldBe TaskState.CANCELLED // replaced, never sent
+        r.told.last() shouldBe "change it to nine"
+    }
+    @Test fun aCorrectionThenAYesNeverSendsTheOriginal() = go { correctionThenYes(secondCommittedFirst = false) }
+    @Test fun aCorrectionThenAYesCommittedBeforeTheCallNeverSendsTheOriginal() = go { correctionThenYes(secondCommittedFirst = true) }
+
+    /** Codex P2: the line drops while the provider still holds a result behind the voice's own "I'm on it": its speech request never went
+     *  out, so the new line says it. */
+    @Test fun aResultHeldBehindTheVoiceWhenTheLineDropsIsSaidOnTheNewLine() = go {
+        val r = Rig(this, says("It is noon."))
+        r.owner("u1", "what time is it"); r.call("c1"); r.voiceBusy(); r.autoVoice = false; advanceUntilIdle()
+        r.results().single() shouldBe ("c1" to "It is noon.") // in the conversation, not yet asked to be said
+        val before = r.sent.size
+        r.reconnect(); advanceUntilIdle()
+        r.sent.drop(before).any { "It is noon." in it && VoiceDesk.EARLIER in it } shouldBe true
+    }
+
     /** OpenAI's prompt and tools: the answer tool, and no "waits for an OK". */
     @Test fun openAiHasTheAnswerTool() = go {
         val r = Rig(this)

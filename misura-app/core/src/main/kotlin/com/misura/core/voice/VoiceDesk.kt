@@ -29,8 +29,9 @@ sealed interface VoiceEvent {
     /** The voice called do_work. [thread] = the number of the thread the words go on with (null = a new thread). [words] = the voice's
      *  quote of the owner's words for this call, only when one breath held requests for several threads (null = all the words heard). */
     data class HandOver(val callId: String, val thread: Int? = null, val words: String? = null) : VoiceEvent
-    /** Every tool call of one completed response of the voice ([HandOver]s and [Answer]s), in its order: one breath, decided together. */
-    data class Calls(val calls: List<VoiceEvent>) : VoiceEvent
+    /** Every tool call of one completed response of the voice ([HandOver]s and [Answer]s), in its order: one breath, decided together.
+     *  [itemId] = the owner's speech item that response answers, when the provider knows it (OpenAI); words said after it are not its. */
+    data class Calls(val calls: List<VoiceEvent>, val itemId: String? = null) : VoiceEvent
     data class Cancelled(val callIds: List<String>) : VoiceEvent
     data class Failed(val code: String) : VoiceEvent
     /** The voice heard the owner answer and called its answer tool: [send] = yes. [words] = its part of the breath, only when split. */
@@ -196,7 +197,7 @@ class VoiceDesk(
     private var lastStart: Start? = null
     private val startOf = HashMap<String, Start>()
     /** The calls of one response waiting for the owner's words, and the items the owner had spoken when they came. */
-    private class Batch(val calls: List<VoiceEvent>, val said: Set<String>)
+    private class Batch(val calls: List<VoiceEvent>, val said: Set<String>, val item: String? = null)
     private var batch: Batch? = null
     /** Items whose words were used (a split's parts, an answer): what still comes of them is background, never the next request. */
     private val claimed = HashSet<String>()
@@ -228,7 +229,8 @@ class VoiceDesk(
             val s = runCatching { load(c.session) }.getOrNull()
             // Moved on meanwhile (Home, a newer turn): said as it stands now, as any earlier result.
             if (s == null || s.dismissedAt != null || s.revision != c.revision || s.status == SessionStatus.THINKING) { owed += c.session; continue }
-            back += items(s, null, From.CARRIED, readbacks = c.kind == FloorKind.READBACK).onEach { it.deadline = c.deadline }
+            // Said as from before the drop; a readback in code's words as always.
+            back += items(s, null, From.CARRIED, readbacks = c.kind == FloorKind.READBACK, prefix = EARLIER).onEach { it.deadline = c.deadline }
         }
         floor.addAll(0, back); back.forEach { pushed(it) }
         look()
@@ -255,14 +257,14 @@ class VoiceDesk(
                 if (e.final) { b.setLength(0); open -= e.itemId; b.append(rest(e.text.trim(), sent.remove(e.itemId))); transcript.owner(e.text) }
                 else { open += e.itemId; b.append(e.text) }
                 // Every item has to be complete: a first final must not send a second one half said.
-                if (e.final && open.isEmpty() && words().isNotEmpty() && batch != null) release()
+                if (e.final && batch?.let { complete(it) } == true) release()
             }
-            is VoiceEvent.HandOver -> calls(listOf(e))
-            is VoiceEvent.Answer -> calls(listOf(e))
-            is VoiceEvent.Calls -> if (e.calls.isNotEmpty()) calls(e.calls)
+            is VoiceEvent.HandOver -> calls(listOf(e), null)
+            is VoiceEvent.Answer -> calls(listOf(e), null)
+            is VoiceEvent.Calls -> if (e.calls.isNotEmpty()) calls(e.calls, e.itemId)
             is VoiceEvent.Said -> transcript.said(e.itemId, e.text)
             is VoiceEvent.Cancelled -> {
-                batch = batch?.let { b -> b.calls.filterNot { id(it) in e.callIds }.takeIf { it.isNotEmpty() }?.let { Batch(it, b.said) } }
+                batch = batch?.let { b -> b.calls.filterNot { id(it) in e.callIds }.takeIf { it.isNotEmpty() }?.let { Batch(it, b.said, b.item) } }
                 pending.values.removeAll { it in e.callIds }; calls = pending.size
                 floor.forEach { if (it.call in e.callIds) it.call = null }
                 counts()
@@ -284,21 +286,31 @@ class VoiceDesk(
     private fun ownWords(c: VoiceEvent) = when (c) { is VoiceEvent.HandOver -> c.words; is VoiceEvent.Answer -> c.words; else -> null }?.trim()?.takeIf { it.isNotEmpty() }
 
     /** One response's calls. They wait for the owner's words when one of them goes on with all of them (a lone call never has its own). */
-    private suspend fun calls(list: List<VoiceEvent>) {
+    private suspend fun calls(list: List<VoiceEvent>, item: String?) {
         val cs = list.map { c -> when (c) { is VoiceEvent.HandOver -> c.copy(words = ownWords(c)); is VoiceEvent.Answer -> c.copy(words = ownWords(c)); else -> c } }
         val split = cs.all { ownWords(it) != null }
         val held = batch
         // Several requests in one breath, each with its own words: together. Otherwise a second response while the first still waits for its
         // words: the words go together with the newer one, and the older calls are merged into it.
+        // The owner's items this response is about: up to the one it answers (Codex P1, 16 Dec: a later "yes" committed meanwhile is the
+        // owner's next turn, never part of a correction's words). Without that item (Gemini), every item heard so far, as before.
+        val keys = heard.keys.toList()
+        val mine = item?.let { keys.indexOf(it) }?.takeIf { it >= 0 }?.let { keys.subList(0, it + 1) } ?: keys
         val b = if (held != null && !(split && held.calls.all { ownWords(it) != null })) {
-            held.calls.forEach { reply(id(it), MERGED) }; Batch(cs, held.said + heard.keys)
-        } else Batch((held?.calls.orEmpty()) + cs, held?.said.orEmpty() + heard.keys)
+            held.calls.forEach { reply(id(it), MERGED) }; Batch(cs, held.said + mine, item ?: held.item)
+        } else Batch((held?.calls.orEmpty()) + cs, held?.said.orEmpty() + mine, item ?: held?.item)
         batch = b; counts()
-        if (split || (open.isEmpty() && words().isNotEmpty())) release()
+        if (split || complete(b)) release()
         else { val first = id(cs.first()); scope.launch { delay(holdMs); work.trySend { if (batch?.calls?.any { id(it) == first } == true) release() } } }
     }
 
-    private fun words() = heard.values.joinToString(" ") { it.toString().trim() }.trim()
+    /** The words of these items only, in the order heard. */
+    private fun words(ids: Collection<String>) = heard.filterKeys { it in ids }.values.joinToString(" ") { it.toString().trim() }.trim()
+    /** The turn's items. A response that names the item it answers has those; one that doesn't (Gemini, a lone call) also takes words
+     *  that come while it waits, as the transcript may come after the call. */
+    private fun turn(b: Batch): Set<String> = if (b.item == null && !b.calls.all { ownWords(it) != null }) b.said + heard.keys else b.said
+    /** Every item of the turn is complete and holds words: it can be decided. */
+    private fun complete(b: Batch) = turn(b).let { t -> t.none { it in open } && words(t).isNotEmpty() }
 
     /** What of a complete item is new. Cut inside a word or a number, the whole comes again: a repeated sentence is better than half a number. */
     private fun rest(whole: String, went: String?): String = when {
@@ -327,10 +339,13 @@ class VoiceDesk(
      * the front when the owner began, if that is still the front. The answer is settled first, then the other parts go on as requests.
      */
     private suspend fun release() {
-        val b = batch ?: return; batch = null
-        val text = words(); val lastWords = heard.values.lastOrNull()?.toString().orEmpty()
-        // The turn is the newest owner speech among its items: words left from before (a filler, small talk the voice answered) came earlier.
-        val start = b.said.mapNotNull { startOf[it] }.maxByOrNull { it.n }
+        val b0 = batch ?: return; batch = null
+        val b = Batch(b0.calls, turn(b0), b0.item)
+        // One owner turn = its own items: words begun after the item the response answers are never part of it (Codex P1, 16 Dec).
+        val text = words(b.said); val own = b.item?.takeIf { it in b.said } ?: b.said.lastOrNull { it in heard }
+        val lastWords = own?.let { heard[it]?.toString() }.orEmpty()
+        // The turn is the speech that item began (else the newest among its items): words left from before (a filler) came earlier.
+        val start = own?.let { startOf[it] } ?: b.said.mapNotNull { startOf[it] }.maxByOrNull { it.n }
         // Split by the voice: the parts are what was said, so the rest of those items is spoken for, even if their transcript comes later.
         // Only items said before the calls: words begun after them are the owner's next request (Codex re-check).
         if (b.calls.all { ownWords(it) != null }) {
@@ -340,10 +355,10 @@ class VoiceDesk(
         } else {
             // Pieces already heard went over: what still comes of them is the rest (Gemini). An item with no words yet that this turn
             // spoke is used up: its late transcript is background (15 Dec walk: a late "yes" was glued to the next request).
+            // Only this turn's items are used; newer ones stay for the owner's next turn.
             val late = open.filter { heard[it].isNullOrBlank() && it in b.said }
-            val newer = open.filter { heard[it].isNullOrBlank() && it !in b.said }.toSet()
-            for (id in open) if (id !in late && id !in newer) sent[id] = (sent[id].orEmpty() + heard[id]?.toString().orEmpty()).trim()
-            claimed += late; heard.keys.retainAll(newer); open.retainAll(newer)
+            for (id in open) if (id in b.said && id !in late) sent[id] = (sent[id].orEmpty() + heard[id]?.toString().orEmpty()).trim()
+            claimed += late; heard.keys.removeAll(b.said); open.removeAll(b.said)
             onStep("words used: ${b.said.size} items, ${late.size} still to come")
         }
         b.said.forEach { startOf.remove(it) }
@@ -550,8 +565,8 @@ class VoiceDesk(
             this.last = head.session
             head.given = if (head.call != null) reply(head.call!!, tag(head.session) + head.text) else tell(tag(head.session) + head.text)
             onStep("floor give ${head.kind.name.lowercase()} thread ${threadOf(head.session) ?: "?"} (${head.text.length} chars)")
-            // A result leaves the floor once given; a question or readback stays for its answer.
-            if (head.kind == FloorKind.RESULT) { floor.removeFirst(); continue }
+            // Every item stays until its speech request went out (Codex P2, 16 Dec: a line lost while the provider still held it carries it
+            // to the next one); then a result leaves, a question or readback stays for its answer.
             mark()
         }
     }

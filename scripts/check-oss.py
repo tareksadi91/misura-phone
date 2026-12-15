@@ -130,6 +130,10 @@ REVIEWED_LOG_LINES = {
     "misura-app/app/src/main/kotlin/com/misura/phone/store/StorageCipher.kt": {
         "98a60c337412298ab1aa61716bffc2b8246e5b774132b95428eb621bae49a226",
     },
+    "misura-app/app/src/main/kotlin/com/misura/phone/voice/TranscribeVoice.kt": {
+        "17c98b403ebeb99c5ee316974f844118b9999d14ea8554b6929c017c4d7ce996",
+        "2f931ce66e7f68550efce5fa39d9ccc1e852761bb3def56d21cc8c7df3b31fd5",
+    },
     "misura-app/app/src/main/kotlin/com/misura/phone/voice/Voice.kt": {
         "61acef3d8c0165ec4e4a1d3dfec628093b2c3a1fe12522d651bd03e56d4e14e7",
         "7862f3eeb8682644561349c79baa44bac27c9b42f721491b79b037ac8cd25003",

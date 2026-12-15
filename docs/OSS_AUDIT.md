@@ -116,6 +116,7 @@ No skills loaded, network calls, Gradle invocations, Git writes, commits, or pub
 | Platform geocoder (Google on GMS phones) | Since 24 Nov a `use_app` run the main model marks `near_user` reads the phone's fresh fix (only while a Misura screen is in front) and asks Android's `Geocoder` for the city; the provider may receive the coordinates over the network. Only the city name goes on, to the selected hand/main model provider, as the hand's "they are in <city>" line and the result's `userIn`; coordinates never reach a model. Other `use_app` runs read no location. |
 | `api.exa.ai` | Optional web question; Exa key in `x-api-key`, never query string. Google grounding fallback when absent/failing. |
 | `tiles.openfreemap.org` | Map style and viewport-dependent tiles; style can reference additional asset hosts. No Misura credential is passed. |
+| `api.openai.com/v1/audio/transcriptions` | Since 15 Dec, Hold to talk / the side key with an OpenAI key: the held clip (16 kHz mono WAV) on release, the fixed prompt and the owner's names list as `keywords[]` (debug builds: places from recent conversations, starred contacts, shortcut titles); OpenAI key as bearer header. Without an OpenAI key the installed recognizer below is used. |
 | Installed speech recognizer, target apps, external map/browser handlers | Their own network behavior/accounts; speech may use the recognizer's remote service. Not an offline guarantee. |
 | Documentation HTML | Remote Google Fonts/Unsplash assets in mockups; inventory/provenance needs owner review. |
 

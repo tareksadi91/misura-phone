@@ -134,8 +134,10 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
     override fun toString() = "OpenAiVoice"
     private companion object {
         const val MODEL = "gpt-realtime-2.1"; const val AUTO_MS = 4_000L
-        const val TRANSCRIBER = "gpt-transcribe"
-        /** The prompt the eval measured; no language lock (the speaker mixes English with names in their own language). */
-        const val TRANSCRIBE_PROMPT = "Outdoor conversation. The speaker uses names of people, streets and businesses in their original languages."
     }
 }
+
+/** The owner's words, here and on the Essential Key ([com.misura.phone.voice.TranscribeVoice]). */
+internal const val TRANSCRIBER = "gpt-transcribe"
+/** The prompt the eval measured; no language lock (the speaker mixes English with names in their own language). */
+internal const val TRANSCRIBE_PROMPT = "Outdoor conversation. The speaker uses names of people, streets and businesses in their original languages."

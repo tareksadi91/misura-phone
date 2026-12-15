@@ -50,7 +50,7 @@ object MisuraGraph {
         // A spoken yes approves and sends through the controller, as Home's Send does (foundation step 3b).
         sends = { if (::controller.isInitialized) com.misura.core.voice.ControllerVoiceSends(tasks, controller) else null },
         // The list made in the background; each conversation takes the one in hand and asks for a fresh one for the next.
-        words = { voiceWords.also { refreshVoiceWords() } })
+        words = { voiceWordsNow() })
     /** Names for the voice's transcriber, from the owner's data (debug builds: the voice is debug-only). */
     @Volatile private var voiceWords: List<String> = emptyList()
     private fun refreshVoiceWords() {
@@ -62,6 +62,10 @@ object MisuraGraph {
             android.util.Log.i("MisuraVoice", "keywords n=${voiceWords.size}") // a count, never the names
         } }
     }
+    /** The list in hand (the headset conversation and the Essential Key both read it here), and a fresh one asked for the next. */
+    internal fun voiceWordsNow(): List<String> = voiceWords.also { refreshVoiceWords() }
+    /** The OpenAI key the Essential Key's transcriber uses, read at each press (a key added in Setup counts at once); null = Android's recogniser. */
+    internal fun transcribeKey(): String? = credentials.voiceKey()
     /** Who the owner is, short, for the voice's prompt (debug builds; set in init). */
     @Volatile private var voiceAbout: () -> String? = { null }
     /** Kept Home shortcuts: one store, shared by the shortcut tool and Home. */

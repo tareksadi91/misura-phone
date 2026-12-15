@@ -260,7 +260,7 @@ class NotesScreenTest {
 
     @Test fun aLongNoteStillShowsTheErrorAndDone() {
         val long = (1..40).joinToString("\n") { "line number $it" } // 40 lines, over 400 characters
-        val s = notebook.editing.begin("a", long)
+        val s = notebook.editing.begin(Note("a", 1, 1, long, "typed"))
         rule.setContent { MisuraSurface { NoteEditor(s, notebook.editing, onBack = {}) } }
         rule.onNodeWithText("Done").assertIsDisplayed()
         rule.onNodeWithText("Delete").assertIsDisplayed()

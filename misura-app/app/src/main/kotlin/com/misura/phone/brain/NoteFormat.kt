@@ -26,7 +26,8 @@ enum class LineKind(val glyph: String, val md: String) { BULLET("• ", "- "), B
 /** What a line of the editor's text is: a list glyph at its start (alone at the end of a line counts too), else null. */
 fun lineKind(line: CharSequence): LineKind? = LineKind.entries.firstOrNull { line.startsWith(it.glyph) || line == it.glyph.trimEnd() }
 
-private fun glyphLength(line: CharSequence) = lineKind(line)?.let { minOf(it.glyph.length, line.length) } ?: 0
+/** How many characters of [line] are its list glyph (0 = not a list line). */
+fun glyphLength(line: CharSequence) = lineKind(line)?.let { minOf(it.glyph.length, line.length) } ?: 0
 
 /** The words without glyphs and outer space: what the 400-character limit counts and what "empty" means. */
 fun NoteDoc.plainLength(): Int = text.trim().split('\n').let { lines -> lines.sumOf { it.length - glyphLength(it) } + lines.size - 1 }.let { if (text.isBlank()) 0 else it }

@@ -38,7 +38,7 @@ sealed interface Say {
         val gate: String? = null,
         /** A stopped send whose words and recipient were read off the app's screen: the quiet line above ("WhatsApp · FriendA"); [line] is then the exact text. */
         val label: String? = null,
-        /** A tool's own card that says in a few words what the tap does ("I'll check if your train is late"); [line] stays the exact thing it acts on. Such a card is never a message card: no spoken "go". */
+        /** A tool's own card that says in a few words what the tap does ("I'll check if your train is late"); [line] is the exact thing it acts on, or the title itself when the card shows only the title (a routine card, 15 Dec). Such a card is never a message card: no spoken "go". */
         val title: String? = null) : Say
     @Serializable @SerialName("problem") data class Problem(val line: String) : Say
     /** A drafted message waiting for your tap. The card draws the task's own payload, so the tap approves what it shows. */

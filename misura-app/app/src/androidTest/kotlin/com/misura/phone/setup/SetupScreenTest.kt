@@ -68,7 +68,8 @@ class SetupScreenTest {
         try {
             rule.setContent { SetupScreen(rule.activity, settings) {} }
             rule.waitUntil(5_000) { rule.onAllNodes(androidx.compose.ui.test.hasText("Train check")).fetchSemanticsNodes().isNotEmpty() }
-            rule.onNodeWithText("weekdays at 08:00 · “Is my train late?”").performScrollTo().assertExists()
+            rule.onNodeWithText("Weekdays at 08:00").performScrollTo().assertExists()
+            rule.onAllNodes(androidx.compose.ui.test.hasText("Is my train late?", substring = true)).fetchSemanticsNodes().isEmpty().let { org.junit.Assert.assertTrue(it) } // title and when only (15 Dec)
             rule.onNodeWithText("Train check").performScrollTo().performClick()
             rule.onNodeWithText("Remove").performScrollTo().performClick()
             rule.waitUntil(5_000) { store.all().isEmpty() }

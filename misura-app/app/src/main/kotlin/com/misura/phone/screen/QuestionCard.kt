@@ -31,12 +31,13 @@ import com.misura.phone.cards.T
 import com.misura.phone.cards.u
 
 /**
- * One surface: label + body as plain text on the card, tiles under it (design-system §4 Question card).
+ * One surface: label + body as plain text on the card, tiles under it (design-system §4 Question card). A card that is only its
+ * title (a routine card) has no body line and no gap under the title.
  * The card recipe: text starts where the button's label starts (card inset 6 + button padding 12), label 4 above its
  * content, 14 from the card's top to the text and from the text to the buttons.
  */
 @Composable
-private fun AskCard(label: String?, body: String, followActions: Boolean = false, title: String? = null, tiles: @Composable () -> Unit) = BoxWithConstraints(Modifier.fillMaxWidth()) {
+private fun AskCard(label: String?, body: String?, followActions: Boolean = false, title: String? = null, tiles: @Composable () -> Unit) = BoxWithConstraints(Modifier.fillMaxWidth()) {
     val shape = RoundedCornerShape(LocalRadii.current.card)
     val scroll = key(label, title, body) { rememberScrollState() }
     LaunchedEffect(scroll, followActions) {
@@ -49,8 +50,8 @@ private fun AskCard(label: String?, body: String, followActions: Boolean = false
 ) {
     Column(Modifier.padding(start = 12.u, end = 12.u, top = 8.u, bottom = 8.u).semantics(mergeDescendants = true) { heading() }) {
         if (label != null) Text(label, style = T.src, modifier = Modifier.padding(bottom = 4.u))
-        if (title != null) Text(title, style = T.who, modifier = Modifier.padding(bottom = 4.u))
-        Text(body, style = T.msg)
+        if (title != null) Text(title, style = T.who, modifier = if (body != null) Modifier.padding(bottom = 4.u) else Modifier)
+        if (body != null) Text(body, style = T.msg)
     }
     tiles()
 }
@@ -58,7 +59,7 @@ private fun AskCard(label: String?, body: String, followActions: Boolean = false
 
 /** Misura asks you something; choices are paper tiles (one tap sends that choice as your answer). */
 @Composable
-fun QuestionCard(q: Say.Question, armed: Boolean = false, onUndo: () -> Unit = {}, onChoice: (Int) -> Unit) = AskCard(q.label, q.line, followActions = armed, title = q.title) {
+fun QuestionCard(q: Say.Question, armed: Boolean = false, onUndo: () -> Unit = {}, onChoice: (Int) -> Unit) = AskCard(q.label, q.line.takeIf { it != q.title }, followActions = armed, title = q.title) {
     // A stopped commit (a tap in an app that pays, books, deletes…): the go-ahead is the one solid orange button, and it says
     // Approve. That word is kept for these serious cases; it takes a tap, a spoken "go" never reaches it.
     if (q.gate != null && q.choices.size == 2) Row(horizontalArrangement = Arrangement.spacedBy(M.p)) {

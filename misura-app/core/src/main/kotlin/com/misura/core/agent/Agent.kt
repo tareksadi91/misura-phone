@@ -1053,10 +1053,13 @@ internal fun missLine(d: Draft.NoChat, body: String, app: String?): String = qui
 /** A tool result's prepared message: {"prepared": {"taskId": …}}. The task is the truth; the id only finds it. */
 fun preparedTask(result: JsonObject): String? = (result["prepared"] as? JsonObject)?.text("taskId")
 
-/** A tool result's own question for the user: {"askUser": {"id": …, "line": …, "choices": [go ahead, don't]}}. */
+/**
+ * A tool result's own question for the user: {"askUser": {"id": …, "line": …, "choices": [go ahead, don't]}}.
+ * A titled card may leave out "line" (a routine card shows only what's proposed, 15 Dec): the title is then its line too, shown once.
+ */
 fun toolQuestion(result: JsonObject): Say.Question? {
     val a = result["askUser"] as? JsonObject ?: return null
-    val line = a.text("line") ?: return null
+    val line = a.text("line") ?: a.text("title") ?: return null
     val choices = (a["choices"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.takeIf { c -> c.isNotEmpty() } }
     return Say.Question(line, choices.take(2).ifEmpty { listOf("Go ahead", "Don't") }, gate = a.text("id") ?: "?", label = a.text("label"), title = a.text("title"))
 }

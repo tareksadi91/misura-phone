@@ -85,6 +85,28 @@ class VoiceRouteTest {
         input["turn_detection"]!!.jsonObject["interrupt_response"]!!.jsonPrimitive.boolean shouldBe true
         r.link.close(); advanceUntilIdle()
     }
+    /** The owner's names reach the transcriber the way production wires it: VoiceWork reads them on open, the codec sends them on setup. */
+    @Test fun theTranscriberGetsTheOwnersNamesAsKeywordsFromTheConversationThatOpens() = runTest {
+        val sent = mutableListOf<String>()
+        val names = listOf("Stachus", "Sendlinger Tor")
+        val work = VoiceWork(this, { error("no hand-over") }, { null }, { emptyList() }, words = { names })
+        val link = VoiceLink(OpenAiVoice("k", instructions = { work.instructions }, keywords = { work.keywords }), object : VoiceOut {
+            override fun play(itemId: String, pcm: ByteArray) = Unit
+            override fun interrupt() = emptyMap<String, Long>()
+        }, { reply -> work.open(reply) }, {})
+        link.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() = Unit })
+        val t = Json.parseToJsonElement(sent.single()).jsonObject["session"]!!.jsonObject["audio"]!!.jsonObject["input"]!!.jsonObject["transcription"]!!.jsonObject
+        t["model"]!!.jsonPrimitive.content shouldBe "gpt-transcribe"
+        t["keywords"]!!.jsonArray.map { it.jsonPrimitive.content } shouldBe names
+        link.close(); advanceUntilIdle()
+    }
+    /** No names (none yet, or a read that failed): no keywords field at all, never an empty list. */
+    @Test fun noNamesSendNoKeywords() = runTest {
+        val r = Rig(this)
+        val t = Json.parseToJsonElement(r.sent.single()).jsonObject["session"]!!.jsonObject["audio"]!!.jsonObject["input"]!!.jsonObject["transcription"]!!.jsonObject
+        t.containsKey("keywords") shouldBe false
+        r.link.close(); advanceUntilIdle()
+    }
     @Test fun geminiSocketNeedsClearerSpeechToStartAnInterruption() = runTest {
         val sent = mutableListOf<String>()
         val link = VoiceLink(GeminiVoice({ "fixture-token" }, "fixture-project"), object : VoiceOut {

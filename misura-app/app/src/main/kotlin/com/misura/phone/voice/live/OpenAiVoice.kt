@@ -10,10 +10,16 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
-/** GPT Realtime. The transcriber is a separate small model; place names suffer from it (voice eval 30 Nov). */
+/**
+ * GPT Realtime. The owner's words come from a separate transcriber ([TRANSCRIBER]), biased with the owner's own names ([keywords]):
+ * the voice eval of 15 Dec (private plans folder) had it alone at 58.5% of German names right, with keywords 93.7% (the old mini with the
+ * fixed prompt 68.5%); the 4o transcribers shut down on 26 Feb 2027.
+ */
 internal class OpenAiVoice(private val key: String, private val clock: () -> Long = System::currentTimeMillis,
     /** Read when the socket opens: the prompt with who the owner is ([voicePrompt]). */
-    private val instructions: () -> String = { VOICE_PROMPT }) : VoiceCodec {
+    private val instructions: () -> String = { VOICE_PROMPT },
+    /** Read when the socket opens: names the owner may say ([voiceKeywords]); empty = none sent. */
+    private val keywords: () -> List<String> = { emptyList() }) : VoiceCodec {
     override val answers get() = true
     override val url = "wss://api.openai.com/v1/realtime?model=$MODEL"
     override fun headers() = mapOf("Authorization" to "Bearer $key")
@@ -35,8 +41,9 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
                     // Close-talk headset, not a room microphone. Filtering runs before VAD as well as transcription.
                     putJsonObject("noise_reduction") { put("type", "near_field") }
                     putJsonObject("transcription") {
-                        put("model", "gpt-4o-mini-transcribe")
-                        put("prompt", "A conversation with a headset wearer outdoors, with traffic and wind in the background. The speaker may switch languages.")
+                        put("model", TRANSCRIBER); put("prompt", TRANSCRIBE_PROMPT)
+                        // A hint, not a replacement list: words not in it are still heard as said (eval: names outside the list 23 -> 26 of 36).
+                        keywords().takeIf { it.isNotEmpty() }?.let { k -> putJsonArray("keywords") { k.forEach { add(it) } } }
                     }
                     // Keep default semantic eagerness: low extends the end-of-turn wait, not the noise threshold.
                     // No locale language lock: the phone's UI language need not be the language being spoken.
@@ -125,5 +132,10 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
     private fun boolArg(args: String?, key: String): Boolean? = runCatching { ((voiceJson.parseToJsonElement(args!!) as JsonObject)[key] as JsonPrimitive).takeIf { !it.isString }?.content?.toBooleanStrictOrNull() }.getOrNull()
 
     override fun toString() = "OpenAiVoice"
-    private companion object { const val MODEL = "gpt-realtime-2.1"; const val AUTO_MS = 4_000L }
+    private companion object {
+        const val MODEL = "gpt-realtime-2.1"; const val AUTO_MS = 4_000L
+        const val TRANSCRIBER = "gpt-transcribe"
+        /** The prompt the eval measured; no language lock (the speaker mixes English with names in their own language). */
+        const val TRANSCRIBE_PROMPT = "Outdoor conversation. The speaker uses names of people, streets and businesses in their original languages."
+    }
 }

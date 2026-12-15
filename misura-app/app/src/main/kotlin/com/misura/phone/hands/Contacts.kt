@@ -89,3 +89,12 @@ class Contacts(private val ctx: Context) : Tool {
 
     private fun error(message: String) = buildJsonObject { put("error", message) }
 }
+
+/** Starred contacts' display names, for the voice's transcriber keywords; empty without the contacts permission. */
+internal fun starredContacts(ctx: Context): List<String> {
+    if (ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return emptyList()
+    val c = android.provider.ContactsContract.Contacts.CONTENT_URI
+    return ctx.contentResolver.query(c, arrayOf(android.provider.ContactsContract.Contacts.DISPLAY_NAME_PRIMARY), "${android.provider.ContactsContract.Contacts.STARRED} = 1", null, null)?.use { cur ->
+        buildList { while (cur.moveToNext()) cur.getString(0)?.let(::add) }
+    }.orEmpty()
+}

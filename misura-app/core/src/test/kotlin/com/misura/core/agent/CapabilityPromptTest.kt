@@ -7,7 +7,7 @@ class CapabilityPromptTest {
     @Test fun missingGoogleUsesInstalledMapsAndKeepsNativeLookupFirst() {
         val prompt = systemPrompt(null, setOf("find_places", "show_places", "directions"))
         prompt.contains("call show_places") shouldBe false
-        prompt.contains("broad find_places search") shouldBe false
+        prompt.contains("Make one find_places search") shouldBe false
         prompt.contains("call directions with") shouldBe false
         prompt.contains("Want me to take you there?") shouldBe false
         prompt.contains("installed Maps") shouldBe true
@@ -21,7 +21,9 @@ class CapabilityPromptTest {
     @Test fun configuredGoogleKeepsDirectToolsAndConditionalBrowserFallback() {
         val prompt = systemPrompt("Fixture briefing")
         prompt.contains("call show_places") shouldBe true
-        prompt.contains("broad find_places search") shouldBe true
+        prompt.contains("Make one find_places search") shouldBe true
+        // 15 Dec walk: "cafes I might like" searched plain cafes; a "for me" ask carries one clear preference in that search.
+        prompt.contains("one clear, established preference") shouldBe true
         prompt.contains("call directions with") shouldBe true
         // 4 Dec walk: one place found, no offer; the owner's later "navigate me there" left the thread. The offer keeps the yes in it.
         prompt.contains("Want me to take you there?") shouldBe true

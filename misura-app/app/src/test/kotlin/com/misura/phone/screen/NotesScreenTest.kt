@@ -20,6 +20,8 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
@@ -300,10 +302,15 @@ class NotesScreenTest {
         host(restoration, status = RefStatus(2, now, null))
         rule.onNodeWithText("Notes ›").performClick()
         rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("Notes temporarily unreadable.").assertExists() }.isSuccess }
-        rule.onNodeWithText("Export all notes").assertDoesNotExist()
+            }
+
+    private fun share(note: String) {
+        rule.onNodeWithText(note).performTouchInput { longClick() }
+        rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("Share").assertExists() }.isSuccess }
+        rule.onNodeWithText("Share").performClick()
     }
 
-    @Test fun emptyListInvitesAndExportAndReferencesCloseTheList() {
+    @Test fun emptyListInvitesAndShareAndReferencesCloseTheList() {
         val exported = mutableListOf<String>()
         val restoration = StateRestorationTester(rule)
         host(restoration, status = RefStatus(3, now - 2 * 3_600_000L, "download failed"), exported = exported)
@@ -314,10 +321,9 @@ class NotesScreenTest {
         rule.onNodeWithText("‹ Home").performClick()
         rule.onNodeWithText("Notes ›").performClick()
         rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("One note").assertExists() }.isSuccess }
-        rule.onNodeWithText("Export all notes").performClick()
+        share("One note")
         rule.waitUntil(5_000) { exported.isNotEmpty() }
-        assertEquals(1, exported.size)
-        assertTrue(exported.single().contains("origin: voice") && exported.single().endsWith("One note\n"))
+        assertEquals(listOf("One note"), exported) // the note's plain words, no front matter
     }
 
     private class TestOwner : androidx.lifecycle.LifecycleOwner {
@@ -351,9 +357,9 @@ class NotesScreenTest {
         rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("Added by voice").assertExists() }.isSuccess }
         rule.onNodeWithText("Old note").assertDoesNotExist()
         rule.onNodeWithText("References didn't update · just now").assertExists()
-        rule.onNodeWithText("Export all notes").performClick()
+        share("Added by voice")
         rule.waitUntil(5_000) { exported.isNotEmpty() }
-        assertTrue(exported.single().contains("Added by voice") && !exported.single().contains("Old note"))
+        assertEquals(listOf("Added by voice"), exported)
     }
 
     private fun leavableHost(restoration: StateRestorationTester, leaveLabel: String = "Leave") {
@@ -427,19 +433,5 @@ class NotesScreenTest {
         rule.onNodeWithText("‹ Notes").performClick()
         rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("Voice edit").assertExists() }.isSuccess }
         assertEquals("Voice edit", runBlocking { notebook.all()!!.single().text })
-    }
-
-    /** Export takes the notebook as it is at the tap, not what the screen last read. */
-    @Test fun exportReadsAFreshSnapshotAtTapTime() {
-        seed(Triple("Shown note", "typed", null))
-        val exported = mutableListOf<String>()
-        val restoration = StateRestorationTester(rule)
-        host(restoration, exported = exported)
-        rule.onNodeWithText("Notes ›").performClick()
-        rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("Shown note").assertExists() }.isSuccess }
-        runBlocking { now += 60_000; notebook.add("Added behind the screen", "voice", null) }
-        rule.onNodeWithText("Export all notes").performClick()
-        rule.waitUntil(5_000) { exported.isNotEmpty() }
-        assertTrue(exported.single().contains("Added behind the screen"))
     }
 }

@@ -162,6 +162,8 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                 message?.let { Text(it, style = ST.nav, modifier = Modifier.padding(horizontal = 6.u, vertical = 6.u).semantics { liveRegion = LiveRegionMode.Polite }) }
                 Group("You") {
                     SRow("About you and what Misura learned", chevron = true, onClick = { page = Page.YOU })
+                    // Notes exist in debug builds only (the graph has a notebook only then, as Home's "Notes ›" link).
+                    com.misura.phone.MisuraGraph.notebook?.let { ShareAllNotesRow(it, { m -> message = m }) { md -> com.misura.phone.screen.shareNotes(activity, md) } }
                 }
                 Group("Routines", note = if (phone.routines.isEmpty()) "None yet. Ask Misura to add one." else null) {
                     phone.routines.forEach { r ->
@@ -466,4 +468,14 @@ private fun SecretField(value: String, change: (String) -> Unit, label: String, 
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).background(M.sunk, RoundedCornerShape(LocalRadii.current.tile))
             .padding(horizontal = 10.u, vertical = 8.u).semantics { contentDescription = label },
         decorationBox = { inner -> Box { if (value.isEmpty()) Text(hint, style = T.msg, color = M.text2); inner() } })
+}
+
+/** "Share all notes" (You group, last row): every note as Markdown through the share sheet, read at the tap; a problem comes back through [onMessage]. */
+@Composable
+internal fun ShareAllNotesRow(notebook: com.misura.phone.brain.Notebook, onMessage: (String?) -> Unit, share: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    SRow("Share all notes", onClick = { scope.launch {
+        val all = withContext(Dispatchers.IO) { notebook.all() }
+        onMessage(if (all == null) com.misura.phone.screen.NOTES_UNREADABLE else com.misura.phone.screen.shareOutcome(com.misura.phone.screen.notesMarkdown(all.matching("")), share))
+    } })
 }

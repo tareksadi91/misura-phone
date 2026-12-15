@@ -65,7 +65,7 @@ import kotlin.math.roundToInt
 
 /** Variant C: the line follows the finger; only distance, never fling speed, removes it. */
 @Composable
-fun SwipeTaskLine(action: String, onRemove: suspend () -> Unit, bleed: androidx.compose.ui.unit.Dp = M.gutter - M.m, content: @Composable (Modifier) -> Unit) {
+fun SwipeTaskLine(action: String, onRemove: suspend () -> Unit, bleed: androidx.compose.ui.unit.Dp = M.gutter - M.m, moreActions: List<CustomAccessibilityAction> = emptyList(), content: @Composable (Modifier) -> Unit) {
     val scope = rememberCoroutineScope()
     val remove by rememberUpdatedState(onRemove)
     val density = LocalDensity.current
@@ -150,7 +150,7 @@ fun SwipeTaskLine(action: String, onRemove: suspend () -> Unit, bleed: androidx.
             Text(action, style = ST.step, fontWeight = FontWeight.SemiBold, color = cue)
         }
         Column(Modifier.offset { IntOffset(-left.roundToInt(), 0) }.fillMaxWidth().padding(horizontal = bleed)) {
-            content(Modifier.semantics { customActions = listOf(CustomAccessibilityAction(action) { if (!busy) settle(true); true }) })
+            content(Modifier.semantics { customActions = listOf(CustomAccessibilityAction(action) { if (!busy) settle(true); true }) + moreActions })
             if (failed) Text("Could not ${action.lowercase()}. Try again.", style = ST.step, color = M.text2,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }

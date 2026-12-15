@@ -167,7 +167,7 @@ const val NOTE_PLACEHOLDER = "Write a note…"
  * [now] and [zone] group the list by day. Writing is [NoteEditing]'s (it lives with the notebook); this only draws and forwards. Never throws to the caller.
  */
 @Composable
-fun NotesPane(nav: Nav, onNav: (Nav) -> Unit, onHome: () -> Unit, notebook: Notebook, query: String, now: Long, refStatus: () -> RefStatus?, onExport: (String) -> Unit, modifier: Modifier = Modifier,
+fun NotesPane(nav: Nav, onNav: (Nav) -> Unit, onHome: () -> Unit, notebook: Notebook, query: String, now: Long, refStatus: () -> RefStatus?, onShare: (String) -> Unit, modifier: Modifier = Modifier,
     zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault(), editing: NoteEditing = notebook.editing) {
     var loaded by remember { mutableStateOf(false) }
     var notes by remember { mutableStateOf<List<Note>?>(emptyList()) }
@@ -220,8 +220,8 @@ fun NotesPane(nav: Nav, onNav: (Nav) -> Unit, onHome: () -> Unit, notebook: Note
                     if (!withContext(Dispatchers.IO) { notebook.delete(n.id) }) { line = "Not deleted. Try again."; error("not deleted") }
                     line = null; notes = withContext(Dispatchers.IO) { notebook.all() }
                 },
-                // The notebook as it is at the tap, never what the screen last read.
-                onExport = { scope.launch { val all = withContext(Dispatchers.IO) { notebook.all() }; notes = all; all?.let { line = shareOutcome(notesMarkdown(it.matching("")), onExport) } } })
+                // One note's words as the list shows them (plain, never Markdown).
+                onShare = { n -> line = shareOutcome(n.shown, onShare) })
         }
     }
 }
@@ -232,9 +232,11 @@ fun LeaveEditorOnNavAway(editing: NoteEditing, inEditor: Boolean) {
     LaunchedEffect(inEditor) { if (!inEditor) editing.session?.let { editing.leave(it, explicit = false) } }
 }
 
-/** The list grouped by time (Today, This week, Earlier; a group with no notes shows nothing), swipe to Delete, then the references line (only when the last refresh failed) and Export as the last line. */
+/** The list grouped by time (Today, This week, Earlier; a group with no notes shows nothing), swipe or long-press to Delete (long-press also Share), then the references line (only when the last refresh failed) as the last line. */
 @Composable
-fun NotesList(notes: List<Note>?, query: String, references: String?, note: String?, now: Long, zone: ZoneId, locale: Locale, onOpen: (Note) -> Unit, onRemove: suspend (Note) -> Unit, onExport: () -> Unit) {
+fun NotesList(notes: List<Note>?, query: String, references: String?, note: String?, now: Long, zone: ZoneId, locale: Locale, onOpen: (Note) -> Unit, onRemove: suspend (Note) -> Unit, onShare: (Note) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var menuFor by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = M.gutter - M.m)) {
         if (notes == null) { Text(NOTES_UNREADABLE, style = ST.step, color = M.text2, modifier = Modifier.padding(vertical = 12.dp)); return@Column }
         val shown = notes.matching(query)
@@ -245,13 +247,23 @@ fun NotesList(notes: List<Note>?, query: String, references: String?, note: Stri
             Text(groupLabel(g.label), style = groupName,
                 modifier = Modifier.padding(top = 14.u, bottom = 5.u).semantics { heading() })
             inGroup.forEach { n -> androidx.compose.runtime.key(n.id) {
-                TaskLine(n.shown, maxLines = 2, action = "Delete", onRemove = { onRemove(n) }, detail = noteDetail(n, now, zone, locale)) { onOpen(n) }
+                Box {
+                    TaskLine(n.shown, maxLines = 2, action = "Delete", onRemove = { onRemove(n) }, detail = noteDetail(n, now, zone, locale),
+                        onLongClick = { menuFor = n.id }, longLabel = "Share or delete",
+                        moreActions = listOf(androidx.compose.ui.semantics.CustomAccessibilityAction("Share") { onShare(n); true })) { onOpen(n) }
+                    if (menuFor == n.id) MenuPopup(onDismiss = { menuFor = null }) {
+                        MenuItem("Share") { menuFor = null; onShare(n) }
+                        MenuItem("Delete") {
+                            menuFor = null
+                            // The same remove as the swipe; a failure is already said on the list's line (the pane sets it).
+                            scope.launch { try { onRemove(n) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {} }
+                        }
+                    }
+                }
             } }
         } }
         note?.let { Text(it, style = ST.step, color = M.text2, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(vertical = 12.dp)) }
         references?.let { Text(it, style = ST.date, modifier = Modifier.padding(vertical = 12.dp)) }
-        if (notes.isNotEmpty()) Text("Export all notes", style = ST.step, color = M.text2,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Export notes", onClick = onExport).padding(vertical = 16.dp))
     }
 }
 

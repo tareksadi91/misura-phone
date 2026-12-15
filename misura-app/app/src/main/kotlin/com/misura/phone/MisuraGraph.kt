@@ -48,7 +48,20 @@ object MisuraGraph {
     internal val voice = com.misura.phone.voice.live.VoiceWork(scope, { agent }, { sessions.load(it) }, { sessions.turns(it) },
         about = { voiceAbout() }, index = { references?.indexHead(com.misura.phone.voice.live.VOICE_INDEX_MAX) },
         // A spoken yes approves and sends through the controller, as Home's Send does (foundation step 3b).
-        sends = { if (::controller.isInitialized) com.misura.core.voice.ControllerVoiceSends(tasks, controller) else null })
+        sends = { if (::controller.isInitialized) com.misura.core.voice.ControllerVoiceSends(tasks, controller) else null },
+        // The list made in the background; each conversation takes the one in hand and asks for a fresh one for the next.
+        words = { voiceWords.also { refreshVoiceWords() } })
+    /** Names for the voice's transcriber, from the owner's data (debug builds: the voice is debug-only). */
+    @Volatile private var voiceWords: List<String> = emptyList()
+    private fun refreshVoiceWords() {
+        if (!BuildConfig.DEBUG || !::appCtx.isInitialized || !::shortcuts.isInitialized) return
+        scope.launch(Dispatchers.IO) { runCatching {
+            // Places from the last conversations first (the names misheard on walks), then starred contacts, then Home shortcut titles.
+            val places = sessions.recent(20).flatMap { s -> com.misura.core.agent.placeFacts(sessions.turns(s.id)).values.map { it.label } }
+            voiceWords = com.misura.phone.voice.live.voiceKeywords(places to 20, com.misura.phone.hands.starredContacts(appCtx) to 12, shortcuts.all().map { it.title } to 8)
+            android.util.Log.i("MisuraVoice", "keywords n=${voiceWords.size}") // a count, never the names
+        } }
+    }
     /** Who the owner is, short, for the voice's prompt (debug builds; set in init). */
     @Volatile private var voiceAbout: () -> String? = { null }
     /** Kept Home shortcuts: one store, shared by the shortcut tool and Home. */
@@ -63,7 +76,7 @@ object MisuraGraph {
     internal fun openAiVoiceKey(): String? = if (credentials.voice() == com.misura.phone.setup.VoiceProvider.OPENAI) credentials.voiceKey() else null
     internal fun voiceCodec(): com.misura.phone.voice.live.VoiceCodec? = when (credentials.voice()) {
         // The prompt with who the owner is: the one VoiceWork made when this conversation opened (VoiceLink opens it before the socket).
-        com.misura.phone.setup.VoiceProvider.OPENAI -> credentials.voiceKey()?.let { com.misura.phone.voice.live.OpenAiVoice(it, instructions = { voice.instructions }) }
+        com.misura.phone.setup.VoiceProvider.OPENAI -> credentials.voiceKey()?.let { com.misura.phone.voice.live.OpenAiVoice(it, instructions = { voice.instructions }, keywords = { voice.keywords }) }
         com.misura.phone.setup.VoiceProvider.GEMINI -> { val google = credentials.googleAccess(); runCatching { com.misura.phone.voice.live.GeminiVoice({ checkNotNull(google.tokens.token()) { "no token" } }, google.project, instructions = { voice.instructions }) }.getOrNull() }
         null -> null
     }
@@ -207,5 +220,6 @@ object MisuraGraph {
         MisuraListener.onCaptured = { _, c ->
             scope.launch { c.msgs.forEach { m -> runCatching { router.route(m, System.currentTimeMillis()) } } }
         }
+        refreshVoiceWords()
     }
 }

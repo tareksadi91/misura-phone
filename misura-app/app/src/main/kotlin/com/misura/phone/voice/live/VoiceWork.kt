@@ -13,10 +13,14 @@ internal class VoiceWork(private val scope: CoroutineScope, private val agent: (
     /** Who the owner is (briefing and notes) and the head of their files' index, for the voice's own prompt; null = none. Debug builds only. */
     private val about: () -> String? = { null }, private val index: () -> String? = { null },
     /** What a spoken yes may send, through the controller (foundation step 3b); null = no spoken go. */
-    private val sends: () -> com.misura.core.voice.VoiceSends? = { null }) {
+    private val sends: () -> com.misura.core.voice.VoiceSends? = { null },
+    /** Names the owner may say, for the transcriber ([voiceKeywords]); read by each [open], never waited for. */
+    private val words: () -> List<String> = { emptyList() }) {
     @Volatile private var desk: VoiceDesk? = null
     /** What the voice is told when its socket opens: [VOICE_PROMPT] with who the owner is, made afresh by each [open]. The codec reads it. */
     @Volatile var instructions: String = VOICE_PROMPT; private set
+    /** The transcriber's keywords for this conversation, made afresh by each [open]. The codec reads them. */
+    @Volatile var keywords: List<String> = emptyList(); private set
     /** When the last conversation last handed over or answered. */
     @Volatile private var lastAt = 0L
 
@@ -36,6 +40,7 @@ internal class VoiceWork(private val scope: CoroutineScope, private val agent: (
         if (active) onStep("carries on the last conversation")
         // A memory that cannot be read leaves the voice without it, never without a conversation.
         instructions = voicePrompt(runCatching { about() }.getOrNull(), runCatching { index() }.getOrNull())
+        keywords = runCatching { words() }.getOrDefault(emptyList())
         // Both sides of the talk, kept with the last conversation whether or not it has a session: a click within RESUME_MS carries it on.
         val transcript = if (active) prev!!.transcript.also { it.carry() } else Transcript(now)
         return VoiceDesk(scope, { text, context -> agent().start(text, TurnOrigin.OWNER, DENIED, voice = true, context = context) },

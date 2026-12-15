@@ -156,15 +156,23 @@ class ShortcutToolTest {
     private fun sc(id: String, used: Long) = Shortcut(id, "Title $id", "prompt $id", null, createdAt = 1, lastUsedAt = used)
 
     /** System labels as the tool reads them (PackageManager in production); the fixture's shortcut labels come from the real launcher. */
-    private val labels = { pkg: String -> when (pkg) { "com.example.club" -> "Club"; FX -> "Fixture app"; MAPS -> "Maps"; SPOTIFY -> "Spotify"; else -> pkg } }
+    private val labels = { pkg: String -> when (pkg) { "com.example.club" -> "Club"; FX -> "Fixture app"; MAPS -> "Maps"; SPOTIFY -> "Spotify"; WU -> "Waking Up"; else -> pkg } }
     private val launcher by lazy { ShortcutLauncher(ctx) }
     /** The real launcher, except that Spotify (not on the emulator) counts as installed: the link path is what is under test. */
     /** Packages a test uninstalls between ask and tap (real PackageManager otherwise). */
     private val gone = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /** Waking Up is not on the emulator: whether its app and its daily-meditation link resolve is set per test (real PackageManager for the rest). */
+    @Volatile private var wuApp = false
+    @Volatile private var wuLink = false
     private val targets = object : ShortcutTargets {
         override fun published(pkg: String) = launcher.published(pkg)
-        override fun resolve(target: Target) = if (target is Target.Link && target.template == LinkTemplate.SPOTIFY_PAGE) true else launcher.resolve(target)
-        override fun installed(pkg: String) = pkg !in gone && launcher.installed(pkg)
+        override fun resolve(target: Target) = when {
+            target is Target.Link && target.template == LinkTemplate.SPOTIFY_PAGE -> true
+            target is Target.Link && target.template == LinkTemplate.WAKING_UP_DAILY -> wuLink
+            target == Target.App(WU) -> wuApp
+            else -> launcher.resolve(target)
+        }
+        override fun installed(pkg: String) = if (pkg == WU) wuApp else pkg !in gone && launcher.installed(pkg)
     }
     /** Exactly what MisuraGraph passes: the owner's utterances read from this session's stored turns. */
     private val ownerWords: suspend (String) -> List<String> = { id -> ownerUtterances(sessions.turns(id)) }
@@ -481,7 +489,7 @@ class ShortcutToolTest {
             it shouldContain "target must be one object"
             it shouldContain "target field package is not allowed for kind route"
             it shouldContain "target field link is not allowed for kind route"
-            it shouldContain "target.kind must be app, shortcut, settings, route, spotify or copied"
+            it shouldContain "target.kind must be app, shortcut, settings, route, spotify, copied or action"
         }
     }
 
@@ -746,7 +754,69 @@ class ShortcutToolTest {
         said(s2.id) shouldContain "(the app: ${ShortcutTool.CHANGED})"
     }
 
+    // ---- Reviewed app actions (15 Dec): the model picks an id from targets, code owns the destination and the card's words ----
+
+    private val daily = """{"action":"add","title":"Morning sit","prompt":"Play the daily meditation in Waking Up","target":{"kind":"action","package":"$WU","id":"daily_meditation"}}"""
+
+    @Test fun actionListedOnlyWhenItsLinkResolves() = runBlocking<Unit> {
+        wuApp = true; wuLink = false
+        val a = agent(call("shortcut", """{"action":"targets","package":"$WU"}"""), text("None."))
+        val s = settled(a.start("what can Waking Up keep on Home?", TurnOrigin.OWNER))
+        said(s.id).let { it shouldContain "\"app\":\"Waking Up\""; (it.contains("daily_meditation")) shouldBe false }
+        wuLink = true
+        val b = agent(call("shortcut", """{"action":"targets","package":"$WU"}"""), text("One."))
+        val s2 = settled(b.start("what can Waking Up keep on Home?", TurnOrigin.OWNER))
+        said(s2.id).let { it shouldContain "\"id\":\"daily_meditation\""; it shouldContain "\"label\":\"Play Daily Meditation\"" }
+        // Another app never lists it.
+        val c = agent(call("shortcut", """{"action":"targets","package":"$FX"}"""), text("None."))
+        (said(settled(c.start("what can the fixture keep?", TurnOrigin.OWNER)).id).contains("daily_meditation")) shouldBe false
+    }
+
+    @Test fun actionCardWordsFromCodeAndKeptWithoutWords() = runBlocking<Unit> {
+        wuApp = true; wuLink = true
+        val a = agent(call("shortcut", daily), text("Asked."))
+        val s = settled(a.start("make a Waking Up shortcut for the daily meditation", TurnOrigin.OWNER)) // no run needed
+        val card = s.say as Say.Question
+        card.gate!! shouldStartWith "sc:"
+        card.label shouldBe "Shortcut · Waking Up"
+        card.title shouldBe "Morning sit" // the model's title stays the button title
+        card.line shouldBe "Opens Waking Up · Plays Daily Meditation" // the action itself is stated by code
+        store.all() shouldBe emptyList()
+        a.choose(s.id, 0, s.revision).await() shouldBe true
+        // The model's prompt is dropped: a failed open can never fall back to the agent.
+        store.all().single().let { it.target shouldBe Target.Link(LinkTemplate.WAKING_UP_DAILY, ""); it.prompt shouldBe null; it.app shouldBe WU }
+    }
+
+    @Test fun actionUnknownIdOrExtraFieldsRefused() = runBlocking<Unit> {
+        wuApp = true; wuLink = true
+        val act = { json: String -> """{"action":"add","title":"Sit","target":$json}""" }
+        val a = agent(
+            call("shortcut", act("""{"kind":"action","package":"$WU","id":"play_next_meditation"}""")),
+            call("shortcut", act("""{"kind":"action","package":"$FX","id":"daily_meditation"}""")),
+            call("shortcut", act("""{"kind":"action","package":"$WU","id":"daily_meditation","link":"https://dynamic.wakingup.com/openview/playNextMeditation"}""")),
+            call("shortcut", act("""{"kind":"action","package":"$WU","id":"daily_meditation","param":"x"}""")),
+            call("shortcut", act("""{"kind":"action","id":"daily_meditation"}""")),
+            text("Can't."))
+        val s = a.start("a shortcut for the next meditation", TurnOrigin.OWNER)
+        noCard(s)
+        said(s).let {
+            count(it, ShortcutTool.UNKNOWN_ACTION) shouldBe 2
+            it shouldContain "target field link is not allowed for kind action"
+            it shouldContain "target field param is not allowed for kind action"
+            it shouldContain "target.package required"
+        }
+    }
+
+    @Test fun actionWithoutHandlerRefused() = runBlocking<Unit> {
+        wuApp = true; wuLink = false // installed, but nothing in it handles the link (an update dropped it)
+        val a = agent(call("shortcut", daily), text("Can't."))
+        val s = a.start("make a Waking Up shortcut for the daily meditation", TurnOrigin.OWNER)
+        noCard(s)
+        said(s) shouldContain ShortcutTool.CANT_OPEN
+    }
+
     private companion object {
+        const val WU = "org.wakingup.android"
         const val FX = "com.misura.testapp"
         const val MAPS = "com.google.android.apps.maps"
         const val SPOTIFY = "com.spotify.music"

@@ -338,6 +338,18 @@ class HomeShortcutsTest {
         tearFixture()
     }
 
+    /** A reviewed app action (kept without words) whose app is missing: the tap says it couldn't open and never starts the agent. */
+    @Test fun appActionThatWontOpenNeverRunsTheAgent() {
+        val daily = Target.Link(LinkTemplate.WAKING_UP_DAILY, "")
+        check(!ShortcutLauncher(ctx).resolve(daily)) { "Waking Up must be absent on the test device" }
+        val brain = Script(); val o = real(); keepTarget("Morning sit", daily); showWith(o, agent(brain)); waitFor(line("Morning sit"))
+        rule.onNode(line("Morning sit")).performClick()
+        waitFor(failure); o.answers.toList() shouldBe listOf(false)
+        brain.tools shouldBe emptyList()
+        runBlocking { sessions.recent(5) } shouldBe emptyList()
+        rule.onAllNodes(line("Morning sit")).assertCountEquals(1)
+    }
+
     /**
      * Maps really opens in these tests. Without location granted it shows its permission dialog, which outlives HOME and a
      * force-stop and covers the next test's activity (the full suite hung there): grant it first, and close Maps after.

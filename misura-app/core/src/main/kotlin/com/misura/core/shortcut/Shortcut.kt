@@ -16,7 +16,21 @@ enum class SettingsPage { WIFI, BLUETOOTH, BATTERY_SAVER, DISPLAY, SOUND, LOCATI
 
 /** Reviewed link templates only: the URI is built from a fixed template and a code-validated param, never model-authored. */
 @Serializable
-enum class LinkTemplate { MAPS_ROUTE, SPOTIFY_PAGE, DB_JOURNEYS, MAPS_NAV, CALL_JOIN }
+enum class LinkTemplate { MAPS_ROUTE, SPOTIFY_PAGE, DB_JOURNEYS, MAPS_NAV, CALL_JOIN, WAKING_UP_DAILY }
+
+/**
+ * A reviewed app action: the model picks [id] for [pkg]; code owns the destination ([template], no param) and the card's words ([does]).
+ * Each entry was tried on a real phone first (SYSTEM.md decision 15 Dec: reviewed app actions, never model-written URLs).
+ * Saved without fallback words, so a failed open never starts the agent.
+ */
+data class AppAction(val id: String, val pkg: String, val label: String, val does: String, val template: LinkTemplate)
+
+val APP_ACTIONS = listOf(
+    AppAction("daily_meditation", "org.wakingup.android", "Play Daily Meditation", "Plays Daily Meditation", LinkTemplate.WAKING_UP_DAILY),
+)
+
+/** The reviewed action behind [template], or null for an ordinary link template. */
+fun appActionFor(template: LinkTemplate): AppAction? = APP_ACTIONS.firstOrNull { it.template == template }
 
 private val SPOTIFY_PARAM = Regex("(playlist|album|artist):[A-Za-z0-9]{22}")
 private val SPOTIFY_LINK = Regex("https://open\\.spotify\\.com/(playlist|album|artist)/([A-Za-z0-9]{22})(\\?[^#\\s]*)?")
@@ -35,7 +49,7 @@ fun callHost(url: String): String? {
     return CALL_HOSTS.entries.firstOrNull { host == it.key || host.endsWith("." + it.key) }?.value
 }
 
-/** The URI for [param], or null when the param fails this template's validation. MAPS_ROUTE: exactly `Home` or `Work`; SPOTIFY_PAGE: `<playlist|album|artist>:<22 base62>`, case kept; DB_JOURNEYS: empty param; MAPS_NAV: non-blank location text up to 200 chars; CALL_JOIN: an https URL on an allowlisted call provider. */
+/** The URI for [param], or null when the param fails this template's validation. MAPS_ROUTE: exactly `Home` or `Work`; SPOTIFY_PAGE: `<playlist|album|artist>:<22 base62>`, case kept; DB_JOURNEYS and WAKING_UP_DAILY: empty param; MAPS_NAV: non-blank location text up to 200 chars; CALL_JOIN: an https URL on an allowlisted call provider. */
 fun LinkTemplate.uri(param: String): String? = when (this) {
     LinkTemplate.MAPS_ROUTE -> if (param == "Home" || param == "Work") "https://www.google.com/maps/dir/?api=1&destination=$param" else null
     LinkTemplate.SPOTIFY_PAGE -> if (SPOTIFY_PARAM.matches(param)) "spotify:$param" else null
@@ -43,6 +57,7 @@ fun LinkTemplate.uri(param: String): String? = when (this) {
     LinkTemplate.MAPS_NAV -> if (param.isNotBlank() && param.length <= MAX_NAV)
         "https://www.google.com/maps/dir/?api=1&destination=" + URLEncoder.encode(param, Charsets.UTF_8) else null
     LinkTemplate.CALL_JOIN -> if (callHost(param) != null) param else null
+    LinkTemplate.WAKING_UP_DAILY -> if (param.isEmpty()) "https://dynamic.wakingup.com/openview/playDaily" else null
 }
 
 /** A link the user gave, accepted only as `https://open.spotify.com/(playlist|album|artist)/<22 base62>` (optional `?query` ignored; no userinfo, port, fragment or extra path). */
@@ -83,6 +98,7 @@ val Target.pkg: String? get() = when (this) {
         LinkTemplate.SPOTIFY_PAGE -> "com.spotify.music"
         LinkTemplate.DB_JOURNEYS -> "de.hafas.android.db"
         LinkTemplate.CALL_JOIN -> null // opens in whatever app handles the link
+        LinkTemplate.WAKING_UP_DAILY -> appActionFor(template)?.pkg
     }
 }
 

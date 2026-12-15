@@ -64,4 +64,11 @@ class HoldToTalkTest {
         talk.up(); v.final!!("and Sendlinger Tor")
         assertEquals(listOf("directions to Stachus", "and Sendlinger Tor"), asked); assertEquals(false, listening)
     }
+    @Test fun aCancelledPressAnsweringAfterANewOneBeganAsksNothing() {
+        talk.down(); val first = v.final!!; talk.cancel()   // slid off: this press is dropped, its answer still on the way
+        talk.down()                                          // quick retry
+        first("go")
+        assertEquals(emptyList<String>(), asked)
+        talk.up(); v.final!!("timer"); assertEquals(listOf("timer"), asked)
+    }
 }

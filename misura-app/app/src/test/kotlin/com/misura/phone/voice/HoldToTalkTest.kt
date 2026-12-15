@@ -71,4 +71,17 @@ class HoldToTalkTest {
         assertEquals(emptyList<String>(), asked)
         talk.up(); v.final!!("timer"); assertEquals(listOf("timer"), asked)
     }
+    @Test fun aLateGoFromAnEarlierPressNeverFires() {
+        talk.down(); talk.up(); val first = v.final!!   // "go" said on one card, still being transcribed
+        talk.down()                                      // a new hold, maybe on another card
+        first("go")
+        assertEquals(emptyList<String>(), asked)
+    }
+
+    @Test fun twoCancelledPressesBothAskNothing() {
+        talk.down(); val first = v.final!!; talk.cancel()
+        talk.down(); val second = v.final!!; talk.cancel()
+        talk.down(); first("call the bank"); second("call mum")
+        assertEquals(emptyList<String>(), asked)
+    }
 }

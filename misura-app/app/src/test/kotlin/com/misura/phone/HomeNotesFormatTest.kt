@@ -235,6 +235,29 @@ class HomeNotesFormatTest {
         field.assertTextEquals("Call teh")
     }
 
+    private fun typeKeys(words: String) = words.forEach { field.performTextInput(it.toString()) }   // one key at a time, inside one second
+    private fun ctrlZ() = field.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.Z) } }
+
+    /** Codex re-check P2: a suggestion accepted mid-run ("Ann" → "Anna") is its own step: undo brings back "Call Ann", never an empty line. */
+    @Test fun undoAfterASuggestionRestoresWhatWasTyped() {
+        pencil()
+        typeKeys("Call Ann")
+        field.performTextInputSelection(TextRange(5, 8))
+        field.performTextInput("Anna")
+        ctrlZ()
+        field.assertTextEquals("Call Ann")
+    }
+
+    /** Undo takes back the last word, not the whole line typed in one go. */
+    @Test fun undoOnALongLineRemovesOnlyTheLastWord() {
+        pencil()
+        typeKeys("one two three")
+        ctrlZ()
+        field.assertTextEquals("one two ")
+        ctrlZ()
+        field.assertTextEquals("one ")
+    }
+
     /** Codex P2: ☐ over a ticked line and a plain one keeps the tick and boxes only the plain line; again (all boxes) takes them off. */
     @Test fun checkboxOverMixedLinesKeepsTheTicks() {
         pencil()

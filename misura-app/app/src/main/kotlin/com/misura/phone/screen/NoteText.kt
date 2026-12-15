@@ -21,7 +21,6 @@ import com.misura.phone.brain.NoteDoc
 import com.misura.phone.brain.glyphLength
 import com.misura.phone.brain.lineKind
 import com.misura.phone.cards.M
-import kotlin.math.abs
 
 private val BOLD = SpanStyle(fontWeight = FontWeight.Bold)
 private val ITALIC = SpanStyle(fontStyle = FontStyle.Italic)
@@ -76,21 +75,18 @@ class NoteText(start: NoteDoc, private val clock: () -> Long = System::currentTi
         return if (sel.collapsed) m in typingMarks(d, sel.start) else covered(d, m, sel.min, sel.max)
     }
 
-    /** Every typed change: one undo step per typing run, pending B / I applied to what was typed, Enter continuing or ending a list. */
+    /** Every typed change: one undo step per word, pending B / I applied to what was typed, Enter continuing or ending a list. */
     val input = InputTransformation {
         if (changes.changeCount == 0) return@InputTransformation
         val before = snap()
         val typed = (0 until changes.changeCount).map { changes.getRange(it) }
         val inserted = typed.joinToString("") { asCharSequence().substring(it.start, it.end) }
         val now = clock()
-        // A replacement that is not the same word growing or shrinking (autocorrect, a suggestion, typing over a selection) is a step of its own.
-        val replaced = (0 until changes.changeCount).any { i ->
-            val o = changes.getOriginalRange(i); val r = changes.getRange(i)
-            val old = originalText.substring(o.min, o.max); val new = asCharSequence().substring(r.min, r.max)
-            !o.collapsed && !new.startsWith(old) && !old.startsWith(new)
-        }
-        if (!inRun || now - lastEdit >= TYPING_RUN_MS || abs(length - originalText.length) > 1 || '\n' in inserted || replaced) push(before)
-        inRun = true; lastEdit = now
+        // One undo step is at most one word: a run of single letters typed at the cursor, ended by a space, newline or punctuation (it stays with its word)
+        // or a pause. Anything else (a replacement, a suggestion, autocorrect, a deletion, a paste) is a step of its own.
+        val letter = inserted.length == 1 && (0 until changes.changeCount).all { changes.getOriginalRange(it).collapsed }
+        if (!inRun || now - lastEdit >= TYPING_RUN_MS || !letter) push(before)
+        inRun = letter && inserted[0].isLetterOrDigit(); lastEdit = now
         // A replaced stretch (autocorrect, a suggestion, typing over a selection) keeps the marks that covered all of it.
         (0 until changes.changeCount).forEach { i ->
             val o = changes.getOriginalRange(i); val r = changes.getRange(i)

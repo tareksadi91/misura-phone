@@ -97,8 +97,8 @@ class MediaOpenedRouteTest {
     // Element numbers as flatten numbers this screen: 0 title, 1 attachment, 2 field, 3 Send.
     private val title = 0; private val clip = 1; private val fieldAt = 2; private val send = 3
 
-    private fun hand(brain: Brain) = UseApp(Screen(), brain, maxActions = 8, ceiling = 8, budgetMs = 60_000, log = { synchronized(logs) { logs += it } }, scope = scope,
-        mediaPlayers = { players }).also { it.prepareSend = { "task-1" } }
+    private fun hand(brain: Brain, media: () -> Int = { players }) = UseApp(Screen(), brain, maxActions = 8, ceiling = 8, budgetMs = 60_000, log = { synchronized(logs) { logs += it } }, scope = scope,
+        mediaPlayers = media).also { it.prepareSend = { "task-1" } }
     private fun goal(g: String) = buildJsonObject { put("app", "com.chat"); put("goal", g) }
 
     @Before fun setUp() {
@@ -148,5 +148,19 @@ class MediaOpenedRouteTest {
         h.releaseParked()
         assertNotNull(r["prepared"]); assertEquals(0, backs)
         assertFalse(logs.toString(), logs.any { "media-opened" in it })
+    }
+
+    /** Codex on 71c6899: media that starts later, not from the tap (the user's music resumes as the live voice ends), is no reason to back
+     *  out of the draft. The sample before a tap is compared once, on the next round, then dropped. */
+    @Test fun mediaThatStartsLaterIsNotTheTaps() = runBlocking {
+        HiddenInput.send = { _, _, cb -> taps++; cb.onCompleted(null); true }
+        var reads = 0
+        val brain = Script(call("tap", "i" to fieldAt), call("type", "i" to fieldAt, "text" to "running late"), call("wait"), call("tap", "i" to send, "to" to title))
+        val h = hand(brain) { if (++reads >= 3) 1 else 0 } // before the tap 0, next round 0, any later look 1
+        val r = h.run(goal("send exactly \"running late\" to FriendB"))
+        h.releaseParked()
+        assertEquals("no back out of the draft", 0, backs)
+        assertFalse(logs.toString(), logs.any { "media-opened" in it || "media-tap refused" in it })
+        assertNotNull("still the message card: $r", r["prepared"])
     }
 }

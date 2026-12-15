@@ -739,15 +739,17 @@ class UseApp(
          * Media players on the phone at the last tap, and that tap's key: more of them later = the tap opened media (walk 15 Dec: a send
          * tapped a video attachment; the viewer took audio focus and ended the live conversation, three times in one run). [mediaTaps] =
          * taps that did so in a send run: never made again. Any app's players count (no class names); ours make none of USAGE_MEDIA.
-         * ponytail: media that starts after the next tap, or music the user starts mid-run, is misread; accepted.
+         * ponytail: a player that starts only after the next round's look is missed; music the user starts in that same moment is misread; accepted.
          */
         var mediaAt: Pair<Int, String>? = null; val mediaTaps = mutableSetOf<String>()
         fun mediaNow() = runCatching { mediaPlayers() }.getOrDefault(0)
         /** The last tap opened media: a send presses back (it never needs media) and returns true (the round ends); any other run is told. */
         suspend fun mediaOpened(): Boolean {
+            // Compared once, on the round after the tap, then dropped: media that starts later is not the tap's (Codex on 71c6899:
+            // the user's music resuming as the live voice ends backed the hand out of a draft).
             val (was, key) = mediaAt ?: return false
-            if (mediaNow() <= was) return false
             mediaAt = null
+            if (mediaNow() <= was) return false
             if (!sends) { log("use_app $pkg: media-opened back=0"); if (did.isNotEmpty()) did[did.lastIndex] += MEDIA_TOLD; stopSteps("that tap started media playing"); return false }
             mediaTaps += key
             val back = runCatching { hidden.key(s, 4) }.getOrDefault(false)

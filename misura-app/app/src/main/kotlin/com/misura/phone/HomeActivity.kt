@@ -51,7 +51,7 @@ class HomeActivity : ComponentActivity() {
         val changes = g.db.invalidationTracker.createFlow("sessions", "turns", "tasks")
         setContent {
             HomeScreen(g.agent, g.sessions, g.photoLoader, request, Sends(g.tasks, g.controller, g.scope), homeTap,
-                com.misura.phone.voice.AndroidVoice(this), appsProvider = { g.apps }, shortcutStore = g.shortcuts, shortcutKeeper = g.shortcutKeeper,
+                com.misura.phone.voice.TranscribeVoice(this, g::transcribeKey, g::voiceWordsNow, otherwise = com.misura.phone.voice.AndroidVoice(this)), appsProvider = { g.apps }, shortcutStore = g.shortcuts, shortcutKeeper = g.shortcutKeeper,
                 sheetHome = com.misura.phone.screen.SheetHome(g.shortcutKeeper, g.shortcuts, g.shortcutTargets),
                 // Debug builds only (both are null otherwise): Home's "Notes ›" link and screens.
                 notebook = if (BuildConfig.DEBUG) g.notebook else null, referenceStatus = { g.references?.status() },

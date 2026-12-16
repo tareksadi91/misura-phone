@@ -45,6 +45,12 @@ class ShortcutKeeper(private val store: ShortcutStore, private val pins: Shortcu
         removed
     }
 
+    /** The title shown on Home. Pins are ids of targets, so a rename changes none. False when [id] is gone. Throws like the store. */
+    fun rename(id: String, title: String): Boolean = synchronized(LOCK) { store.rename(id, title) }
+
+    /** Home's order: [id] to place [toIndex]. No pin changes. False when [id] is gone. Throws like the store. */
+    fun move(id: String, toIndex: Int): Boolean = synchronized(LOCK) { store.move(id, toIndex) }
+
     private fun unpinIfUnused(t: Target.AppShortcut) {
         if (store.all().none { it.target == t }) change(t.pkg) { ids -> ids - t.id }
     }

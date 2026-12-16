@@ -29,6 +29,8 @@ class CredentialSettings(private val prefs: SharedPreferences, private val ciphe
     private fun secret(key: String) = raw(key)?.let(cipher::decrypt)?.takeIf { it.isNotBlank() }
     // A blank provisioned value clears a service. Unreadable ciphertext still belongs to that service.
     private fun stored(key: String) = raw(key)?.let { cipher.decrypt(it)?.isNotBlank() ?: true } ?: false
+    /** Stored but the cipher can't read it (lost Keystore key, corrupt value): settings must say so, not "Saved". */
+    private fun unreadable(key: String) = raw(key)?.let { cipher.decrypt(it) == null } ?: false
     private fun readSecret(key: String) = prefs.privateString(key, cipher)?.takeIf { it.isNotBlank() }
     private fun modelKey(p: ModelProvider) = "model_${p.name}"
     private fun apiKey(p: ModelProvider) = "api_key_${p.name}"
@@ -50,6 +52,9 @@ class CredentialSettings(private val prefs: SharedPreferences, private val ciphe
     fun hasExaKey() = stored(EXA_KEY)
     fun hasApiKey(provider: ModelProvider) = stored(apiKey(provider))
     fun hasSearchKey(provider: SearchProvider) = stored(searchKey(provider))
+    fun serviceAccountUnreadable() = unreadable(SA_KEY)
+    fun apiKeyUnreadable(provider: ModelProvider) = unreadable(apiKey(provider))
+    fun searchKeyUnreadable(provider: SearchProvider) = unreadable(searchKey(provider))
     private fun fallbackProject(sa: String?) = runCatching { vertexProject(sa, raw("project")) }.getOrDefault("")
     fun project() = synchronized(prefs) { raw(PROJECT)?.takeIf { it.isNotBlank() } ?: fallbackProject(readSecret(SA_KEY)) }
 

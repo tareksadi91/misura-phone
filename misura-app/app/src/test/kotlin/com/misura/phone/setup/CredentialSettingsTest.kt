@@ -220,6 +220,12 @@ class CredentialSettingsTest {
         assertFalse(route.googleAvailable)
         assertTrue(route.googleCredentialUnreadable)
         assertTrue(route.searchCredentialUnreadable)
+        // Settings must not call an unreadable key "Saved" (21 Nov handoff); the readable primary key stays "Saved".
+        assertTrue(settings.serviceAccountUnreadable())
+        assertTrue(settings.searchKeyUnreadable(SearchProvider.EXA))
+        assertFalse(settings.apiKeyUnreadable(ModelProvider.GEMINI))
+        assertEquals("Can't read the saved key. Enter it again", keyHint(settings.hasServiceAccount(), settings.serviceAccountUnreadable(), "Paste"))
+        assertEquals("Saved; leave blank to keep", keyHint(settings.hasApiKey(ModelProvider.GEMINI), settings.apiKeyUnreadable(ModelProvider.GEMINI), "Enter"))
         assertEquals(SearchProvider.EXA, route.searchProvider)
         assertNull(route.searchKey)
         assertTrue(settings.configured())

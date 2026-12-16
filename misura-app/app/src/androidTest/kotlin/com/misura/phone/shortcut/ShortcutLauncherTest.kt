@@ -114,6 +114,21 @@ class ShortcutLauncherTest {
         shell("run-as $PKG cat files/decoy.txt").trim() shouldBe ""
     }
 
+    /** The reviewed Waking Up action: exactly the phone-verified VIEW + URI + package; absent here, so it is refused, never handed elsewhere. */
+    @Test fun wakingUpDailyIsExactAndFailsClosed(): Unit = runBlocking {
+        val daily = Target.Link(LinkTemplate.WAKING_UP_DAILY, "")
+        check(ctx.packageManager.getLaunchIntentForPackage("org.wakingup.android") == null) { "Waking Up must be absent on the test device" }
+        launcher.linkIntent(daily)!!.also {
+            it.action shouldBe android.content.Intent.ACTION_VIEW
+            it.dataString shouldBe "https://dynamic.wakingup.com/openview/playDaily"
+            it.`package` shouldBe "org.wakingup.android"
+            it.extras shouldBe null
+        }
+        launcher.linkIntent(Target.Link(LinkTemplate.WAKING_UP_DAILY, "x")) shouldBe null
+        launcher.resolve(daily) shouldBe false
+        MisuraGraph.openTarget(ctx, daily) shouldBe false
+    }
+
     /** A launch that throws (uninstall/disable race) is a refusal through the production opener, not an exception at the caller. */
     @Test fun throwingAppLaunchIsRefusedThroughOpenTarget(): Unit = runBlocking {
         val prior = MisuraGraph.appOpener

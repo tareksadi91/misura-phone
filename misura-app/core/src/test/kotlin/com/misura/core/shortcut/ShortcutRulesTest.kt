@@ -237,4 +237,17 @@ class ShortcutRulesTest {
         Target.Link(LinkTemplate.CALL_JOIN, "https://meet.google.com/x").pkg shouldBe null
         callHost("https://teams.microsoft.com/l/meetup-join/x") shouldBe "Teams"
     }
+
+    /** Reviewed app actions (15 Dec): the exact phone-verified URI and package, no param accepted, words from code. */
+    @Test fun wakingUpDailyIsOneFixedAction() {
+        LinkTemplate.WAKING_UP_DAILY.uri("") shouldBe "https://dynamic.wakingup.com/openview/playDaily"
+        listOf("x", "playNextMeditation", "?x=1", "/../playNextMeditation", " ").forEach { LinkTemplate.WAKING_UP_DAILY.uri(it) shouldBe null }
+        Target.Link(LinkTemplate.WAKING_UP_DAILY, "").pkg shouldBe "org.wakingup.android"
+        APP_ACTIONS.single().let {
+            it.id shouldBe "daily_meditation"; it.pkg shouldBe "org.wakingup.android"; it.template shouldBe LinkTemplate.WAKING_UP_DAILY
+            it.label shouldBe "Play Daily Meditation"; it.does shouldBe "Plays Daily Meditation"
+        }
+        appActionFor(LinkTemplate.WAKING_UP_DAILY)!!.id shouldBe "daily_meditation"
+        appActionFor(LinkTemplate.DB_JOURNEYS) shouldBe null
+    }
 }

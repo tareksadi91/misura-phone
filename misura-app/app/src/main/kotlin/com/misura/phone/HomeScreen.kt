@@ -242,6 +242,8 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     // The shortcut line that shows an inline failure (id to its text), and the one whose long-press menu is open.
     var lineNote by remember { mutableStateOf<Pair<String, String>?>(null) }
     var menuFor by remember { mutableStateOf<String?>(null) }
+    // The shortcut line that is a text field right now (rename). It is gone with Home, with a pause, or when the keyboard goes.
+    var renameId by remember { mutableStateOf<String?>(null) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     // Rows follow the clock (a day on Home, an hour for a failed look-up, 30 days for Places content) without reading again.
     val rows by remember { derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) { homeRaw.map { it.row(now) } } }
@@ -307,7 +309,16 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     val ime = WindowInsets.ime
     val density = LocalDensity.current
     val imeOnScreen by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
-    val requestKeyboard = plainHome && (focused || imeOnScreen) && !sheet.engaged && !listening
+    val requestKeyboard = plainHome && (focused || imeOnScreen) && !sheet.engaged && !listening && renameId == null
+    LaunchedEffect(plainHome) { if (!plainHome) renameId = null }
+    LaunchedEffect(renameId) {
+        if (renameId != null) {
+            // Same as the bottom field: the keyboard going away (Back) ends the rename without saving.
+            snapshotFlow { ime.getBottom(density) > 0 }.first { it }
+            snapshotFlow { ime.getBottom(density) == 0 }.first { it }
+            renameId = null
+        }
+    }
     LaunchedEffect(focused, sheet.engaged) {
         if (focused && !sheet.engaged) {
             // Wait for opening before treating zero insets as dismissal; the sheet keeps its own focus owner.
@@ -544,12 +555,14 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     // It folds when you leave (screen off, another app), never on a timer that could pull it away while you read.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (finished) goHome() }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        renameId = null
         if (focused && openId == null && !earlier && !notesOpen() && !sheet.engaged && !listening) {
             requestIme.focusLost(); requestIme.cancel(); focus.clearFocus()
         }
     }
     BackHandler(enabled = openId != null || earlier || (notesOpen() && !notesEditing())) { navEpoch.incrementAndGet(); if (openId == null) { if (earlier) earlier = false else nav = nav.back() ?: Nav() } else nav = nav.back() ?: run { goHome(); nav } }
     BackHandler(enabled = animateRequest && focused) { requestIme.hide() }
+    BackHandler(enabled = renameId != null) { renameId = null; nativeKeyboard?.hide() }
 
     val atmosphere = atmosphereOf(plainHome, earlier || notesOn, requestKeyboard, listening, homeHasLines, open?.takeIf { it.s.id == openId }, nav, openId != null)
     // Last touch anywhere on Home (seen first, never consumed): the texture moves for a while after it, then rests.
@@ -564,7 +577,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
         HomeDecoration(sheet, listening && plainHome, { voice?.level ?: 0f }, atmosphere) { touchedAt.longValue }
         Column(Modifier.fillMaxSize().systemBarsPadding().sheetImePadding(sheet)
             .onGloballyPositioned { sheet.gestureOffset = it.positionInWindow() + Offset(0f, sheet.applied) }
-            .appSheetGesture(sheet, plainHome).padding(M.m), verticalArrangement = Arrangement.spacedBy(M.p)) {
+            .appSheetGesture(sheet, plainHome && menuFor == null && renameId == null).padding(M.m), verticalArrangement = Arrangement.spacedBy(M.p)) {
             // Set again further down only while a waiting card of messages is on screen: on home, on another screen or while
             // Misura works there is nothing a go could mean.
             go.now = null; go.key = null
@@ -617,6 +630,15 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                 }) {
                     if (!requestKeyboard) Home(rows, now, Modifier.fillMaxSize(), shortcuts, nextUp = nextUp, onNextUp = { nextUp?.let { openNextUp(it) } },
                         onHideNextUp = { nextUp?.let { n -> withContext(Dispatchers.IO) { hiddenStore.hide(n.eventId, n.begin) }; hiddenTick++ } },
+                        renameId = renameId, onEdit = { renameId = it; if (it != null) lineNote = null },
+                        onRenameShortcut = { sc, title ->
+                            withContext(Dispatchers.IO) { keeper?.rename(sc.id, title) }
+                            shortcuts = shortcutStore?.all() ?: shortcuts
+                        }, onMoveShortcut = { sc, over ->
+                            val at = shortcuts.indexOfFirst { it.id == over.id }
+                            if (at >= 0) withContext(Dispatchers.IO) { keeper?.move(sc.id, at) }
+                            shortcuts = shortcutStore?.all() ?: shortcuts
+                        },
                         onShortcut = { startShortcut(it) }, onRemoveShortcut = { sc ->
                         // A failed write throws: the line springs back (SwipeTaskLine) and the shortcut stays kept.
                         withContext(Dispatchers.IO) { keeper?.remove(sc.id) }
@@ -837,7 +859,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             // A phone with a side key has no talk button (his call, 15 Nov); the Listening sign in the field's place says it hears you.
             val sideKey = com.misura.phone.hidden.SideKey.seen
             // An open note has its own card at the bottom; the list searches with this field.
-            if (!(notesOn && notesEditing())) HomeInput(sheet, plainHome, plainHome && homeHasLines, text, onTextChange = { text = it },
+            if (!(notesOn && notesEditing()) && renameId == null) HomeInput(sheet, plainHome, plainHome && homeHasLines, text, onTextChange = { text = it },
                 notesSearch = notesOn && nav.top is Screen.Notes, notesQuery = notesQuery, onNotesQuery = { notesQuery = it }, listening = listening,
                 requestIme = if (animateRequest) requestIme else null,
                 level = { voice?.level ?: 0f }, fieldFocus = fieldFocus, onFocus = { isFocused ->
@@ -1070,11 +1092,15 @@ const val EARLIER = "Earlier ›"
 @Composable
 private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List<com.misura.core.shortcut.Shortcut> = emptyList(),
     onShortcut: (com.misura.core.shortcut.Shortcut) -> Unit = {}, onRemoveShortcut: suspend (com.misura.core.shortcut.Shortcut) -> Unit = {},
+    renameId: String? = null, onEdit: (String?) -> Unit = {}, onRenameShortcut: suspend (com.misura.core.shortcut.Shortcut, String) -> Unit = { _, _ -> },
+    onMoveShortcut: suspend (com.misura.core.shortcut.Shortcut, com.misura.core.shortcut.Shortcut) -> Unit = { _, _ -> },
     note: Pair<String, String>? = null, menuFor: String? = null, onMenu: (String?) -> Unit = {}, onNote: (Pair<String, String>?) -> Unit = {}, onEarlier: (() -> Unit)? = null, onNotes: (() -> Unit)? = null, onDismiss: suspend (List<String>) -> Unit = {},
     nextUp: com.misura.core.nextup.NextUp? = null, onNextUp: () -> Unit = {}, onHideNextUp: suspend () -> Unit = {},
     hint: @Composable () -> Unit = {}, onOpen: (String) -> Unit) = androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth()) {
     val density = LocalDensity.current
-    val removeScope = androidx.compose.runtime.rememberCoroutineScope()
+    val drag = remember { LineDrag() }
+    // While a line is renamed, a tap anywhere else only ends it (nothing under the finger opens or hides).
+    val renameField = remember { object { var rect: androidx.compose.ui.geometry.Rect = androidx.compose.ui.geometry.Rect.Zero; var home = Offset.Zero } }
     val measure = androidx.compose.ui.text.rememberTextMeasurer(cacheSize = 16)
     val baseStyle = androidx.compose.material3.LocalTextStyle.current
     val contentWidth = with(density) { (maxWidth - (M.gutter - M.m) * 2).roundToPx().coerceAtLeast(1) }
@@ -1130,8 +1156,11 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
     val failed = failedAll.take(fit.failed)
     val showRunning = fit.running
     // The line that shows the failure stays on screen: it takes the last shortcut place when the fit would have dropped it.
-    val fitShortcuts = if (noted == null || noteShown) shortcuts.take(fit.shortcuts).let { l -> if (noteShown && noted !in l) l.dropLast(1) + noted!! else l }
-        else shortcuts.filter { it !== noted }.take(fit.shortcuts)
+    val renamed = renameId?.let { r -> shortcuts.firstOrNull { it.id == r } }
+    val fitShortcuts = (if (noted == null || noteShown) shortcuts.take(fit.shortcuts).let { l -> if (noteShown && noted !in l) l.dropLast(1) + noted!! else l }
+        else shortcuts.filter { it !== noted }.take(fit.shortcuts))
+        // The line being renamed stays on screen with the keyboard up, however little room it leaves.
+        .let { l -> if (renamed != null && renamed !in l) l.dropLast(1) + renamed else l }
     val hidden = allOpen - yours.size - failed.size - if (showRunning) running.size else 0
     val headlineFits = open.isEmpty() && shortcuts.isEmpty() && maxHeight - header - earlierReserve >= heightOf("What should we do?", ST.home) + 24.u + cueHeight
     // The next-up tile gives way first: it shows only when what is left under the date still holds it plus 16 u, and it never moves the clock,
@@ -1151,7 +1180,18 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
     }
     val shownShortcuts = shortcutsBesideTile(fitShortcuts, noted, ::tileFits)
     val tileShown = tileFits(shownShortcuts.size)
-    Column(Modifier.fillMaxSize().padding(horizontal = M.gutter - M.m)) {
+    Column(Modifier.fillMaxSize()
+    .onGloballyPositioned { renameField.home = it.positionInWindow() }
+    .pointerInput(renameId != null) {
+        if (renameId != null) awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+            if (!renameField.rect.contains(down.position + renameField.home)) {
+                down.consume()
+                waitForUpOrCancellation(androidx.compose.ui.input.pointer.PointerEventPass.Initial)?.consume()
+                onEdit(null)
+            }
+        }
+    }.padding(horizontal = M.gutter - M.m)) {
         if (showClock) Text(time, style = ST.clock, modifier = Modifier.padding(top = 24.u))
         if (showDate) Text(date, style = ST.day)
         if (tileShown && nextUp != null) Box(Modifier.padding(top = 12.u)) {
@@ -1172,20 +1212,10 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
             if (showRunning && running.size == 1) key(running[0].id) { TaskLine(runningName, "$runningName, working", { com.misura.phone.screen.WorkingDot() }, onRemove = { onDismiss(listOf(running[0].id)) }) { onOpen(running[0].id) } }
             else if (showRunning) key(running.map { it.id }) { TaskLine(runningName, sign = { com.misura.phone.screen.WorkingDot() },
                 onRemove = { onDismiss(running.map { it.id }) }, onClick = onEarlier) }
-            shownShortcuts.forEach { sc -> key("shortcut:" + sc.id) { Column {
-                Box {
-                    TaskLine(sc.title, com.misura.phone.screen.shortcutSays(sc.title, sc.app?.let { com.misura.phone.screen.rememberAppName(it) }) + ", shortcut", { ShortcutSign(sc.app) }, action = "Remove", onRemove = { onRemoveShortcut(sc) },
-                        onLongClick = { onMenu(sc.id) }) { onShortcut(sc) }
-                    if (menuFor == sc.id) com.misura.phone.screen.MenuPopup(onDismiss = { onMenu(null) }) {
-                        com.misura.phone.screen.MenuItem("Remove from Home") {
-                            onMenu(null)
-                            removeScope.launch {
-                                try { onRemoveShortcut(sc) } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                                catch (_: Exception) { onNote(sc.id to "Couldn't remove. Try again.") }
-                            }
-                        }
-                    }
-                }
+            shownShortcuts.forEachIndexed { i, sc -> key("shortcut:" + sc.id) { Column {
+                ShortcutLine(sc, i, shownShortcuts, drag, menuFor == sc.id, renameId == sc.id, onMenu, onEdit, { onShortcut(sc) },
+                    { onRemoveShortcut(sc) }, { title -> onRenameShortcut(sc, title) }, { over -> onMoveShortcut(sc, over) },
+                    { onNote(sc.id to it) }, { renameField.rect = it })
                 note?.takeIf { noteShown && it.first == sc.id }?.let { Text(it.second, style = ST.step, color = M.text2, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
             } } }
             // Notes (debug builds) sits beside Earlier as the same small link: no new tile, nothing else on Home changes.

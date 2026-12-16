@@ -27,9 +27,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.down
+import androidx.compose.ui.test.moveBy
+import androidx.compose.ui.test.up
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.longClick
@@ -534,6 +539,48 @@ class HomeShortcutsTest {
         runBlocking { sessions.recent(5).size } shouldBe 1
     }
 
+    /** Owner-approved 16 Dec: the menu is Rename then Remove; Rename edits the line in place and Done saves; TalkBack's Move up reorders. */
+    @Test fun renameAndMoveUp() {
+        keep("One"); keep("Two"); keep("Three"); show(); waitFor(line("Two"))
+        rule.onNode(line("Two")).performTouchInput { longClick() }
+        waitFor(hasText("Rename"))
+        val rename = bounds(hasText("Rename")); val remove = bounds(hasText("Remove from Home"))
+        check(rename.top < remove.top) { "Rename must sit above Remove: $rename $remove" }
+        rule.onNode(hasText("Rename")).performClick()
+        waitFor(hasContentDescription("Shortcut name"))
+        // The bottom question bar steps aside while the line is a field.
+        rule.onAllNodes(hasText(ASK_FIELD) and hasAnyAncestor(hasSetTextAction())).assertCountEquals(0)
+        rule.onNode(hasContentDescription("Shortcut name")).performTextReplacement("Second")
+        rule.onNode(hasContentDescription("Shortcut name")).performImeAction()
+        rule.waitUntil(8_000) { store.all().map { it.title } == listOf("One", "Second", "Three") }
+        waitFor(line("Second"))
+        // TalkBack: Move up on the renamed line puts it first.
+        val up = rule.onNode(line("Second")).fetchSemanticsNode().config[SemanticsActions.CustomActions].first { it.label == "Move up" }
+        rule.runOnUiThread { up.action() }
+        rule.waitUntil(8_000) { store.all().map { it.title } == listOf("Second", "One", "Three") }
+        val labels = rule.onNode(line("Second")).fetchSemanticsNode().config[SemanticsActions.CustomActions].map { it.label }
+        check("Move up" !in labels && "Move down" in labels && "Rename" in labels) { "first line actions: $labels" }
+    }
+
+    /** Hold past the long-press, then move down: the menu closes, the line lifts and drops two places lower; the order is saved. */
+    @Test fun holdAndDragReorders() {
+        keep("One"); keep("Two"); keep("Three"); show(); waitFor(line("One"))
+        val row = bounds(line("Two")).top - bounds(line("One")).top
+        rule.onNode(line("One")).performTouchInput {
+            down(center); advanceEventTime(900)
+            // A small wobble while holding keeps the menu.
+            moveBy(androidx.compose.ui.geometry.Offset(0f, 3.dp.toPx())); advanceEventTime(100)
+        }
+        waitFor(hasText("Rename"))
+        rule.onNode(line("One")).performTouchInput {
+            moveBy(androidx.compose.ui.geometry.Offset(0f, row * .6f)); advanceEventTime(100)
+            moveBy(androidx.compose.ui.geometry.Offset(0f, row * 1.0f)); advanceEventTime(100)
+            up()
+        }
+        rule.waitUntil(8_000) { store.all().map { it.title } == listOf("Two", "Three", "One") }
+        rule.onAllNodes(hasText("Rename")).assertCountEquals(0)
+    }
+
     @Test fun taskLinesHaveNoLongPress() {
         ready("r"); show(); waitFor(hasContentDescription(", ready for your go", substring = true))
         rule.onNode(hasContentDescription(", ready for your go", substring = true)).fetchSemanticsNode().config.contains(SemanticsActions.OnLongClick) shouldBe false
@@ -614,7 +661,7 @@ class HomeShortcutsTest {
         restoration.setContent { HomeScreen(a, sessions, null, null, shortcutStore = store) }
         waitFor(line("Club check-in"))
         val actions = rule.onNode(line("Club check-in")).fetchSemanticsNode().config[SemanticsActions.CustomActions]
-        actions.map { it.label } shouldBe listOf("Remove")
+        actions.map { it.label } shouldBe listOf("Remove", "Rename") // one line: nothing to move past
         rule.onNode(line("Club check-in")).performTouchInput { swipeLeft(startX = width * .85f, endX = width * .1f, durationMillis = 300) }
         rule.waitUntil(8_000) { store.all().isEmpty() }
         rule.onAllNodes(line("Club check-in")).assertCountEquals(0)

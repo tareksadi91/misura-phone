@@ -45,9 +45,11 @@ internal class ListingsTool(private val exa: ExaListings?, private val pages: Re
         "leave price out only when the block shows none). The card's title is the listing's own. Code checks each pick against its block; a refused pick says what that block shows. " +
         "The cards come back as items for show_items. " +
         "When the place matters (near me, to pick up, a city, something bulky), use use_app instead. Always pick the good matches a page showed before looking anywhere else, " +
-        "even one. With fewer than 3 good matches in all, read another marketplace's results page next. Use use_app only for a marketplace whose page gave an error here " +
+        "even one. Unless the user named a marketplace, compare up to three marketplaces that sell this kind of thing in the user's country, chosen for the item, " +
+        "even when the first already had enough good matches; then show the best across them, and say in the answer why a marketplace you read gave nothing " +
+        "(for example only other models). Use use_app only for a marketplace whose page gave an error here " +
         "or blocks that don't match the search (some sites ignore the query), never for one whose results you already read here: its app shows the same listings. " +
-        "Otherwise show what you found and say how many. Shop and price-comparison pages are not listings: use look_up for prices there.",
+        "Shop and price-comparison pages are not listings: use look_up for prices there.",
         buildJsonObject {
             put("type", "OBJECT")
             putJsonObject("properties") {

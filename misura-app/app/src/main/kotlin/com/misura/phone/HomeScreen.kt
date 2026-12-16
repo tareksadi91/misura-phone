@@ -1178,8 +1178,15 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
             (if (headlineFits) heightOf("What should we do?", ST.home) + 24.u else 0.dp)
         maxHeight - header - tail - tile >= 16.u
     }
-    val shownShortcuts = shortcutsBesideTile(fitShortcuts, noted, ::tileFits)
+    val shownShortcuts = shortcutsBesideTile(fitShortcuts, noted ?: renamed, ::tileFits)
     val tileShown = tileFits(shownShortcuts.size)
+    // A menu or a rename belongs to a line that is on screen: when its line is gone (a task took its place) the state goes with it,
+    // so nothing stays open that cannot be seen (the menu popup, the hidden question bar, the disabled sheet swipe).
+    val shownIds = shownShortcuts.map { it.id }
+    LaunchedEffect(shownIds, menuFor, renameId) {
+        if (menuFor != null && menuFor !in shownIds) onMenu(null)
+        if (renameId != null && renameId !in shownIds) onEdit(null)
+    }
     Column(Modifier.fillMaxSize()
     .onGloballyPositioned { renameField.home = it.positionInWindow() }
     .pointerInput(renameId != null) {

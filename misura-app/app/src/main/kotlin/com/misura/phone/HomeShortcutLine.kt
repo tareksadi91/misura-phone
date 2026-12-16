@@ -109,6 +109,8 @@ internal fun ShortcutLine(
     var heightPx by remember { mutableFloatStateOf(0f) }
     val menuNow by rememberUpdatedState(menuOpen)
     val shownNow by rememberUpdatedState(shown)
+    // The gesture handler outlives a drop, so every place it needs is read from the current list, never from the first composition.
+    val indexNow by rememberUpdatedState(index)
     // Where the held line would drop, and how far this line steps aside to make room (a short slide).
     val over by remember { derivedStateOf { drag.id?.let { id -> dropIndex(shownNow.indexOfFirst { it.id == id }, drag.offset, drag.rowPx, shownNow.size) } } }
     val room = remember { Animatable(0f) }
@@ -116,16 +118,17 @@ internal fun ShortcutLine(
         val to = over
         val id = drag.id
         if (to == null || id == null) room.snapTo(0f)
-        else room.animateTo(roomShift(index, shownNow.indexOfFirst { it.id == id }, to) * drag.rowPx, tween(160, easing = M.ease))
+        else room.animateTo(roomShift(indexNow, shownNow.indexOfFirst { it.id == id }, to) * drag.rowPx, tween(160, easing = M.ease))
     }
     suspend fun move(over: Shortcut) {
         try { onMove(over) } catch (e: CancellationException) { throw e } catch (_: Exception) { onFail("Couldn't move. Try again.") }
     }
     suspend fun drop() {
-        val to = dropIndex(index, drag.offset, drag.rowPx, shownNow.size)
+        val from = indexNow
+        val to = dropIndex(from, drag.offset, drag.rowPx, shownNow.size)
         try {
-            animate(drag.offset, (to - index) * drag.rowPx, animationSpec = tween(140, easing = M.ease)) { v, _ -> drag.offset = v }
-            if (to != index) try { onMove(shownNow[to]) } catch (e: CancellationException) { throw e } catch (_: Exception) {
+            animate(drag.offset, (to - from) * drag.rowPx, animationSpec = tween(140, easing = M.ease)) { v, _ -> drag.offset = v }
+            if (to != from) try { onMove(shownNow[to]) } catch (e: CancellationException) { throw e } catch (_: Exception) {
                 animate(drag.offset, 0f, animationSpec = tween(140, easing = M.ease)) { v, _ -> drag.offset = v }
                 onFail("Couldn't move. Try again.")
             }

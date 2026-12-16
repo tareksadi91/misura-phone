@@ -581,6 +581,23 @@ class HomeShortcutsTest {
         rule.onAllNodes(hasText("Rename")).assertCountEquals(0)
     }
 
+    /** Codex P2: the same line dragged down twice in a row moves twice (its place is read fresh, not from the first drag). */
+    @Test fun holdAndDragTwiceInARow() {
+        keep("One"); keep("Two"); keep("Three"); show(); waitFor(line("One"))
+        val row = bounds(line("Two")).top - bounds(line("One")).top
+        fun dragDown() {
+            rule.onNode(line("One")).performTouchInput { down(center); advanceEventTime(900); moveBy(androidx.compose.ui.geometry.Offset(0f, 3.dp.toPx())); advanceEventTime(100) }
+            waitFor(hasText("Rename"))
+            rule.onNode(line("One")).performTouchInput {
+                moveBy(androidx.compose.ui.geometry.Offset(0f, row * .6f)); advanceEventTime(100)
+                moveBy(androidx.compose.ui.geometry.Offset(0f, row * 0.4f)); advanceEventTime(100); up()
+            }
+        }
+        dragDown(); rule.waitUntil(8_000) { store.all().map { it.title } == listOf("Two", "One", "Three") }
+        rule.waitForIdle(); Thread.sleep(500)
+        dragDown(); rule.waitUntil(8_000) { store.all().map { it.title } == listOf("Two", "Three", "One") }
+    }
+
     @Test fun taskLinesHaveNoLongPress() {
         ready("r"); show(); waitFor(hasContentDescription(", ready for your go", substring = true))
         rule.onNode(hasContentDescription(", ready for your go", substring = true)).fetchSemanticsNode().config.contains(SemanticsActions.OnLongClick) shouldBe false

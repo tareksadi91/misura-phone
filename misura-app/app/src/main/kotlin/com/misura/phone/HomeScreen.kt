@@ -711,9 +711,9 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                 // (the map, then the photos) gives way and comes back smoothly, with the same timing (11 Dec).
                 Column(Modifier.fillMaxWidth().animateContentSize(tween(DOCK_MS, easing = M.ease), alignment = Alignment.BottomCenter), verticalArrangement = Arrangement.spacedBy(M.p)) {
                 // While Misura works, a message card from an earlier request stays: its Send goes out mid-run, as it does from Home
-                // (13 Dec, hand task 56). Not one this run is drafting (half built, Codex 16 Dec), nor one with more to do after its send
-                // (the run's answer would drop that carry-on).
-                val settledCard = say is Say.Approve && !say.more && o.steps.any { it.taskId == say.taskId && it.turn < o.turn }
+                // (13 Dec, hand task 56). Not one this run is drafting: it may be half built (Codex 16 Dec). Raw steps: the card's own
+                // waiting step is hidden from the shown ones.
+                val settledCard = say is Say.Approve && o.s.steps.any { it.taskId == say.taskId && it.turn < o.turn }
                 if (!thinking || settledCard) when (say) {
                     is Say.Question -> {
                         val choose = { i: Int -> scope.launch { agent.choose(o.s.id, i, o.s.revision).await() }; Unit }

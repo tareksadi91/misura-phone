@@ -8,15 +8,12 @@ Read `docs/SYSTEM.md` first. It is the source of truth for the interaction model
 - Required on every pull request: `python3 scripts/check-oss.py` (plus `python3 scripts/test-check-oss.py` when the checker changes) from the repository root, and `./gradlew :core:test :app:testDebugUnitTest` from `misura-app/`. Connected-device tests are required when the change touches what they cover; paid or credential-dependent evaluations (for example `UseAppEval`) stay opt-in. See `CONTRIBUTING.md`.
 - This repository is public. Never commit personal data, credentials, device serials, real notification/chat text or unredacted screenshots/logs (see `CONTRIBUTING.md` and `SECURITY.md`). Security issues go through private vulnerability reporting, not public issues.
 
-## Principles (every fix and feature, without being asked)
+## Clean architecture: no patch on patch, no overfitting (every change, without being asked)
 
-- **General, never overfit.** Fix the general cause. Prefer the fix that removes or simplifies code. No rule, branch or prompt line that only covers the case just seen. Before proposing a fix, say in one line whether it is general or overfit, and which simpler fix was considered. Ask: would this still make sense if this exact bug had never been seen?
-- **No per-app, per-site or per-product rules** in code or prompts. The agent works out the goal and chooses its tools and sources; prompts state general rules ("compare relevant marketplaces"), never named lists for one case.
-- **Facts from code, judgment from the model.** What Misura did (what it read, sent, counted, where it looked) is reported by code from what really happened; the model decides relevance and says why. Never have the model write a claim code could state truthfully.
-- **Second opinion on the approach before building.** Any non-trivial fix or feature gets a design check from a model of a different family (approach, overfitting, clean architecture) before code is written; maintainer setup: Codex Astra. Bring the owner the version that survived, not the first idea.
-- **A failed real-world test is a design question, not a patch.** Stop, find the root cause, agree one short design, rebuild cleanly. Never stack patches.
-- **Speed comes from structure**, never from a smaller model or lower thinking level.
-- **Respect site terms.** Never make a site whose terms forbid crawling or automation a default source.
+- **Build the architecture well, don't patch it.** Fix the general cause. Prefer the change that removes, merges or simplifies code over one that adds a condition. If a fix needs a new flag, branch or special state, stop and ask whether the design is wrong.
+- **No overfitting.** No rule, branch or prompt line that only covers the case just seen, and no per-app, per-site or per-product rules in code or prompts. Ask: would this change still make sense if this exact bug had never been seen? Before proposing a fix, say in one line whether it is general or overfit, and which simpler fix was considered.
+- **No patch on patch.** When a fix fails, or a real-world test fails, stop coding: find the root cause, agree one short design, and rebuild cleanly (from `main` if needed), carrying over only what is general. Never stack a second patch on the first.
+- **Check the approach before building.** Any non-trivial fix or feature gets a design check from a model of a different family (clean architecture, overfitting, simpler alternative) before code is written; maintainer setup: Codex Astra. Bring the owner the version that survived, not the first idea.
 
 ## Rules
 

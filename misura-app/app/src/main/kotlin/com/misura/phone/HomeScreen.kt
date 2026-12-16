@@ -710,8 +710,11 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                 // One slot for the bottom card, always there: its size animates when a card comes or goes, so what sits above
                 // (the map, then the photos) gives way and comes back smoothly, with the same timing (11 Dec).
                 Column(Modifier.fillMaxWidth().animateContentSize(tween(DOCK_MS, easing = M.ease), alignment = Alignment.BottomCenter), verticalArrangement = Arrangement.spacedBy(M.p)) {
-                // While Misura works, only a message card stays: its Send goes out mid-run, as it does from Home (13 Dec, hand task 56).
-                if (!thinking || say is Say.Approve) when (say) {
+                // While Misura works, a message card from an earlier request stays: its Send goes out mid-run, as it does from Home
+                // (13 Dec, hand task 56). Not one this run is drafting (half built, Codex 16 Dec), nor one with more to do after its send
+                // (the run's answer would drop that carry-on).
+                val settledCard = say is Say.Approve && !say.more && o.steps.any { it.taskId == say.taskId && it.turn < o.turn }
+                if (!thinking || settledCard) when (say) {
                     is Say.Question -> {
                         val choose = { i: Int -> scope.launch { agent.choose(o.s.id, i, o.s.revision).await() }; Unit }
                         // A message typed in an app (the card names the chat and shows the exact words) is a message card like any

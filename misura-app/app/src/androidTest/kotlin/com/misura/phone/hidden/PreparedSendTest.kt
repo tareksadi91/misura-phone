@@ -237,7 +237,7 @@ class PreparedSendTest {
             ScreenHold.wanted = { true } // a voice conversation is on
             shell("input keyevent KEYCODE_SLEEP"); Thread.sleep(3_000)
             val sends = com.misura.core.voice.ControllerVoiceSends(r.tasks, r.controller)
-            runBlocking { val w = sends.waiting(listOf(r.message()!!.id)); w.size shouldBe 1; sends.send(w); sends.outcome(w) shouldBe "Sent." }
+            runBlocking { val w = sends.waiting(listOf(r.message()!!.id)); w.size shouldBe 1; sends.send(w); io.kotest.assertions.withClue(r.message()!!.history.joinToString()) { sends.outcome(w) shouldBe "Sent." } }
             r.message()!!.state shouldBe TaskState.DONE
         } finally {
             ScreenHold.wanted = was

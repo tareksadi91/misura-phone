@@ -145,6 +145,19 @@ class DraftTest {
         told shouldContain "number 1 went out"; told shouldContain "number 2 did not"; told.contains("Guest") shouldBe false
     }
 
+    /** A reply's messages land on the card in one write: a screen that reads between saves never shows a part of the group (16 Dec). */
+    @Test fun aThreeMessageReplyIsNeverSavedHalfBuilt() = runTest {
+        val d = FakeDrafter(mapOf("neighborb" to "NeighborB", "guest" to "Guest", "frienda" to "FriendA"))
+        val brain = ScriptedBrain(Calls(listOf("NeighborB", "Guest", "FriendA").mapIndexed { i, to -> Triple(DRAFT_MESSAGE, obj("to" to JsonPrimitive(to), "text" to JsonPrimitive("Dinner at 8")), "c$i") }))
+        val inner = InMemorySessionStore(); val saved = mutableListOf<Session>()
+        val store = object : SessionStore by inner { override suspend fun save(s: Session) { saved += s; inner.save(s) } }
+        val agent = Agent(store, brain, emptyList(), { testScheduler.currentTime }, this, drafter = d)
+        val id = agent.start("tell NeighborB, Guest and FriendA dinner is at 8", TurnOrigin.OWNER); advanceUntilIdle()
+        (store.load(id)!!.say as Say.Approve).all shouldBe listOf("task-1", "task-2", "task-3")
+        // Every save shows either no card or the whole group with all its send steps.
+        saved.mapNotNull { s -> (s.say as? Say.Approve)?.let { it.all.size to s.steps.count { st -> st.taskId != null } } }.distinct() shouldBe listOf(3 to 3)
+    }
+
     @Test fun withoutADrafterTheToolIsNotOffered() = runTest {
         var offered: List<String> = emptyList()
         val brain = object : Brain { override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply { offered = tools.map { it.name }; return text("ok")() } }

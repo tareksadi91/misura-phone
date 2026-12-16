@@ -709,7 +709,9 @@ class Agent(
                     var quiet = false
                     var unfinishedWork = false
                     val doneLines = mutableMapOf<Int, String>() // call index → the line code says for a hand-over
-                    var drafts = 0 // drafts in this one reply: the first takes the card, the rest join it
+                    // This reply's messages: one card, published in one write once the reply is done (16 Dec).
+                    val group = mutableListOf<Draft.Ready>()
+                    fun draft(d: Draft.Ready) { if (group.isEmpty()) pending += { setCard(id, turnNo, group) }; group += d }
                     val results = reply.calls.mapIndexed { index, c ->
                         if (finishing) {
                             if (c.name !in FINAL_VIEWS || index >= 2) throw TooManySteps()
@@ -758,7 +760,7 @@ class Agent(
                                     to == null || body == null -> view { throw ViewError("draft_message needs \"to\" and \"text\"") }
                                     appArg != null && (app == null || !DRAFT_APP.matches(app)) -> error("draft_message app must be an exact package name")
                                     else -> when (val d = drafter.draft(to, body, app).also { outside = true }) {
-                                        is Draft.Ready -> view { val first = drafts++ == 0; pending += { setDraft(id, turnNo, d, first = first) } }
+                                        is Draft.Ready -> view { draft(d) }
                                         // Not a view error: the model can ask who they mean, or try the name as the chat shows it.
                                         is Draft.NoChat -> { unfinishedWork = true; JsonObject(error(missLine(d, body, app)) + (QUICK_REPLY_MISS to JsonPrimitive(d.to))) }
                                     }
@@ -794,8 +796,7 @@ class Agent(
                                 ?.also { r -> (r[KEEPS_CARD] as? JsonPrimitive)?.content?.let { line -> pending += { besideCard(id, line) }; ended = true; asking = true } }
                                 // A message the tool typed and stopped before Send is a task of its own (foundation step 1): its card is a
                                 // draft's, drawn from the task, never from the result's words. Nothing later in this reply runs.
-                                ?.also { r -> preparedTask(r)?.let { tid -> drafter?.pending(tid) }?.let { d -> val first = drafts++ == 0
-                                    pending += { setDraft(id, turnNo, d, first = first) }; ended = true; asking = true } }
+                                ?.also { r -> preparedTask(r)?.let { tid -> drafter?.pending(tid) }?.let { d -> draft(d); ended = true; asking = true } }
                                 ?: error("unknown tool ${c.name}")
                         }
                         tools[c.name]?.takeIf { it.ownerRequest && it.ownerAction(c.args) != null }?.let {
@@ -842,7 +843,7 @@ class Agent(
                     if (said.isNotEmpty()) turnNo = turnNumber(store.turns(id))
                     // A line or cards drawn up before the model knew your new words are not shown: it goes again, knowing them.
                     // A step's own question card stays: that step had the words when it stopped ([Tool.steer]).
-                    val awaitingUser = drafts > 0 || asking || results.any { (call, result) -> call.name == "ask" && result.containsKey("ok") }
+                    val awaitingUser = group.isNotEmpty() || asking || results.any { (call, result) -> call.name == "ask" && result.containsKey("ok") }
                     if (ended && (said.isEmpty() || asking) && (!unfinishedWork || awaitingUser)) {
                         idle(id)
                         // A quiet end finished the card: the all-sent alert comes now, as it did when a card had nothing more to do.
@@ -865,18 +866,18 @@ class Agent(
         store.load(id)?.let { store.save(it.copy(items = Items(found.take(MAX_ITEMS)), places = null)) }
     }
     private suspend fun setItems(id: String, i: Items, line: String?) { val s = store.load(id)!!; store.save(withSay(s, line?.let { Say.Answer(it) }).copy(items = i, places = null)) }
-    /** The draft's card plus its will step. A replaced draft's step hides at render ([shownSteps]); the saved step stays. */
-    /** [first] = the first draft of a model reply: it takes the card (what was there is retired). Later drafts of the same reply join it. */
-    /** Every message card carries on once sent (more = true): the model then says what is left or ends quietly; code no longer trusts it to remember (11 Dec). */
-    private suspend fun setDraft(id: String, turnNo: Int, d: Draft.Ready, first: Boolean = true) {
+    /**
+     * A model reply's messages become the card in one write, each with its will step, so a screen reading between saves never
+     * sees part of the group (16 Dec). The card that was there is retired. A replaced draft's step hides at render ([shownSteps]);
+     * the saved step stays. Every message card carries on once sent (more = true): the model then says what is left or ends quietly (11 Dec).
+     */
+    private suspend fun setCard(id: String, turnNo: Int, group: List<Draft.Ready>) {
         val s = store.load(id)!!
-        val recovered = pendingDraft(s)
-        val old = s.say as? Say.Approve ?: recovered
-        val will = Step(UUID.randomUUID().toString(), turnNo, "Send to ${d.name}", StepState.WILL, null, clock(), taskId = d.taskId, app = d.pkg,
-            draftGroup = if (first || old == null) d.taskId else old.taskId)
-        val say = if (first || old == null) { old?.all?.filter { it != d.taskId }?.forEach { drafter?.discard(it) }; Say.Approve(d.taskId, d.name, d.app, more = true) }
-            else old.copy(more = true, also = old.also + Say.Also(d.taskId, d.name))
-        store.save(s.copy(say = say, approvalAnswer = null, approvalAside = null, steps = s.steps + will, revision = s.revision + 1))
+        val head = group.first(); val ids = group.map { it.taskId }
+        ((s.say as? Say.Approve) ?: pendingDraft(s))?.all?.filter { it !in ids }?.forEach { drafter?.discard(it) }
+        val wills = group.map { d -> Step(UUID.randomUUID().toString(), turnNo, "Send to ${d.name}", StepState.WILL, null, clock(), taskId = d.taskId, app = d.pkg, draftGroup = head.taskId) }
+        val card = Say.Approve(head.taskId, head.name, head.app, more = true, also = group.drop(1).map { Say.Also(it.taskId, it.name) })
+        store.save(s.copy(say = card, approvalAnswer = null, approvalAside = null, steps = s.steps + wills, revision = s.revision + 1))
     }
 
     /**

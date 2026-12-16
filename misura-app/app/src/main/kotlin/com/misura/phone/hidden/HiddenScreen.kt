@@ -68,7 +68,18 @@ open class ShizukuHiddenScreen(private val ctx: Context) : HiddenScreen {
     }
 
     /** A run carries on on a screen that was parked: the hold may be over and the phone dark again. */
-    suspend fun again(s: DisplaySession) = io { val svc = live(s); ScreenHold.opened(ctx, s.sessionId) { svc.exec(arrayOf("input", "keyevent", "KEYCODE_WAKEUP")) } }
+    suspend fun again(s: DisplaySession) {
+        io { val svc = live(s); ScreenHold.opened(ctx, s.sessionId) { svc.exec(arrayOf("input", "keyevent", "KEYCODE_WAKEUP")) } }
+        // The wake key returns at once; the hidden display follows the phone's screen some time later (emulator: up to 3 s). Reading or
+        // tapping before it is on reads the frame from before the sleep, or taps nothing (PreparedSendTest, 16 Dec). Wait for it, 5 s at most.
+        val end = System.nanoTime() + 5_000_000_000L
+        while (!lit(s.displayId) && System.nanoTime() < end) kotlinx.coroutines.delay(50)
+    }
+
+    /** The hidden display is on. Unknown display (not visible to this app): the phone's own screen decides, as the hidden one follows it. */
+    private fun lit(displayId: Int): Boolean =
+        ctx.getSystemService(android.hardware.display.DisplayManager::class.java)?.getDisplay(displayId)?.let { it.state == android.view.Display.STATE_ON }
+            ?: (ctx.getSystemService(android.os.PowerManager::class.java)?.isInteractive == true)
 
     override suspend fun launch(s: DisplaySession, pkg: String, activity: String?, deepLink: String?): Boolean = io {
         // Every hidden launch (first open, relaunch, scripted chat) passes here; a protected app is never started.

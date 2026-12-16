@@ -8,6 +8,13 @@ Read `docs/SYSTEM.md` first. It is the source of truth for the interaction model
 - Required on every pull request: `python3 scripts/check-oss.py` (plus `python3 scripts/test-check-oss.py` when the checker changes) from the repository root, and `./gradlew :core:test :app:testDebugUnitTest` from `misura-app/`. Connected-device tests are required when the change touches what they cover; paid or credential-dependent evaluations (for example `UseAppEval`) stay opt-in. See `CONTRIBUTING.md`.
 - This repository is public. Never commit personal data, credentials, device serials, real notification/chat text or unredacted screenshots/logs (see `CONTRIBUTING.md` and `SECURITY.md`). Security issues go through private vulnerability reporting, not public issues.
 
+## Clean architecture: no patch on patch, no overfitting (every change, without being asked)
+
+- **Build the architecture well, don't patch it.** Fix the general cause. Prefer the change that removes, merges or simplifies code over one that adds a condition. If a fix needs a new flag, branch or special state, stop and ask whether the design is wrong.
+- **No overfitting.** No rule, branch or prompt line that only covers the case just seen, and no per-app, per-site or per-product rules in code or prompts. Ask: would this change still make sense if this exact bug had never been seen? Before proposing a fix, say in one line whether it is general or overfit, and which simpler fix was considered.
+- **No patch on patch.** When a fix fails, or a real-world test fails, stop coding: find the root cause, agree one short design, and rebuild cleanly (from `main` if needed), carrying over only what is general. Never stack a second patch on the first.
+- **Check the approach before building.** Any non-trivial fix or feature gets a design check from a model of a different family (clean architecture, overfitting, simpler alternative) before code is written; maintainer setup: Codex Astra. Bring the owner the version that survived, not the first idea.
+
 ## Rules
 
 - Any change to cards, tokens, components, agent tools, routes, flows or the build order updates `docs/SYSTEM.md` in the same commit (decisions log + the section it touches).

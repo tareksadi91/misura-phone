@@ -150,10 +150,13 @@ class PreparedSendTest {
             // As MisuraGraph: a confirmed send teaches the route (step 4).
             hints?.let { h -> val learning = com.misura.phone.hands.RouteLearning(store::sessionForTask, store::turns, tasks, h); controller.onSent = { t -> scope.launch { learning.sent(t) } } }
         }
-        val agent = Agent(store, main, listOf(useApp), System::currentTimeMillis, scope, turnTimeoutMs = 300_000, drafter = drafter)
+        /** As MisuraGraph: a voice conversation hears when a session settles (VoiceWork.joined). */
+        @Volatile var settled: (com.misura.core.agent.Session) -> Unit = {}
+        val agent = Agent(store, main, listOf(useApp), System::currentTimeMillis, scope, turnTimeoutMs = 300_000, drafter = drafter, onSettled = { settled(it) })
         fun home(voice: com.misura.phone.voice.Voice? = null) = rule.setContent { HomeScreen(agent, store, photos = null, openRequest = null, sends = Sends(tasks, controller, scope), voice = voice) }
-        /** The message task behind the latest session's card (the card is drawn from it). */
-        fun message() = runBlocking { (store.recent(5).firstOrNull()?.say as? Say.Approve)?.let { tasks.load(it.taskId) } }
+        /** The message task behind the newest card (the card is drawn from it). Its session need not be the newest: over the voice another
+         *  request is a thread of its own (4 Dec). */
+        fun message() = runBlocking { store.recent(5).firstNotNullOfOrNull { it.say as? Say.Approve }?.let { tasks.load(it.taskId) } }
     }
 
     private fun waitText(t: String, ms: Long = 30_000) = rule.waitUntil(ms) { rule.onAllNodes(hasText(t, substring = true)).fetchSemanticsNodes().isNotEmpty() }
@@ -259,7 +262,7 @@ class PreparedSendTest {
     @Test fun overVoiceTheCardOutlivesASecondRequestAndHomeSendPostsOnce() {
         val hand = Hand("see you soon")
         val r = Rig(Script(useAppCall("send see you soon to FriendB"), says("It is noon.")), hand)
-        val work = VoiceWork(scope, { r.agent }, r.store::load, r.store::turns)
+        val work = VoiceWork(scope, { r.agent }, r.store::load, r.store::turns).also { r.settled = it.joined {} }
         val sent = java.util.Collections.synchronizedList(mutableListOf<String>())
         val link = VoiceLink(OpenAiVoice("k"), object : VoiceOut { override fun play(itemId: String, pcm: ByteArray) {}; override fun interrupt() = emptyMap<String, Long>() }, { reply -> work.open(reply) }, {})
             .also { it.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() {} }) }
@@ -270,11 +273,11 @@ class PreparedSendTest {
         }
         fun answered(call: String) = sent.any { "function_call_output" in it && "\"$call\"" in it }
         say("i1", "tell FriendB see you soon", "c1")
-        runBlocking { repeat(300) { if (answered("c1")) return@repeat; delay(100) } }
+        runBlocking { repeat(300) { if (answered("c1")) return@repeat; delay(100) } }; answered("c1") shouldBe true
         val id = r.store.let { s -> runBlocking { s.recent(5).first().id } }
         (runBlocking { r.store.load(id) }!!.say is Say.Approve) shouldBe true
         say("i2", "what time is it", "c2")
-        runBlocking { repeat(300) { if (answered("c2")) return@repeat; delay(100) } }
+        runBlocking { repeat(300) { if (answered("c2")) return@repeat; delay(100) } }; answered("c2") shouldBe true
         val s = runBlocking { r.store.load(id) }!!
         s.status shouldBe SessionStatus.IDLE
         (s.say is Say.Approve) shouldBe true // still the message's card

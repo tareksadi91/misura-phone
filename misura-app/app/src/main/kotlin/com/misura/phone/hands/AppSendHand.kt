@@ -112,7 +112,7 @@ class AppSendHand(
             if (ScreenReader.userIsInApp(pkg)) return HandResult.Failed("you have the app open; nothing was sent", dispatched = false)
             // The prepared screen went dark with the phone while it waited (the hold is let go then): light it again, dim and still locked,
             // and give the app a moment to draw before reading it (phone, 4 Dec: every Send from the pocket failed here).
-            useApp.wake(h.s)
+            if (!useApp.wake(h.s)) return HandResult.Failed("the screen didn't come back on; nothing was sent", dispatched = false)
             // Once lit, the app may still be redrawing: the screen counts as back when it is the app's and reads whole, 2 s at most.
             var tree: com.misura.phone.hidden.UiNode? = null
             var mine = false

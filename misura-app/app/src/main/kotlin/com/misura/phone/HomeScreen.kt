@@ -310,7 +310,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     val density = LocalDensity.current
     val imeOnScreen by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
     val requestKeyboard = plainHome && (focused || imeOnScreen) && !sheet.engaged && !listening && renameId == null
-    LaunchedEffect(plainHome) { if (!plainHome) renameId = null }
+    LaunchedEffect(plainHome) { if (!plainHome) { renameId = null; menuFor = null } } // a menu left open never comes back stale (Codex re-check)
     LaunchedEffect(renameId) {
         if (renameId != null) {
             // Same as the bottom field: the keyboard going away (Back) ends the rename without saving.

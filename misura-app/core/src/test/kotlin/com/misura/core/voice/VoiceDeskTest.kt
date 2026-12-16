@@ -242,12 +242,21 @@ class VoiceDeskTest {
         val t = Transcript(); repeat(200) { i -> t.said("o$i", "y".repeat(100)) }
         (t.chars <= 12_000) shouldBe true
     }
+    /** Owner, 15 Dec: a line that already names the options was followed by the card's buttons as a spoken list ("Choices: Walk, Bike,
+     *  Transit."). The line is said as it is; the buttons go along only as a note for the voice, never as a list to read out. */
+    @Test fun aQuestionsOptionsAreNotAddedAsASpokenList() {
+        val line = "37 minutes on foot, 10 by bike, 11 by tram. How do you want to go?"
+        val said = VoiceDesk.spoken(Session("s", SessionStatus.IDLE, 0, 0, say = Say.Question(line, listOf("Walk", "Bike", "Transit"))))
+        said.startsWith("$line (") shouldBe true
+        said shouldNotContain "Choices:"
+        said shouldContain "only if the question above does not already name these options"
+    }
     @Test fun cardsAreNeverReadOutAsDone() {
         val s = Session("s", SessionStatus.IDLE, 0, 0)
         VoiceDesk.spoken(s.copy(say = Say.Approve("t", "Friend", "app")), draftWaits = true) shouldBe VoiceDesk.NEEDS_OK
         VoiceDesk.spoken(s.copy(say = Say.Approve("t", "Friend", "app"))) shouldBe "Check the message status on the phone."
         VoiceDesk.spoken(s.copy(say = Say.Question("Pay 40 euros?", listOf("Go ahead", "No"), gate = "g"))) shouldBe VoiceDesk.NEEDS_OK
-        VoiceDesk.spoken(s.copy(say = Say.Question("Which one?", listOf("A", "B")))) shouldBe "Which one? Choices: A, B."
+        VoiceDesk.spoken(s.copy(say = Say.Question("Which one?", listOf("A", "B")))) shouldBe "Which one? " + VoiceDesk.CHOICES.format("A, B")
         VoiceDesk.spoken(s.copy(say = Say.Problem("Took too long."))) shouldBe "Took too long."
         VoiceDesk.spoken(s.copy(say = Say.Answer("Here."), places = Places(listOf("1", "2")))) shouldBe "Here."
         VoiceDesk.spoken(s.copy(places = Places(listOf("1", "2")))) shouldBe "Found 2 places."

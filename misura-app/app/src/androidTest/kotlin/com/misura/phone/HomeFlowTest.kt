@@ -677,6 +677,28 @@ class HomeFlowTest {
         sent.map { it["content"] to it["recipient"] } shouldBe listOf("There in 5" to "k1")
     }
 
+    /** 13 Dec, hand task 56: a second request in the card's own conversation hid the card, and Send waited for that run. */
+    @Test fun aMessageCardStaysAndSendsWhileASecondRequestRuns() {
+        val sent = mutableListOf<Payload>()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val brain = object : Brain {
+            var calls = 0
+            override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply =
+                if (calls++ == 0) draft() else { gate.await(); text("Found two.")() }
+        }
+        messaging(brain, sent); ask("tell FriendA we'll be there in 5")
+        waitText("There in 5")
+        try {
+            ask("check Vinted for a Nothing Ear 3")
+            rule.waitUntil(5_000) { runBlocking { store.recent(1).single().status == SessionStatus.THINKING } }
+            rule.onNodeWithText("There in 5", substring = true).assertExists() // the card stays while the second request runs
+            rule.onNodeWithText("Send").performClick()
+            rule.waitUntil(5_000) { sent.size == 1 } // out now, not when the run ends
+        } finally { gate.complete(Unit) }
+        waitText("Found two.")
+        sent.size shouldBe 1
+    }
+
     /**
      * Orange texture glyphs in the open lower band of the screen (design-system §12 Atmosphere). Screen text is neutral and
      * cards are opaque neutral surfaces, so orange there can only be the texture. Pixel sampling keeps the texture free of semantics.

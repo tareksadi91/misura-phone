@@ -273,4 +273,19 @@ class DraftTest {
         store.load(id)!!.say shouldBe Say.Answer("Stopped.")
         stopped shouldBe 1
     }
+
+    /** 13 Dec, hand task 56: a card's Send in the same conversation as a running request waited for that run (resumeDraft queues behind it). */
+    @Test fun sendOnACardDoesNotWaitForARequestRunningInTheSameConversation() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val brain = ScriptedBrain(draftCall("NeighborB", "hi"), { gate.await(); text("Found two.")() })
+        val store = InMemorySessionStore()
+        val agent = Agent(store, brain, emptyList(), { testScheduler.currentTime }, this, drafter = FakeDrafter(mapOf("neighborb" to "NeighborB")))
+        val id = agent.start("say hi to NeighborB", TurnOrigin.OWNER); advanceUntilIdle()
+        val card = store.load(id)!!.say as Say.Approve
+        agent.followUp(id, "check Vinted for a Nothing Ear 3"); testScheduler.runCurrent()
+        store.load(id)!!.status shouldBe SessionStatus.THINKING
+        val resumed = agent.resumeDraft(id, card.taskId); testScheduler.runCurrent()
+        resumed.isCompleted shouldBe true // the tap goes on to send now, not when Vinted is done
+        gate.complete(Unit); advanceUntilIdle()
+    }
 }

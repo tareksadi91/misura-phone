@@ -710,7 +710,8 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                 // One slot for the bottom card, always there: its size animates when a card comes or goes, so what sits above
                 // (the map, then the photos) gives way and comes back smoothly, with the same timing (11 Dec).
                 Column(Modifier.fillMaxWidth().animateContentSize(tween(DOCK_MS, easing = M.ease), alignment = Alignment.BottomCenter), verticalArrangement = Arrangement.spacedBy(M.p)) {
-                if (!thinking) when (say) {
+                // While Misura works, only a message card stays: its Send goes out mid-run, as it does from Home (13 Dec, hand task 56).
+                if (!thinking || say is Say.Approve) when (say) {
                     is Say.Question -> {
                         val choose = { i: Int -> scope.launch { agent.choose(o.s.id, i, o.s.revision).await() }; Unit }
                         // A message typed in an app (the card names the chat and shows the exact words) is a message card like any
@@ -759,7 +760,8 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                         val approvalScroll = key(cardKey) { rememberScrollState() }
                         // Don't (and the swipe): the agent declines exactly this card, as a spoken no or discard_draft would.
                         val dont = suspend { agent.declineDraft(o.s.id, cardKey).await(); Unit }
-                        if (ts.isNotEmpty() && ts.all { it.state == TaskState.NEEDS_APPROVAL } && tapped != say.taskId) { go.key = cardKey; if (armed == null) go.now = { armed = cardKey } }
+                        // A spoken go mid-run could be about the run: only a tap sends then.
+                        if (!thinking && ts.isNotEmpty() && ts.all { it.state == TaskState.NEEDS_APPROVAL } && tapped != say.taskId) { go.key = cardKey; if (armed == null) go.now = { armed = cardKey } }
                         when {
                             ts.isEmpty() -> {}
                             // Said "go": a few seconds to take it back before anything leaves.

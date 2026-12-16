@@ -314,10 +314,16 @@ class Agent(
     }
 
     /** A fresh go on a reopened draft lets its list carry on; opening it alone never does. */
-    fun resumeDraft(sessionId: String, taskId: String): Deferred<Unit> = enqueue(sessionId) {
-        val s = store.load(sessionId) ?: return@enqueue
-        if ((s.say as? Say.Approve)?.taskId == taskId && (s.dismissedAt != null || s.status == SessionStatus.FAILED))
-            store.save(s.copy(dismissedAt = null, status = if (s.status == SessionStatus.FAILED) SessionStatus.IDLE else s.status))
+    fun resumeDraft(sessionId: String, taskId: String): Deferred<Unit> {
+        fun away(s: Session?) = s != null && (s.say as? Say.Approve)?.taskId == taskId && (s.dismissedAt != null || s.status == SessionStatus.FAILED)
+        // Nothing to bring back (the card is live): answer now. Queued, a Send tapped while a request runs in the same conversation
+        // waited for that whole run (13 Dec, hand task 56).
+        return scope.async {
+            if (away(store.load(sessionId))) enqueue(sessionId) {
+                val s = store.load(sessionId) ?: return@enqueue
+                if (away(s)) store.save(s.copy(dismissedAt = null, status = if (s.status == SessionStatus.FAILED) SessionStatus.IDLE else s.status))
+            }.await()
+        }
     }
 
     /**

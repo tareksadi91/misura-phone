@@ -59,7 +59,12 @@ internal class ListingsTool(private val exa: ExaListings?, private val pages: Re
             }
             put("required", JsonArray(listOf(JsonPrimitive("url"))))
         })
-    override fun label(args: JsonObject) = if (args["pick"] != null) "Checking those listings" else "Reading that results page"
+    // Named by the page's own site, so three reads in a row say where each went (owner, 16 Dec).
+    override fun label(args: JsonObject): String {
+        val site = args.field("url")?.let(::host)
+        return if (args["pick"] != null) site?.let { "Checking listings from $it" } ?: "Checking those listings"
+            else site?.let { "Reading $it" } ?: "Reading that results page"
+    }
     override fun summary(result: JsonObject) = (result["items"] as? JsonArray)?.size?.let { if (it == 1) "1 card found" else "$it cards found" }
 
     override suspend fun run(args: JsonObject): JsonObject {

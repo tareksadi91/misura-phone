@@ -50,7 +50,9 @@ internal class VoiceWork(private val scope: CoroutineScope, private val agent: (
             waitingForApproval = { agent().awaitingApproval(it) }, sends = sends(),
             // A spoken no is the card's Don't: the same decline, for exactly the messages read out.
             decline = { id, expected -> agent().declineDraft(id, expected).await() },
-            carried = if (active) prev!!.unanswered else emptyMap(), carriedThreads = if (active) prev!!.threadList else emptyMap()).also { desk = it }
+            carried = if (active) prev!!.unanswered else emptyMap(), carriedThreads = if (active) prev!!.threadList else emptyMap(),
+            // What still waited to be said or answered goes back to the front: questions asked again, readbacks read again (never their approval).
+            carriedFloor = if (active) prev!!.floorCarry else emptyList(), clock = now).also { desk = it }
     }
 
     /** The Agent's onSettled with the voice joined to it. A throw on one side never keeps the other from hearing. */

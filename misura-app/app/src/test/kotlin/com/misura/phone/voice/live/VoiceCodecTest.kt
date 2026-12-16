@@ -29,7 +29,7 @@ class OpenAiVoiceTest {
         // 4 Dec walk: "navigate me there" after finding a pub went out as a new request, lost the place and searched again.
         tool.obj("parameters")!!.obj("properties")!!.obj("thread")!!.str("description")!! shouldContain "navigate me there"
         s.str("instructions")!! shouldContain "[thread N]"
-        answer.str("name") shouldBe "answer_send"; answer.obj("parameters")!!.obj("properties")!!.keys shouldBe setOf("send")
+        answer.str("name") shouldBe "answer_send"; answer.obj("parameters")!!.obj("properties")!!.keys shouldBe setOf("send", "words")
         s.obj("audio")!!.obj("input")!!.obj("turn_detection")!!.str("type") shouldBe "semantic_vad"
         s.str("instructions")!! shouldContain "Never say or imply"
     }
@@ -47,18 +47,32 @@ class OpenAiVoiceTest {
         val done = buildJsonObject { put("type", "response.done"); putJsonObject("response") { put("status", "completed"); putJsonArray("output") {
             addJsonObject { put("type", "function_call"); put("name", "do_work"); put("call_id", "c1"); put("arguments", "{\"thread\":2,\"words\":\"send it\"}") }
             addJsonObject { put("type", "function_call"); put("name", "do_work"); put("call_id", "c2"); put("arguments", "{\"thread\":1.0,\"words\":\"start the navigation\"}") } } } }.toString()
-        c.parse(done) shouldBe listOf(VoiceEvent.HandOver("c1", 2, "send it"), VoiceEvent.HandOver("c2", 1, "start the navigation"), VoiceEvent.SpeechDone,
+        c.parse(done) shouldBe listOf(VoiceEvent.Calls(listOf(VoiceEvent.HandOver("c1", 2, "send it"), VoiceEvent.HandOver("c2", 1, "start the navigation"))), VoiceEvent.SpeechDone,
             VoiceEvent.Status("response done completed calls=2"))
     }
     /** 14 Dec walk: the owner said a place's name; the one call carried the voice's rewrite ("the nearest coffee shop") and the Agent never got the name. */
     @Test fun oneCallsWordsAreTheOwnersNotTheVoices() {
         val done = """{"type":"response.done","response":{"status":"completed","output":[{"type":"function_call","name":"do_work","call_id":"c1","arguments":"{\"words\":\"navigate to the nearest coffee shop\"}"}]}}"""
-        c.parse(done).first() shouldBe VoiceEvent.HandOver("c1")
+        c.parse(done).first() shouldBe VoiceEvent.Calls(listOf(VoiceEvent.HandOver("c1")))
     }
     /** Codex P2: "send it, and start the navigation" = a yes and one call; the call keeps its part, or the yes takes the transcript and navigation is lost. */
     @Test fun aYesBesideOneCallStillSplitsTheBreath() {
-        val done = """{"type":"response.done","response":{"status":"completed","output":[{"type":"function_call","name":"answer_send","call_id":"a1","arguments":"{\"send\":true}"},{"type":"function_call","name":"do_work","call_id":"c1","arguments":"{\"thread\":1,\"words\":\"start the navigation\"}"}]}}"""
-        c.parse(done).take(2) shouldBe listOf(VoiceEvent.Answer("a1", true), VoiceEvent.HandOver("c1", 1, "start the navigation"))
+        val done = """{"type":"response.done","response":{"status":"completed","output":[{"type":"function_call","name":"answer_send","call_id":"a1","arguments":"{\"send\":true,\"words\":\"send it\"}"},{"type":"function_call","name":"do_work","call_id":"c1","arguments":"{\"thread\":1,\"words\":\"start the navigation\"}"}]}}"""
+        c.parse(done).first() shouldBe VoiceEvent.Calls(listOf(VoiceEvent.Answer("a1", true, "send it"), VoiceEvent.HandOver("c1", 1, "start the navigation")))
+    }
+    /** 15 Dec: one answer alone gets the owner's transcript, never the voice's quote of it. */
+    @Test fun aLoneAnswerHasNoWordsOfItsOwn() {
+        val done = """{"type":"response.done","response":{"status":"completed","output":[{"type":"function_call","name":"answer_send","call_id":"a1","arguments":"{\"send\":true,\"words\":\"yes\"}"}]}}"""
+        c.parse(done).first() shouldBe VoiceEvent.Calls(listOf(VoiceEvent.Answer("a1", true)))
+    }
+    /** The owner's speech is named when it starts: whatever was at the front then is what it answers, however late its words come. */
+    @Test fun speechStartNamesItsItem() {
+        c.parse("""{"type":"input_audio_buffer.speech_started","item_id":"i9"}""") shouldBe listOf(VoiceEvent.SpeechStarted, VoiceEvent.Begun("i9"), VoiceEvent.Interrupted)
+    }
+    /** Only a response request asks the voice to speak (a readback can take a yes from then on). */
+    @Test fun onlyAResponseRequestSpeaks() {
+        c.speaks("""{"type":"response.create"}""") shouldBe true
+        c.result("c1", "x").first().let { c.speaks(it) } shouldBe false
     }
     @Test fun eventsAsSent() {
         c.parse("""{"type":"session.updated","session":{}}""") shouldBe listOf(VoiceEvent.Ready)
@@ -72,7 +86,7 @@ class OpenAiVoiceTest {
     }
     @Test fun aFinishedCallHandsOverAndACancelledOneDoesNot() {
         fun done(status: String, name: String = "do_work") = """{"type":"response.done","response":{"status":"$status","output":[{"type":"message"},{"type":"function_call","name":"$name","call_id":"c1","arguments":"{\"x\":\"buy\"}"}]}}"""
-        c.parse(done("completed")) shouldBe listOf(VoiceEvent.HandOver("c1"), VoiceEvent.SpeechDone, VoiceEvent.Status("response done completed calls=1"))
+        c.parse(done("completed")) shouldBe listOf(VoiceEvent.Calls(listOf(VoiceEvent.HandOver("c1"))), VoiceEvent.SpeechDone, VoiceEvent.Status("response done completed calls=1"))
         // Cancelled: no hand-over, no speech done; only the word-free status for the timing log.
         c.parse(done("cancelled")) shouldBe listOf(VoiceEvent.Status("response done cancelled calls=1"))
         c.parse(done("completed", "other")) shouldBe listOf(VoiceEvent.SpeechDone, VoiceEvent.Status("response done completed calls=1"))
@@ -143,17 +157,17 @@ class GeminiVoiceTest {
         s.arr("tools")!!.single().jsonObject.arr("functionDeclarations")!!.jsonArray.single().jsonObject.obj("parameters")!!.obj("properties")!!.keys shouldBe setOf("thread", "words")
     }
     @Test fun aGeminiCallNamesItsThreadAndANoteLeavesTheTurnOpen() {
-        c.parse("""{"toolCall":{"functionCalls":[{"id":"f1","name":"do_work","args":{"thread":3,"words":"start it"}}]}}""") shouldBe listOf(VoiceEvent.HandOver("f1", 3))
+        c.parse("""{"toolCall":{"functionCalls":[{"id":"f1","name":"do_work","args":{"thread":3,"words":"start it"}}]}}""") shouldBe listOf(VoiceEvent.Calls(listOf(VoiceEvent.HandOver("f1", 3))))
         json(c.note("x").single()).obj("clientContent")!!.toString() shouldContain "\"turnComplete\":false"
     }
     @Test fun wordsCloseBeforeTheCallThatIsAboutThem() {
         c.parse("""{"setupComplete":{}}""") shouldBe listOf(VoiceEvent.Ready)
         c.parse("""{"serverContent":{"inputTranscription":{"text":"play "}}}""") shouldBe listOf(VoiceEvent.SpeechStarted, VoiceEvent.Heard("g0", "play ", false))
         c.parse("""{"serverContent":{"inputTranscription":{"text":"jazz"}}}""") shouldBe listOf(VoiceEvent.Heard("g0", "jazz", false))
-        c.parse("""{"toolCall":{"functionCalls":[{"id":"f1","name":"do_work","args":{"x":"buy"}}]}}""") shouldBe listOf(VoiceEvent.Heard("g0", "play jazz", true), VoiceEvent.SpeechStopped, VoiceEvent.HandOver("f1"))
+        c.parse("""{"toolCall":{"functionCalls":[{"id":"f1","name":"do_work","args":{"x":"buy"}}]}}""") shouldBe listOf(VoiceEvent.Heard("g0", "play jazz", true), VoiceEvent.SpeechStopped, VoiceEvent.Calls(listOf(VoiceEvent.HandOver("f1"))))
         c.parse("""{"serverContent":{"inputTranscription":{"text":"and tea"}}}""") shouldBe listOf(VoiceEvent.SpeechStarted, VoiceEvent.Heard("g1", "and tea", false))
     }
-    @Test fun aCallWithoutWordsClosesNothing() { c.parse("""{"toolCall":{"functionCalls":[{"id":"f1","name":"do_work"}]}}""") shouldBe listOf(VoiceEvent.HandOver("f1")) }
+    @Test fun aCallWithoutWordsClosesNothing() { c.parse("""{"toolCall":{"functionCalls":[{"id":"f1","name":"do_work"}]}}""") shouldBe listOf(VoiceEvent.Calls(listOf(VoiceEvent.HandOver("f1")))) }
     @Test fun otherToolsAreIgnored() { c.parse("""{"toolCall":{"functionCalls":[{"id":"f1","name":"other"}]}}""").shouldBeEmpty() }
     @Test fun audioInterruptionTurnEndAndCancellation() {
         val a = c.parse("""{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AQI="}}]}}}""").single() as VoiceEvent.Audio

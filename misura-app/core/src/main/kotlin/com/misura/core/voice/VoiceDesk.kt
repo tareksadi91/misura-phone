@@ -15,6 +15,8 @@ sealed interface VoiceEvent {
     /** The owner began / stopped talking, as far as the provider says. */
     data object SpeechStarted : VoiceEvent
     data object SpeechStopped : VoiceEvent
+    /** The owner's speech that just started is item [itemId] (OpenAI names it at once; its words come later). */
+    data class Begun(val itemId: String) : VoiceEvent
     /** The provider dropped what the voice was saying (talked over): playback stops, work does not. */
     data object Interrupted : VoiceEvent
     /** The owner's transcribed words. [final] = this item is complete; a provider without finals sends pieces. */
@@ -27,10 +29,13 @@ sealed interface VoiceEvent {
     /** The voice called do_work. [thread] = the number of the thread the words go on with (null = a new thread). [words] = the voice's
      *  quote of the owner's words for this call, only when one breath held requests for several threads (null = all the words heard). */
     data class HandOver(val callId: String, val thread: Int? = null, val words: String? = null) : VoiceEvent
+    /** Every tool call of one completed response of the voice ([HandOver]s and [Answer]s), in its order: one breath, decided together.
+     *  [itemId] = the owner's speech item that response answers, when the provider knows it (OpenAI); words said after it are not its. */
+    data class Calls(val calls: List<VoiceEvent>, val itemId: String? = null) : VoiceEvent
     data class Cancelled(val callIds: List<String>) : VoiceEvent
     data class Failed(val code: String) : VoiceEvent
-    /** The voice heard the owner answer a readback and called its answer tool: [send] = yes. */
-    data class Answer(val callId: String, val send: Boolean) : VoiceEvent
+    /** The voice heard the owner answer and called its answer tool: [send] = yes. [words] = its part of the breath, only when split. */
+    data class Answer(val callId: String, val send: Boolean, val words: String? = null) : VoiceEvent
     /** Provider state for the timing log only (a response made, done and how, audio committed): never words. The desk ignores it. */
     data class Status(val what: String) : VoiceEvent
 }
@@ -43,13 +48,26 @@ fun interface VoiceSpeaker {
     /** Puts a line into the voice's conversation without making it speak: which number a new thread has. */
     fun note(text: String) {}
     val answers: Boolean get() = false
+    /** True: this speaker tells [VoiceDesk.spoke] when the request to speak what it was given actually went out (OpenAI may hold it
+     *  behind a response still running). False: what it is given is asked to be spoken at once. */
+    val reportsSpeech: Boolean get() = false
 }
+
+/** What Misura has to say, one item of the floor queue. [QUESTION] and [READBACK] wait for the owner's answer; a [RESULT] does not. */
+enum class FloorKind { RESULT, QUESTION, READBACK }
+
+/** An item still on the floor when a conversation ends: the next one (a reconnect or a click soon after) puts it back at the front. */
+data class FloorCarry(val session: String, val kind: FloorKind, val revision: Int, val deadline: Long?)
 
 /**
  * The one door between a realtime voice and the Agent. The voice only says "hand this over"; what goes to the Agent is the owner's own
  * transcribed words since the last hand-over, never the voice model's wording. Beside them goes the [transcript] of both sides, framed
  * as background (so "make a note of that idea" can find the idea), never as the owner's words. The Agent and its session own the work:
  * this approves nothing and cancels nothing. Closing it leaves running work to its card.
+ *
+ * What Misura says goes through one floor queue (plan voice-floor, 15 Dec): every result, question and readback, from whatever source,
+ * waits its turn; only the item at the front is given to the voice, and only the front takes an answer. One owner turn (one breath: its
+ * words and all tool calls of the response to it) is decided once, against what was at the front when the owner began to speak.
  */
 class VoiceDesk(
     private val scope: CoroutineScope,
@@ -83,8 +101,12 @@ class VoiceDesk(
     carried: Map<String, List<String>> = emptyMap(),
     /** The last conversation's numbered threads (number to session and its first words), when this one carries it on. */
     carriedThreads: Map<Int, Pair<String, String>> = emptyMap(),
+    /** What was still on the last conversation's floor: put back at the front once the voice is ready, questions asked again, readbacks
+     *  read again (a reconnect never carries a readback's approval), each with its own deadline. */
+    private val carriedFloor: List<FloorCarry> = emptyList(),
+    /** Wall time, for the one absolute deadline of a waiting question (it survives a reconnect). */
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    private fun reply(call: String, text: String) = speaker.reply(call, text)
     private val approves get() = sends != null && speaker.answers
     @Volatile private var closed = false
     /** Everything runs one at a time in the order it came: a tool call must never overtake the words it is about. */
@@ -99,8 +121,9 @@ class VoiceDesk(
     val threadList: Map<Int, Pair<String, String>> get() = threads.toMap()
     private fun numberOf(session: String, words: String): Int =
         threads.entries.firstOrNull { it.value.first == session }?.key ?: ((threads.keys.maxOrNull() ?: 0) + 1).also { threads[it] = session to words.take(LABEL_MAX) }
+    private fun threadOf(session: String) = threads.entries.firstOrNull { it.value.first == session }?.key
     /** What every line about [session] starts with, so the voice knows its thread. */
-    private fun tag(session: String) = threads.entries.firstOrNull { it.value.first == session }?.let { "[thread ${it.key}] " }.orEmpty()
+    private fun tag(session: String) = threadOf(session)?.let { "[thread $it] " }.orEmpty()
     /** The session the voice last spoke from or started: what a click soon after carries on. */
     private var last: String? = resume
     /** The session a click soon after carries on. */
@@ -108,7 +131,7 @@ class VoiceDesk(
     /** Each session's call still waiting for its result (the latest; an older one for the same session was merged). */
     private val pending = LinkedHashMap<String, String>()
     /** Results the last conversation still owed: no call waits for them here, so they are told. */
-    private val owed = LinkedHashSet(carried.keys)
+    private val owed = LinkedHashSet(carried.keys - carriedFloor.map { it.session }.toSet())
     /**
      * Sessions whose readback a spoken yes sent (11 Dec): Misura goes on with what is left, and that is told too. The value is the card a
      * later draft in it waits on, once said ("waits for your OK on the phone"); null while Misura works, which keeps the call open.
@@ -117,14 +140,19 @@ class VoiceDesk(
     /** The provider took the setup: before that, anything told is lost (Codex P2: a result done while the socket still connects). */
     private var voiceReady = false
     /** What this conversation still owes when it closes, for the next one if it carries on. ponytail: read after [close], no lock. */
-    val unanswered: Map<String, List<String>> get() = (pending.keys + owed + continuing.keys + sendingIn).associateWith { ours[it].orEmpty().toList() }
+    val unanswered: Map<String, List<String>> get() = (pending.keys + owed + continuing.keys + sendingIn + floor.map { it.session }).associateWith { ours[it].orEmpty().toList() }
+    /** The floor as it stands, for the next conversation: one entry per session, a readback if any of its items was one. Read after [close]. */
+    val floorCarry: List<FloorCarry> get() = floor.groupBy { it.session }.map { (id, items) ->
+        FloorCarry(id, if (items.any { it.kind == FloorKind.READBACK }) FloorKind.READBACK else items.first().kind, items.first().revision, items.first().deadline) }
     @Volatile private var calls = 0
-    val busy get() = calls > 0 || held.isNotEmpty() || continuing.values.any { it == null }
+    /** Items given to the voice whose speech was not yet asked for, or not given yet: queued speech keeps the line open (VoiceService
+     *  closes a quiet one). A question alone, already said, does not. */
+    @Volatile private var queued = 0
+    @Volatile private var waitingCalls = false
+    val busy get() = calls > 0 || waitingCalls || queued > 0 || continuing.values.any { it == null }
     /** Sessions with a follow-up turn still running, and sessions being opened. */
     private val running = HashSet<String>()
     private var starting = 0
-    /** The voice is still saying a result: a readback waits for it, so a yes to that result's question can't land on the readback (Codex review). */
-    private var voiceTalking = false
     private var talking = false
     /** The owner just stopped: what they said may be a correction on its way, so a result waits until the voice has dealt with it. */
     private var settling = false
@@ -143,52 +171,68 @@ class VoiceDesk(
     /** Pieces that went over before their item was complete: what still comes for that item must not go over twice. */
     private val sent = HashMap<String, String>()
 
-    // ---- A spoken go (owner, 4 Dec): code reads the message back; the voice hears the answer and calls answer_send. ----
-    // Three things protect it: the readback is code's words; one yes sends once (the controller); a yes belongs only to the readback just said.
-    // Timing, talking over the question and how the yes is worded don't matter (Siri's and Gemini's trade-off; accepted limits in SYSTEM.md).
-    /** The messages just read back in [session]. Anything else said to the voice ends it. */
-    private class Offer(val session: String, val msgs: List<Waiting>) {
-        /** Times the owner started speaking since it was handed to the voice (talking over its end counts): the answer is the first. */
-        var starts = 0
-        var rechecks = 0
+    // ---- The floor: one queue of what Misura says (15 Dec). ----
+    // Only the front item is given to the voice. A result leaves the floor once given; a question or readback stays until the owner's turn
+    // answers it, its thread moves on (Home, a newer state), or its one deadline passes while something waits behind it.
+    private enum class From { CALL, OWED, AFTER, CARRIED }
+    private class Item(val session: String, val revision: Int, val kind: FloorKind, var call: String?, val text: String, val msgs: List<Waiting>,
+        val from: From, var deadline: Long? = null) {
+        /** Which speaker call gave it to the voice (0 = not yet). */
+        var given = 0
+        /** Its speech request went out: from here it can take an answer. A yes over it counts (owner, 4 Dec); no playback check. */
+        var spoken = false
+        /** The first owner speech begun after it was spoken: only that turn can approve a readback (small talk between = read again). */
+        var firstStart = 0
     }
-    private var offer: Offer? = null
+    private val floor = ArrayDeque<Item>()
+    /** Speaker calls so far (each reply or tell), and how many of them the speaker reported as asked to be spoken. */
+    private var asked = 0
+    private var spokenUpTo = 0
+    /** A periodic look at a waiting front item while others wait behind it (Home's Send or Don't tells this conversation nothing). */
+    private var watching = false
+
+    // ---- Owner turns: one breath is one decision, against what was at the front when the owner began. ----
+    private class Start(val n: Int, val front: Item?)
+    private var starts = 0
+    private var lastStart: Start? = null
+    private val startOf = HashMap<String, Start>()
+    /** The calls of one response waiting for the owner's words, and the items the owner had spoken when they came. */
+    private class Batch(val calls: List<VoiceEvent>, val said: Set<String>, val item: String? = null)
+    private var batch: Batch? = null
+    /** Items whose words were used (a split's parts, an answer): what still comes of them is background, never the next request. */
+    private val claimed = HashSet<String>()
     /** Messages a yes is sending now: not read back again meanwhile. */
     private val sending = HashSet<String>()
     /** Their sessions: a conversation that closes mid-send (its line dropped) owes the next one what became of them. */
     private val sendingIn = HashSet<String>()
-    /** Which session state the last answer beside a waiting card was said from (id, revision): each turn's answer is said, even the same words twice. */
-    private var asideSaid: Pair<String, Int>? = null
 
-    /** The owner's [send] to the last readback, from the voice's tool ([call]) or from a whole yes or no handed over. */
-    private suspend fun answer(call: String, send: Boolean) {
-        val o = offer ?: run { onStep("answer without a readback"); reply(call, NOTHING_ASKED); return }
-        // What was said up to the answer was talk with the voice, not a request: it never goes to Misura later.
-        heard.clear(); open.clear()
-        // Not the first thing the owner said after it (small talk came between, or the voice made a yes up): read it back again, send nothing.
-        if (o.starts != 1) {
-            val still = runCatching { sends!!.waiting(o.msgs.map { it.taskId }) }.getOrDefault(emptyList())
-            if (still.size != o.msgs.size) { offer = null; onStep("answer to a gone readback"); reply(call, NOTHING_ASKED); return }
-            offer = Offer(o.session, still); onStep("answer not first: read again"); reply(call, READ + readback(still)); return
-        }
-        offer = null; sending += o.msgs.map { it.taskId }; sendingIn += o.session; onStep(if (send) "spoken go: sending" else "spoken no")
-        scope.launch {
-            runCatching { if (send) sends!!.send(o.msgs) else decline(o.session, o.msgs.map { it.taskId to it.digest }) }
-            val line = runCatching { sends!!.outcome(o.msgs) }.getOrDefault(NOT_CONFIRMED)
-            work.trySend { sending -= o.msgs.map { it.taskId }.toSet(); sendingIn -= o.session; if (send && line == SENT) continuing[o.session] = null; onStep("spoken outcome"); reply(call, line); look() }
-        }
-    }
+    /** Every speaker call that may speak goes through here, so the desk counts them as the speaker does. */
+    private fun reply(call: String, text: String): Int { speaker.reply(call, text); return said() }
+    private fun tell(text: String): Int { speaker.tell(text); return said() }
+    private fun said(): Int { asked++; if (!speaker.reportsSpeech) spokenUpTo = asked; return asked }
 
     fun on(e: VoiceEvent) { work.trySend { take(e) } }
 
-    /** Every settled session of the app passes here; only this conversation's own counts. */
-    fun settled(s: Session) { work.trySend { if (s.id in pending || s.id in owed || s.id in continuing || s.id == offer?.session) look() } }
+    /** The speaker's request to speak went out, covering its first [upTo] calls. */
+    fun spoke(upTo: Int) { work.trySend { if (upTo > spokenUpTo) { spokenUpTo = upTo; look() } } }
 
-    /** The voice is ready to speak: a result owed from the last conversation may already be done. */
+    /** Every settled session of the app passes here; only this conversation's own counts. */
+    fun settled(s: Session) { work.trySend { if (s.id in pending || s.id in owed || s.id in continuing || floor.any { it.session == s.id }) look() } }
+
+    /** The voice is ready to speak: what the last conversation left on its floor goes back to the front; an owed result may be done. */
     fun ready() { work.trySend {
         voiceReady = true
         // A new socket knows no numbers: the carried-on threads are named once.
         if (threads.isNotEmpty()) speaker.note(ROSTER + threads.entries.joinToString("; ") { (n, t) -> "$n: \"${t.second}\"" } + ".")
+        val back = mutableListOf<Item>()
+        for (c in carriedFloor) {
+            val s = runCatching { load(c.session) }.getOrNull()
+            // Moved on meanwhile (Home, a newer turn): said as it stands now, as any earlier result.
+            if (s == null || s.dismissedAt != null || s.revision != c.revision || s.status == SessionStatus.THINKING) { owed += c.session; continue }
+            // Said as from before the drop; a readback in code's words as always.
+            back += items(s, null, From.CARRIED, readbacks = c.kind == FloorKind.READBACK, prefix = EARLIER).onEach { it.deadline = c.deadline }
+        }
+        floor.addAll(0, back); back.forEach { pushed(it) }
         look()
     } }
 
@@ -200,41 +244,73 @@ class VoiceDesk(
     private suspend fun take(e: VoiceEvent) {
         when (e) {
             // A start without a stop (noise, a lost event) must not hold a result for good.
-            is VoiceEvent.SpeechStarted -> { talking = true; settling = false; voiceTalking = false; offer?.let { it.starts++ }; val n = ++speech; scope.launch { delay(TALK_MAX_MS); work.trySend { if (speech == n) { talking = false; settling = false; look() } } } }
+            is VoiceEvent.SpeechStarted -> { talking = true; settling = false; begin(); val n = ++speech; scope.launch { delay(TALK_MAX_MS); work.trySend { if (speech == n) { talking = false; settling = false; look() } } } }
+            is VoiceEvent.Begun -> { startOf[e.itemId] = lastStart?.also { lastStart = null } ?: begin().also { lastStart = null } }
             is VoiceEvent.SpeechStopped -> if (talking) { talking = false; settling = true; val n = speech; scope.launch { delay(SETTLE_MS); work.trySend { if (speech == n && settling) { settling = false; look() } } } }
-            is VoiceEvent.SpeechDone -> { voiceTalking = false; if (!talking && settling) settling = false; look() }
+            is VoiceEvent.SpeechDone -> { if (!talking && settling) settling = false; look() }
             is VoiceEvent.Heard -> {
-                // Already handed over in the voice's own parts: what still comes of it is background, never the next request (Codex P2).
-                if (e.itemId in claimed) { heard.remove(e.itemId); if (e.final) { claimed -= e.itemId; transcript.owner(e.text) }; return }
+                // Already used (a split's parts, an answer): what still comes of it is background, never the next request (Codex P2).
+                if (e.itemId in claimed) { heard.remove(e.itemId); if (e.final) { claimed -= e.itemId; transcript.owner(e.text); onStep("late words kept as background (1 item)") }; return }
+                // The item belongs to the owner speech that began it: what was at the front then.
+                if (e.itemId !in heard && e.itemId !in startOf) startOf[e.itemId] = lastStart?.also { lastStart = null } ?: begin().also { lastStart = null }
                 val b = heard.getOrPut(e.itemId) { StringBuilder() }
                 if (e.final) { b.setLength(0); open -= e.itemId; b.append(rest(e.text.trim(), sent.remove(e.itemId))); transcript.owner(e.text) }
                 else { open += e.itemId; b.append(e.text) }
                 // Every item has to be complete: a first final must not send a second one half said.
-                if (e.final && open.isEmpty() && words().isNotEmpty() && held.isNotEmpty()) release()
+                if (e.final && batch?.let { complete(it) } == true) release()
             }
-            is VoiceEvent.HandOver -> {
-                val h = Held(e.callId, e.thread, e.words?.trim()?.takeIf { it.isNotEmpty() }, heard.keys.toSet())
-                // Several requests in one breath, each with its own words, each go to their thread. Otherwise a second call while the first
-                // still waits for its words: the words go together with the newer one.
-                if (held.isNotEmpty() && !(h.words != null && held.all { it.words != null })) { held.forEach { reply(it.call, MERGED) }; held.clear() }
-                held += h
-                if (open.isEmpty() && (words().isNotEmpty() || h.words != null)) release()
-                else scope.launch { delay(holdMs); work.trySend { if (held.any { it.call == e.callId }) release() } }
-            }
+            is VoiceEvent.HandOver -> calls(listOf(e), null)
+            is VoiceEvent.Answer -> calls(listOf(e), null)
+            is VoiceEvent.Calls -> if (e.calls.isNotEmpty()) calls(e.calls, e.itemId)
             is VoiceEvent.Said -> transcript.said(e.itemId, e.text)
-            is VoiceEvent.Answer -> answer(e.callId, e.send)
-            is VoiceEvent.Cancelled -> { held.removeAll { it.call in e.callIds }; pending.values.removeAll { it in e.callIds }; calls = pending.size }
+            is VoiceEvent.Cancelled -> {
+                batch = batch?.let { b -> b.calls.filterNot { id(it) in e.callIds }.takeIf { it.isNotEmpty() }?.let { Batch(it, b.said, b.item) } }
+                pending.values.removeAll { it in e.callIds }; calls = pending.size
+                floor.forEach { if (it.call in e.callIds) it.call = null }
+                counts()
+            }
             else -> Unit
         }
     }
 
-    /** [said] = the items the owner had spoken when the voice called: what a part of their words can be from. */
-    private class Held(val call: String, val thread: Int?, val words: String?, val said: Set<String>)
-    /** Calls waiting for the owner's words to be complete. */
-    private val held = mutableListOf<Held>()
-    /** Items whose words went over as the voice's parts before their transcript was complete. */
-    private val claimed = HashSet<String>()
-    private fun words() = heard.values.joinToString(" ") { it.toString().trim() }.trim()
+    /** The owner began to speak: what is at the front and already asked for is what their words answer. */
+    private fun begin(): Start {
+        val front = floor.firstOrNull()?.takeIf { it.spoken && it.kind != FloorKind.RESULT }
+        val s = Start(++starts, front)
+        if (front != null && front.firstStart == 0) front.firstStart = s.n
+        lastStart = s
+        return s
+    }
+
+    private fun id(c: VoiceEvent) = when (c) { is VoiceEvent.HandOver -> c.callId; is VoiceEvent.Answer -> c.callId; else -> "" }
+    private fun ownWords(c: VoiceEvent) = when (c) { is VoiceEvent.HandOver -> c.words; is VoiceEvent.Answer -> c.words; else -> null }?.trim()?.takeIf { it.isNotEmpty() }
+
+    /** One response's calls. They wait for the owner's words when one of them goes on with all of them (a lone call never has its own). */
+    private suspend fun calls(list: List<VoiceEvent>, item: String?) {
+        val cs = list.map { c -> when (c) { is VoiceEvent.HandOver -> c.copy(words = ownWords(c)); is VoiceEvent.Answer -> c.copy(words = ownWords(c)); else -> c } }
+        val split = cs.all { ownWords(it) != null }
+        val held = batch
+        // Several requests in one breath, each with its own words: together. Otherwise a second response while the first still waits for its
+        // words: the words go together with the newer one, and the older calls are merged into it.
+        // The owner's items this response is about: up to the one it answers (Codex P1, 16 Dec: a later "yes" committed meanwhile is the
+        // owner's next turn, never part of a correction's words). Without that item (Gemini), every item heard so far, as before.
+        val keys = heard.keys.toList()
+        val mine = item?.let { keys.indexOf(it) }?.takeIf { it >= 0 }?.let { keys.subList(0, it + 1) } ?: keys
+        val b = if (held != null && !(split && held.calls.all { ownWords(it) != null })) {
+            held.calls.forEach { reply(id(it), MERGED) }; Batch(cs, held.said + mine, item ?: held.item)
+        } else Batch((held?.calls.orEmpty()) + cs, held?.said.orEmpty() + mine, item ?: held?.item)
+        batch = b; counts()
+        if (split || complete(b)) release()
+        else { val first = id(cs.first()); scope.launch { delay(holdMs); work.trySend { if (batch?.calls?.any { id(it) == first } == true) release() } } }
+    }
+
+    /** The words of these items only, in the order heard. */
+    private fun words(ids: Collection<String>) = heard.filterKeys { it in ids }.values.joinToString(" ") { it.toString().trim() }.trim()
+    /** The turn's items. A response that names the item it answers has those; one that doesn't (Gemini, a lone call) also takes words
+     *  that come while it waits, as the transcript may come after the call. */
+    private fun turn(b: Batch): Set<String> = if (b.item == null && !b.calls.all { ownWords(it) != null }) b.said + heard.keys else b.said
+    /** Every item of the turn is complete and holds words: it can be decided. */
+    private fun complete(b: Batch) = turn(b).let { t -> t.none { it in open } && words(t).isNotEmpty() }
 
     /** What of a complete item is new. Cut inside a word or a number, the whole comes again: a repeated sentence is better than half a number. */
     private fun rest(whole: String, went: String?): String = when {
@@ -251,31 +327,116 @@ class VoiceDesk(
     private fun isOurs(session: String, latest: String) = ours[session].orEmpty().let { w -> w.indices.any { i -> w.subList(i, w.size).joinToString(" ") == latest } }
 
     /** [call] waits for [session]'s result; an older call for the same session is merged into it. */
-    private fun register(session: String, call: String) { owed -= session; pending.remove(session)?.let { reply(it, MERGED) }; pending[session] = call; calls = pending.size }
+    private fun register(session: String, call: String) {
+        owed -= session; pending.remove(session)?.let { reply(it, MERGED) }
+        // What that thread had queued and not yet said is an older turn's: it never answers the newer request.
+        floor.filter { it.session == session && it.given == 0 }.forEach { i -> floor.remove(i); i.call?.let { reply(it, MERGED) }; onStep("floor pop ${i.kind.name.lowercase()} thread ${threadOf(session)}: newer request") }
+        pending[session] = call; calls = pending.size
+    }
 
-    /** The owner's words are complete: every waiting call goes over, each with its own words or all of them. */
+    /**
+     * The owner's turn is complete (or its wait is up): decided once. Its words are used here and nowhere else; its target is what was at
+     * the front when the owner began, if that is still the front. The answer is settled first, then the other parts go on as requests.
+     */
     private suspend fun release() {
-        val waiting = held.toList(); held.clear()
-        val text = words(); val last = heard.values.lastOrNull()?.toString().orEmpty()
+        val b0 = batch ?: return; batch = null
+        val b = Batch(b0.calls, turn(b0), b0.item)
+        // One owner turn = its own items: words begun after the item the response answers are never part of it (Codex P1, 16 Dec).
+        val text = words(b.said); val own = b.item?.takeIf { it in b.said } ?: b.said.lastOrNull { it in heard }
+        val lastWords = own?.let { heard[it]?.toString() }.orEmpty()
+        // The turn is the speech that item began (else the newest among its items): words left from before (a filler) came earlier.
+        val start = own?.let { startOf[it] } ?: b.said.mapNotNull { startOf[it] }.maxByOrNull { it.n }
         // Split by the voice: the parts are what was said, so the rest of those items is spoken for, even if their transcript comes later.
         // Only items said before the calls: words begun after them are the owner's next request (Codex re-check).
-        if (waiting.all { it.words != null }) {
-            // The parts went over in the voice's words; anything newer stays for the next request as it is.
-            val mine = heard.keys.filter { id -> waiting.any { id in it.said } }
+        if (b.calls.all { ownWords(it) != null }) {
+            val mine = heard.keys.filter { it in b.said }
             claimed += mine.filter { it in open }; open -= mine.toSet(); heard.keys.removeAll(mine.toSet())
+            onStep("words used: ${mine.size} items, ${mine.count { it in claimed }} still to come")
         } else {
-            for (id in open) sent[id] = (sent[id].orEmpty() + heard[id]?.toString().orEmpty()).trim()
-            heard.clear(); open.clear()
+            // Pieces already heard went over: what still comes of them is the rest (Gemini). An item with no words yet that this turn
+            // spoke is used up: its late transcript is background (15 Dec walk: a late "yes" was glued to the next request).
+            // Only this turn's items are used; newer ones stay for the owner's next turn.
+            val late = open.filter { heard[it].isNullOrBlank() && it in b.said }
+            for (id in open) if (id in b.said && id !in late) sent[id] = (sent[id].orEmpty() + heard[id]?.toString().orEmpty()).trim()
+            claimed += late; heard.keys.removeAll(b.said); open.removeAll(b.said)
+            onStep("words used: ${b.said.size} items, ${late.size} still to come")
         }
-        // A whole yes or no to the readback handed over by mistake: it answers the readback, never a new request (the 4 Dec loop).
-        // Anything more ("send it to Bob instead") is a request: Misura gets it (Codex review 4 Dec).
-        // The last thing said decides: small talk the voice answered itself may still sit before it (Codex re-check 4 Dec).
-        val one = waiting.singleOrNull()
-        if (one != null && one.words == null && text.isNotEmpty() && offer != null) yesOrNo(last)?.let { answer(one.call, it); return }
-        for (h in waiting) {
-            // A part that is a whole yes or no answers the readback too ("send it, and start the navigation", Codex P2).
-            if (h.words != null && offer != null) yesOrNo(h.words)?.let { answer(h.call, it); continue }
-            handOver(h.call, h.thread, h.words ?: text)
+        b.said.forEach { startOf.remove(it) }
+        counts()
+        val head = floor.firstOrNull()
+        val target = start?.front?.takeIf { it === head }
+        onStep("owner turn: " + (target?.let { "${it.kind.name.lowercase()} thread ${threadOf(it.session) ?: "?"}" } ?: "none") + ", ${b.calls.size} calls")
+        when (target?.kind) {
+            FloorKind.READBACK -> toReadback(target, b.calls, start, text, lastWords)
+            FloorKind.QUESTION -> toQuestion(target, b.calls, text)
+            else -> for (c in b.calls) when (c) {
+                // A yes the voice made up with nothing said since the readback was given: read it again (never a send).
+                is VoiceEvent.Answer -> if (start == null && head?.kind == FloorKind.READBACK && head.spoken) answerReadback(head, c.callId, c.send, first = false)
+                    else { onStep("answer with nothing asked"); reply(c.callId, NOTHING_ASKED) }
+                is VoiceEvent.HandOver -> handOver(c.callId, c.thread, c.words ?: text)
+                else -> Unit
+            }
+        }
+        look()
+    }
+
+    /** The owner's turn to a readback: a yes or no settles it (whichever part of the breath said it); anything else is a request and ends it. */
+    private suspend fun toReadback(item: Item, cs: List<VoiceEvent>, start: Start?, text: String, last: String) {
+        // A whole yes or no handed over by mistake answers the readback, never a new request (the 4 Dec loop). Anything more ("send it to
+        // Bob instead") is a request: Misura gets it (Codex review 4 Dec). The last thing said decides: small talk may sit before it.
+        fun yes(c: VoiceEvent): Boolean? = when (c) {
+            is VoiceEvent.Answer -> c.send
+            is VoiceEvent.HandOver -> if (c.words != null) yesOrNo(c.words) else if (cs.size == 1 && text.isNotEmpty()) yesOrNo(last) else null
+            else -> null
+        }
+        val answer = cs.firstOrNull { it is VoiceEvent.Answer } ?: cs.firstOrNull { yes(it) != null }
+        if (answer != null) answerReadback(item, id(answer), yes(answer)!!, first = start != null && item.firstStart == start.n)
+        else { floor.remove(item); onStep("floor pop readback thread ${threadOf(item.session)}: something else said") }
+        for (c in cs) if (c !== answer) when (c) {
+            is VoiceEvent.HandOver -> handOver(c.callId, c.thread, c.words ?: text)
+            is VoiceEvent.Answer -> reply(c.callId, NOTHING_ASKED)
+            else -> Unit
+        }
+    }
+
+    /** The owner's turn to Misura's question: its answer goes on in the question's thread, in the owner's own words; it never sends. */
+    private suspend fun toQuestion(item: Item, cs: List<VoiceEvent>, text: String) {
+        val n = threadOf(item.session)
+        // The voice's answer tool, else the part it gave that thread, else the first part it gave no thread (the front's thread is the default).
+        val answer = cs.firstOrNull { it is VoiceEvent.Answer } ?: cs.firstOrNull { it is VoiceEvent.HandOver && n != null && it.thread == n }
+            ?: cs.firstOrNull { it is VoiceEvent.HandOver && it.thread == null }
+        if (answer == null) { for (c in cs) if (c is VoiceEvent.HandOver) handOver(c.callId, c.thread, c.words ?: text); return } // other threads only: it still waits
+        floor.remove(item); onStep("floor pop question thread $n: answered")
+        val words = ownWords(answer) ?: text.takeIf { it.isNotEmpty() && cs.size == 1 } ?: (answer as? VoiceEvent.Answer)?.let { if (it.send) "yes" else "no" } ?: text
+        handOver(id(answer), n, words)
+        for (c in cs) if (c !== answer) when (c) {
+            is VoiceEvent.HandOver -> handOver(c.callId, c.thread, c.words ?: text)
+            is VoiceEvent.Answer -> reply(c.callId, NOTHING_ASKED)
+            else -> Unit
+        }
+    }
+
+    // ---- A spoken go (owner, 4 Dec): code reads the message back; the voice hears the answer and calls answer_send. ----
+    // Three things protect it: the readback is code's words; one yes sends once (the controller); a yes belongs only to the readback at the
+    // front, from the first owner turn begun after its speech request went out. Talking over it and how the yes is worded don't matter
+    // (owner rule 4 Dec, confirmed 15 Dec; accepted limits in SYSTEM.md).
+    private suspend fun answerReadback(item: Item, call: String, send: Boolean, first: Boolean) {
+        // Not the first thing the owner said after it (small talk came between, or the voice made a yes up): read it again, send nothing.
+        if (!first) {
+            val still = runCatching { sends!!.waiting(item.msgs.map { it.taskId }) }.getOrDefault(emptyList())
+            floor.remove(item)
+            if (still.size != item.msgs.size) { onStep("answer to a gone readback"); reply(call, NOTHING_ASKED); return }
+            val again = Item(item.session, item.revision, FloorKind.READBACK, null, READ + readback(still), still, item.from, item.deadline)
+            floor.addFirst(again); onStep("answer not first: read again")
+            again.given = reply(call, tag(item.session) + again.text); mark()
+            return
+        }
+        floor.remove(item); onStep("floor pop readback thread ${threadOf(item.session)}: " + if (send) "spoken go: sending" else "spoken no")
+        sending += item.msgs.map { it.taskId }; sendingIn += item.session
+        scope.launch {
+            runCatching { if (send) sends!!.send(item.msgs) else decline(item.session, item.msgs.map { it.taskId to it.digest }) }
+            val line = runCatching { sends!!.outcome(item.msgs) }.getOrDefault(NOT_CONFIRMED)
+            work.trySend { sending -= item.msgs.map { it.taskId }.toSet(); sendingIn -= item.session; if (send && line == SENT) continuing[item.session] = null; onStep("spoken outcome"); reply(call, line); look() }
         }
     }
 
@@ -302,24 +463,47 @@ class VoiceDesk(
         catch (e: Exception) { onStep("hand-over failed ${e.javaClass.simpleName}"); reply(call, FAILED) }
     }
 
+    /** Whether what is said for [s] asks the owner something: what is actually spoken decides ("Want me to take you there?" at the end of an
+     *  answer, a question beside a draft). A gate's card ("waits for your OK on the phone") never waits for the voice. */
+    private fun asks(s: Session): Boolean = when (val say = s.say) {
+        is Say.Question -> say.gate == null
+        is Say.Answer -> say.line.trim().endsWith("?")
+        is Say.Problem -> say.line.trim().endsWith("?")
+        is Say.Approve -> (s.approvalAside ?: s.approvalAnswer)?.let { asks(s.copy(say = it, approvalAside = null, approvalAnswer = null)) } == true
+        null -> false
+    }
+
+    /** What Misura says for [s], as floor items: a readback (only for a fresh result with the answer tool, every message still waiting and
+     *  none being sent) comes after anything said beside its card. Carried drafts and drafts after a send stay on the phone, as before. */
+    private suspend fun items(s: Session, call: String?, from: From, readbacks: Boolean, prefix: String = "", draftWaits: Boolean? = null): List<Item> {
+        val card = s.say as? Say.Approve
+        val msgs = (if (readbacks && approves && card != null) runCatching { sends!!.waiting(card.all) }.getOrDefault(emptyList()) else emptyList())
+            .takeIf { it.size == card?.all?.size && it.none { m -> m.taskId in sending } }.orEmpty()
+        if (msgs.isEmpty()) {
+            val waits = draftWaits ?: (card?.let { waitingForApproval(it.all) } == true)
+            return listOf(Item(s.id, s.revision, if (asks(s)) FloorKind.QUESTION else FloorKind.RESULT, call, prefix + spoken(s, waits), emptyList(), from))
+        }
+        // Misura answered or asked something beside the card: that, alone, first; then the readback in code's words.
+        val aside = (s.approvalAside ?: s.approvalAnswer)?.let { s.copy(say = it, approvalAside = null, approvalAnswer = null) }
+        val besides = aside?.let { Item(s.id, s.revision, if (asks(it)) FloorKind.QUESTION else FloorKind.RESULT, call, prefix + spoken(it), emptyList(), from) }
+        return listOfNotNull(besides, Item(s.id, s.revision, FloorKind.READBACK, call.takeIf { besides == null }, READ + readback(msgs), msgs, from))
+    }
+
+    private fun pushed(i: Item) = onStep("floor push ${i.kind.name.lowercase()} thread ${threadOf(i.session) ?: "?"}")
+    private fun push(list: List<Item>) { floor.addAll(list); list.forEach { pushed(it) } }
+
     /**
-     * A turn ended somewhere, or the owner fell silent: speak only when nothing newer is still on its way, so an older turn's result never
-     * answers a newer request. Read afresh each time: while a result waited for silence, the owner may have gone on from the phone (Codex P2).
+     * A turn ended somewhere, a speech request went out, or the owner fell silent: what is ready joins the floor, and the front is given to
+     * the voice when nothing newer is still on its way, so an older turn's result never answers a newer request. Read afresh each time.
      */
     private suspend fun look() {
-        if (held.isNotEmpty() || starting > 0 || talking || settling) return
-        // A readback waits for its answer: nothing else is said before the owner speaks, so a yes can only be for it (Codex audit P1).
-        // Unless its messages were handled meanwhile (Don't or Send on Home): then it is gone (Codex review).
-        offer?.takeIf { it.starts == 0 }?.let { o ->
-            val still = runCatching { sends!!.waiting(o.msgs.map { it.taskId }) }.getOrDefault(emptyList())
-            // Home's Don't or Send tells this conversation nothing: while results wait behind it, look again in a while.
-            // ponytail: a minute of rechecks; after that what waits is said once the owner speaks (it is on Home anyway).
-            if (still.size == o.msgs.size) { if (pending.isNotEmpty() && o.rechecks++ < RECHECKS) scope.launch { delay(RECHECK_MS); work.trySend { look() } }; return }
-            offer = null; onStep("readback handled on the phone")
-        }
-        // A yes is going out: its outcome is said first.
-        if (sending.isNotEmpty()) return
-        // Owed from the last conversation: said as it stands, no readback (the card on the phone still has its buttons).
+        do { collect() } while (pump())
+        counts()
+    }
+
+    /** Every source onto the floor the same way: owed from the last conversation, after a spoken send, and fresh results. */
+    private suspend fun collect() {
+        // Owed from the last conversation: said as it stands (a card on the phone keeps its buttons).
         for (id in owed.toList()) {
             if (!voiceReady || id in running) break
             val s = load(id) ?: run { owed -= id; null } ?: continue
@@ -327,10 +511,8 @@ class VoiceDesk(
             owed -= id
             // The owner went on with it on the phone meanwhile: the answer is theirs there (Codex P2).
             if (latestWords(id)?.let { !isOurs(id, it.trim()) } == true) { onStep("earlier result taken over on the phone"); continue }
-            this.last = id
-            onStep("earlier result to the voice")
-            voiceTalking = true
-            speaker.tell(tag(id) + EARLIER + spoken(s, (s.say as? Say.Approve)?.let { waitingForApproval(it.all) } == true))
+            onStep("earlier result to the floor")
+            push(items(s, null, From.OWED, readbacks = false, prefix = EARLIER, draftWaits = (s.say as? Say.Approve)?.let { waitingForApproval(it.all) } == true))
         }
         // After a send: the card stays while Misura goes on (more = true); a quiet end finishes it and adds nothing to "Sent.".
         for (id in continuing.keys.toList()) {
@@ -340,48 +522,94 @@ class VoiceDesk(
             val card = s.say as? Say.Approve
             val waits = card != null && runCatching { sends!!.waiting(card.all) }.getOrDefault(emptyList()).isNotEmpty()
             // A next message waits on the phone: said once, then followed until what comes after its send.
-            if (card != null && waits) { if (continuing[id] != card.taskId) { continuing[id] = card.taskId; voiceTalking = true; speaker.tell(tag(id) + spoken(s, true)) }; continue }
+            if (card != null && waits) { if (continuing[id] != card.taskId) { continuing[id] = card.taskId; push(items(s, null, From.AFTER, readbacks = false, draftWaits = true)) }; continue }
             if (card != null) { if (card.more) continuing[id] = null else continuing.remove(id); continue }
             continuing.remove(id)
             if (latestWords(id)?.let { !isOurs(id, it.trim()) } == true) { onStep("result after the send taken over on the phone"); continue }
-            this.last = id
-            onStep("result after the send to the voice")
-            voiceTalking = true
-            speaker.tell(tag(id) + spoken(s, waits))
+            onStep("result after the send to the floor")
+            push(items(s, null, From.AFTER, readbacks = false, draftWaits = waits))
         }
         for ((id, call) in pending.entries.toList()) {
             if (id in running) continue
             // Deleted while its turn ran: the call still gets an answer instead of waiting for good (Codex re-check).
             val s = load(id) ?: run { pending.remove(id); calls = pending.size; onStep("session gone"); reply(call, FAILED); null } ?: continue
             if (s.status == SessionStatus.THINKING) continue
-            val card = s.say as? Say.Approve
-            // Read back only a card whose every message waits and none is being sent by a yes already.
-            val msgs = (if (approves && card != null) runCatching { sends!!.waiting(card.all) }.getOrDefault(emptyList()) else emptyList())
-                .takeIf { it.size == card?.all?.size && it.none { m -> m.taskId in sending } }.orEmpty()
-            val aside = s.approvalAside ?: s.approvalAnswer
-            val was = offer
-            fun alone(say: Say) = spoken(s.copy(say = say, approvalAside = null, approvalAnswer = null))
-            val text = when {
-                // The owner went on from the phone in this session: that answer is theirs there, not this call's.
-                latestWords(s.id)?.let { !isOurs(s.id, it.trim()) } == true -> TAKEN_OVER
-                msgs.isEmpty() -> spoken(s, card?.let { waitingForApproval(it.all) } == true)
-                // Misura answered something else beside the card: that answer, alone; the readback comes on the next exchange (Codex audit P2-6).
-                aside != null && asideSaid != s.id to s.revision -> { asideSaid = s.id to s.revision; alone(aside) }
-                // The voice is still saying another result: the readback comes after it.
-                voiceTalking -> continue
-                // Read out by code's words; the voice hears the answer and calls answer_send.
-                else -> { offer = Offer(s.id, msgs); READ + readback(msgs) }
-            }
-            // Anything said for something else ends the offer before it: a yes belongs only to the readback just said.
-            if (was != null && offer === was) offer = null
-            pending.remove(id); calls = pending.size; this.last = id
-            onStep("result to the voice (${text.length} chars)")
-            voiceTalking = true
-            reply(call, tag(id) + text)
-            // A readback is the last thing said until the owner answers it (results behind it are looked at again in a while).
-            if (offer != null && offer !== was) { if (pending.isNotEmpty()) scope.launch { delay(RECHECK_MS); work.trySend { look() } }; return }
+            pending.remove(id); calls = pending.size
+            // The owner went on from the phone in this session: that answer is theirs there, not this call's.
+            if (latestWords(s.id)?.let { !isOurs(s.id, it.trim()) } == true) push(listOf(Item(id, s.revision, FloorKind.RESULT, call, TAKEN_OVER, emptyList(), From.CALL)))
+            else push(items(s, call, From.CALL, readbacks = true))
         }
     }
+
+    /** Gives the front to the voice, or lets it go. True when a session's items went back to their source (collect again). */
+    private suspend fun pump(): Boolean {
+        while (true) {
+            val head = floor.firstOrNull() ?: return false
+            if (head.given > 0) {
+                mark()
+                // Given but its speech request not out yet: nothing else is given meanwhile, and nothing can answer it yet.
+                if (!head.spoken) return false
+                if (head.kind == FloorKind.RESULT) { floor.removeFirst(); continue }
+                // The owner settled it elsewhere (Home's dismissal, Send or Don't, a newer state): the queue moves on at once.
+                if (!stillAsks(head)) { floor.removeFirst(); onStep("floor pop ${head.kind.name.lowercase()} thread ${threadOf(head.session)}: moved on"); continue }
+                if (floor.size > 1) {
+                    // One clock per waiting item, from when it was first asked: filler, holds and reconnects don't restart it.
+                    if (clock() >= (head.deadline ?: Long.MAX_VALUE)) { floor.removeFirst(); onStep("deadline: ${head.kind.name.lowercase()} thread ${threadOf(head.session)} left to the phone"); continue }
+                    watch()
+                }
+                return false
+            }
+            if (batch != null || starting > 0 || talking || settling || sending.isNotEmpty()) return false
+            if (head.call == null && !voiceReady) return false
+            if (!fresh(head)) { requeue(head.session); return true }
+            this.last = head.session
+            head.given = if (head.call != null) reply(head.call!!, tag(head.session) + head.text) else tell(tag(head.session) + head.text)
+            onStep("floor give ${head.kind.name.lowercase()} thread ${threadOf(head.session) ?: "?"} (${head.text.length} chars)")
+            // Every item stays until its speech request went out (Codex P2, 16 Dec: a line lost while the provider still held it carries it
+            // to the next one); then a result leaves, a question or readback stays for its answer.
+            mark()
+        }
+    }
+
+    /** The front's speech request went out: from now it takes an answer, and its clock starts (once). */
+    private fun mark() {
+        val head = floor.firstOrNull() ?: return
+        if (head.given in 1..spokenUpTo && !head.spoken) {
+            head.spoken = true; head.firstStart = 0
+            if (head.kind != FloorKind.RESULT && head.deadline == null) head.deadline = clock() + ANSWER_MS
+        }
+    }
+
+    private fun watch() { if (!watching) { watching = true; scope.launch { delay(CHECK_MS); work.trySend { watching = false; look() } } } }
+
+    /** The session still is what this item was made from: not moved on, not working again, its messages still waiting and none being sent. */
+    private suspend fun fresh(i: Item): Boolean {
+        val s = runCatching { load(i.session) }.getOrNull() ?: return false
+        if (s.revision != i.revision || s.status == SessionStatus.THINKING) return false
+        return i.kind != FloorKind.READBACK || i.msgs.none { it.taskId in sending } && runCatching { sends!!.waiting(i.msgs.map { it.taskId }) }.getOrDefault(emptyList()).size == i.msgs.size
+    }
+
+    /** A waiting front item is still open: its thread not dismissed or moved on, a readback's messages all still waiting. */
+    private suspend fun stillAsks(i: Item): Boolean {
+        val s = runCatching { load(i.session) }.getOrNull() ?: return false
+        if (s.dismissedAt != null || s.revision != i.revision) return false
+        return i.kind != FloorKind.READBACK || runCatching { sends!!.waiting(i.msgs.map { it.taskId }) }.getOrDefault(emptyList()).size == i.msgs.size
+    }
+
+    /** [session] moved on before its items were said: they leave the floor and the session goes back to where it came from, said afresh. */
+    private fun requeue(session: String) {
+        val gone = floor.filter { it.session == session }; floor.removeAll { it.session == session }
+        onStep("floor pop ${gone.size} items thread ${threadOf(session)}: changed before said")
+        gone.forEach { i ->
+            when (i.from) {
+                From.CALL -> i.call?.let { c -> if (session in pending) reply(c, MERGED) else { pending[session] = c; calls = pending.size } }
+                From.OWED, From.CARRIED -> owed += session
+                From.AFTER -> if (session !in continuing) continuing[session] = null
+            }
+        }
+    }
+
+    private fun counts() { queued = floor.count { !it.spoken }; waitingCalls = batch != null }
 
     companion object {
         const val NEW_THREAD = "[thread %d] is \"%s\". Its result comes later. Say nothing about this."
@@ -395,8 +623,10 @@ class VoiceDesk(
         const val TAKEN_OVER = "They went on with this on the phone; the answer is there."
         private const val SETTLE_MS = 5_000L
         private const val TALK_MAX_MS = 30_000L
-        private const val RECHECK_MS = 3_000L
-        private const val RECHECKS = 20
+        /** How often a waiting front item is looked at again while others wait behind it (Home's Send has no event of its own). */
+        private const val CHECK_MS = 3_000L
+        /** How long a question or readback holds what waits behind it, from when it was first asked: then it stays on the phone. */
+        const val ANSWER_MS = 60_000L
         const val NEEDS_OK = "It is waiting for your OK on the phone."
         /** After a question's line: its card's options, for the voice, never read out as a list after a line that already names them. */
         const val CHOICES = "(Its options on the phone, for you only: %s. Say them only if the question above does not already name these options.)"

@@ -35,6 +35,25 @@ enum class TripField { PLATFORM, SECTION, COACH, SEAT, GATE, DEPARTURE_DELAY, AR
         TripFacts(fields + update.filter { (f, _) -> (fields[f]?.at ?: Long.MIN_VALUE) <= at }.mapValues { Stamped(it.value, at) })
 }
 
+/**
+ * The trip as its app now expects it: the departure moved by the departure delay, the arrival by the arrival delay (never by the
+ * other), the arrival never before the departure. Everything that runs on a trip's time (tile window, stage, which occurrence a
+ * notification is about, how long facts are kept) uses this, not the calendar's times.
+ */
+fun estimated(e: CalEvent, f: TripFacts?): CalEvent {
+    if (f == null || e.end <= e.begin) return e
+    val begin = e.begin + (f.departureDelay ?: 0) * 60_000L
+    return e.copy(begin = begin, end = maxOf(e.end + (f.arrivalDelay ?: 0) * 60_000L, begin + 60_000L))
+}
+
+/** How long after a trip's estimated arrival it still takes news (a first delay can come after the scheduled arrival), and its facts are kept. */
+const val LATE_NEWS_MS = 3 * 3_600_000L
+/** How long before a trip's estimated departure a notification can be about it. */
+private const val NEWS_AHEAD_MS = 12 * 3_600_000L
+
+/** Until when [f] is kept for [trip]: its estimated arrival plus the late-news window, so a late arrival update still finds the coach and seat. */
+fun keepUntil(trip: CalEvent, f: TripFacts): Long = maxOf(estimated(trip, f).end, trip.begin) + LATE_NEWS_MS
+
 /** The key trip facts are kept under: one occurrence of one event, like the hidden-tile set. */
 fun tripKey(eventId: Long, begin: Long) = "$eventId:$begin"
 
@@ -65,29 +84,30 @@ fun serviceNumber(e: CalEvent, kind: NextKind): String? = when (kind) {
 
 private fun squashed(s: String) = s.replace(Regex("\\s+"), "").uppercase()
 
-/** How long after its known arrival a trip still takes news: a first delay can come after the scheduled arrival. */
-private const val LATE_NEWS_MS = 3 * 3_600_000L
-
 /**
- * The one calendar trip occurrence a notification from [pkg] is about. Candidates: trips whose own app is [pkg] and whose number the
- * text names ("ICE 1234" or "ICE1234"; "ICE 12" never matches "ICE 123"), not over for longer than [LATE_NEWS_MS] (their kept arrival
- * delay counted). The occurrence nearest now wins (under way = nearest): today's train that just arrived, never tomorrow's with the
- * same number. Two different trips equally near: null.
+ * The one calendar trip occurrence a notification from [pkg], posted at [postedAt], is about. Judged by the post time, never by when it
+ * is read (a replay the next morning is still about yesterday's train). Candidates: trips whose own app is [pkg] and whose number the
+ * text names ("ICE 1234" or "ICE1234"; "ICE 12" never matches "ICE 123"), on their estimated times: posted at most [NEWS_AHEAD_MS]
+ * before the departure, or under way, or at most [LATE_NEWS_MS] after the arrival. The nearest wins; two different trips equally near: null.
  */
-fun tripNamed(pkg: String, text: String, events: List<CalEvent>, now: Long, kept: (CalEvent) -> TripFacts? = { null }): Pair<CalEvent, NextKind>? {
+fun tripNamed(pkg: String, text: String, events: List<CalEvent>, postedAt: Long, kept: (CalEvent) -> TripFacts? = { null }): Pair<CalEvent, NextKind>? {
     val near = events.mapNotNull { e -> classify(e)?.let { e to it } }
-        .filter { (e, kind) -> tripApp(kind) == pkg }
+        .filter { (_, kind) -> tripApp(kind) == pkg }
         .filter { (e, kind) ->
             val n = serviceNumber(e, kind)?.let(::squashed) ?: return@filter false
             val digits = n.takeLastWhile { it.isDigit() }
             Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(n.dropLast(digits.length)) + "\\s?" + digits + "(?!\\p{N})", RegexOption.IGNORE_CASE).containsMatchIn(text)
         }
         .distinctBy { it.first.id to it.first.begin }
-        .map { (e, kind) ->
-            val arrives = maxOf(e.end, e.begin) + (kept(e)?.arrivalDelay ?: 0) * 60_000L
-            Triple(e, kind, if (now < e.begin) e.begin - now else maxOf(0L, now - arrives))
+        .mapNotNull { (e, kind) ->
+            val t = estimated(e, kept(e))
+            val arrives = maxOf(t.end, t.begin)
+            when {
+                postedAt < t.begin -> (t.begin - postedAt).takeIf { it <= NEWS_AHEAD_MS }
+                postedAt <= arrives -> 0L
+                else -> (postedAt - arrives).takeIf { it <= LATE_NEWS_MS }
+            }?.let { Triple(e, kind, it) }
         }
-        .filter { (e, _, away) -> now < e.begin || away <= LATE_NEWS_MS }
         .sortedBy { it.third }
     val best = near.firstOrNull() ?: return null
     if (near.getOrNull(1)?.third == best.third) return null
@@ -164,15 +184,15 @@ internal fun factsFrom(reply: JsonObject, text: String, trip: CalEvent, zone: Zo
 /** Where trip facts are kept (encrypted, on the phone). [read] drops trips that have ended, their delay counted. */
 interface TripFactStore {
     suspend fun read(now: Long): Map<String, TripFacts>
-    /** Merges [update] (said at [at]) into the trip's facts; the row lives until the scheduled [end] plus the merged arrival delay. */
-    suspend fun merge(key: String, end: Long, update: Map<TripField, String?>, at: Long)
+    /** Merges [update] (said at [at]) into [trip]'s facts; the row lives until [keepUntil] of the merged facts. */
+    suspend fun merge(key: String, trip: CalEvent, update: Map<TripField, String?>, at: Long)
 }
 
 /**
  * The trip-facts path (13 Dec + 16 Dec trips): a notification from a trip's own app that names one calendar trip occurrence goes to one
  * model read; what survives [checked] is merged into [store]. Each notification is read once per distinct text, even when the app reuses
  * its tag. Per trip at most one model call per [windowMs]; a text that comes inside the window waits for its end and is read only if no
- * newer one came meanwhile (latest text wins). A failed read is not retried here: the next post (or replay) tries again, inside the same
+ * newer post of the same notification came meanwhile (newer by post time, not by arrival order; other notifications never displace it). A failed read is not retried here: the next post (or replay) tries again, inside the same
  * ceiling. Nothing here throws: a failed read leaves the facts as they were.
  */
 class TripFactReader(
@@ -191,7 +211,8 @@ class TripFactReader(
     private val seen = object : LinkedHashMap<String, Int>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?) = size > 64
     }
-    private class Gate { var nextAt = Long.MIN_VALUE; var latest = 0L }
+    /** Per trip: when its next call may go, and per notification key the newest post time waiting or read. */
+    private class Gate { var nextAt = Long.MIN_VALUE; val newest = HashMap<String, Long>() }
     private val gates = HashMap<String, Gate>()
 
     /** One posted notification: its key (Android's, stable across updates), app, post time and visible text (title and body). */
@@ -199,20 +220,20 @@ class TripFactReader(
         if (text.isBlank() || NextKind.entries.none { tripApp(it) == pkg }) return // most notifications: no calendar read, no model call
         val hash = text.hashCode()
         if (synchronized(seen) { seen[key] == hash || run { seen[key] = hash; false } }) return
-        val done = runCatching { read(pkg, postTime, text) }
+        val done = runCatching { read(key, pkg, postTime, text) }
         done.exceptionOrNull()?.let { e ->
             synchronized(seen) { if (seen[key] == hash) seen.remove(key) }
             log("trip facts: read failed (${e::class.simpleName})")
         }
     }
 
-    /** Waits for this trip's next free call; false = a newer text for the trip came while waiting (it will be read instead). */
-    private suspend fun turn(trip: String): Boolean {
-        val (gate, mine) = synchronized(gates) { gates.getOrPut(trip, ::Gate).let { it to ++it.latest } }
+    /** Waits for this trip's next free call; false = a newer post of this same notification came (it will be read instead). */
+    private suspend fun turn(trip: String, note: String, postTime: Long): Boolean {
+        val gate = synchronized(gates) { gates.getOrPut(trip, ::Gate).also { g -> g.newest[note] = maxOf(g.newest[note] ?: Long.MIN_VALUE, postTime) } }
         while (true) {
             val wait = synchronized(gates) {
                 when {
-                    gate.latest != mine -> return false
+                    gate.newest.getValue(note) > postTime -> return false
                     clock() >= gate.nextAt -> { gate.nextAt = clock() + windowMs; return true }
                     else -> gate.nextAt - clock()
                 }
@@ -221,13 +242,13 @@ class TripFactReader(
         }
     }
 
-    private suspend fun read(pkg: String, postTime: Long, text: String) {
+    private suspend fun read(note: String, pkg: String, postTime: Long, text: String) {
         val now = clock()
         val kept = store.read(now)
-        val (trip, kind) = tripNamed(pkg, text, events(now), now) { e -> kept[tripKey(e.id, e.begin)] } ?: return
+        val (trip, kind) = tripNamed(pkg, text, events(now), postTime) { e -> kept[tripKey(e.id, e.begin)] } ?: return
         val number = serviceNumber(trip, kind) ?: return
         val key = tripKey(trip.id, trip.begin)
-        if (!turn(key)) return
+        if (!turn(key, note, postTime)) return
         val turn = Turn("user", buildJsonObject {
             put("role", "user"); put("parts", buildJsonArray { add(buildJsonObject { put("text", text) }) })
         })
@@ -236,6 +257,6 @@ class TripFactReader(
         val args = (reply as? BrainReply.Calls)?.calls?.singleOrNull { it.name == TRIP_FACTS_TOOL }?.args ?: return
         val update = factsFrom(args, text, trip, zone())
         log("trip facts: ${update.size} field(s) kept of ${FIELDS.count { args.str(it) != null }} read")
-        if (update.isNotEmpty()) store.merge(key, maxOf(trip.end, trip.begin), update, postTime)
+        if (update.isNotEmpty()) store.merge(key, trip, update, postTime)
     }
 }

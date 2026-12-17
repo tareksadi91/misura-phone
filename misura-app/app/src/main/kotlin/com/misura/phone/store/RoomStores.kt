@@ -199,14 +199,14 @@ class RoomTripFactStore(private val db: MisuraDb, private val cipher: StorageCip
         dao.tripFacts().mapNotNull { r -> cipher.unpack<com.misura.core.nextup.TripFacts>(r.json)?.let { r.key to it } }.toMap()
     }
 
-    override suspend fun merge(key: String, end: Long, update: Map<com.misura.core.nextup.TripField, String?>, at: Long): Unit = withContext(Dispatchers.IO) {
+    override suspend fun merge(key: String, trip: com.misura.core.nextup.CalEvent, update: Map<com.misura.core.nextup.TripField, String?>, at: Long): Unit = withContext(Dispatchers.IO) {
         lock.withLock {
             val old = dao.tripFact(key)?.json
             cipher.requireReadable(old)
             val merged = (old?.let { cipher.unpack<com.misura.core.nextup.TripFacts>(it) } ?: com.misura.core.nextup.TripFacts()).merge(update, at)
             // Fail closed (Codex P3): coach and seat are never written in plain text when the key is unavailable; the reader retries later.
             val sealed = cipher.encryptStrict(codec.encodeToString(merged)) ?: throw StorageUnavailableException()
-            dao.upsertTripFact(TripFactRow(key, end + (merged.arrivalDelay ?: 0) * 60_000L, sealed))
+            dao.upsertTripFact(TripFactRow(key, com.misura.core.nextup.keepUntil(trip, merged), sealed))
         }
         tick.value++
     }

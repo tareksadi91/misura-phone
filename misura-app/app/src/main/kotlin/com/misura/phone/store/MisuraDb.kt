@@ -28,7 +28,7 @@ import java.security.MessageDigest
 @Entity(tableName = "seen_messages") data class SeenRow(@PrimaryKey val id: String, @ColumnInfo(defaultValue = "0") val seenAt: Long = 0)
 @Entity(tableName = "sessions") data class SessionRow(@PrimaryKey val id: String, val createdAt: Long, val json: String)
 @Entity(tableName = "turns") data class TurnRow(@PrimaryKey(autoGenerate = true) val rowId: Long = 0, val sessionId: String, val json: String)
-/** Trip facts per calendar trip (`"$eventId:$begin"`), encrypted; [endsAt] = the (delayed) arrival, after which the row goes. */
+/** Trip facts per calendar trip (`"$eventId:$begin"`), encrypted; [endsAt] = the estimated arrival plus the late-news window (`keepUntil`), after which the row goes. */
 @Entity(tableName = "trip_facts") data class TripFactRow(@PrimaryKey val key: String, val endsAt: Long, val json: String)
 @Entity(tableName = "answers") data class AnswerRow(@PrimaryKey(autoGenerate = true) val rowId: Long = 0, val requestId: String, val json: String, @ColumnInfo(defaultValue = "0") val sentAt: Long = 0)
 

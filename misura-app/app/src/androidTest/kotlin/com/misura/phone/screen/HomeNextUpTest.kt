@@ -343,10 +343,11 @@ class HomeNextUpTest {
     private fun factsTile(look: com.misura.phone.cards.Look, onTheWay: Boolean) {
         val begin0 = if (onTheWay) -20L else 60L
         val id = addEvent("ICE 1234 to Hamburg Hbf", begin0, minutes = 240, location = "Berlin Hbf")
-        val begin = NextUpCalendar(ctx).events(System.currentTimeMillis()).single { it.id == id }.begin
+        val ev = NextUpCalendar(ctx).events(System.currentTimeMillis()).single { it.id == id }
+        val begin = ev.begin
         val facts = com.misura.phone.store.RoomTripFactStore(db)
         kotlinx.coroutines.runBlocking {
-            facts.merge(com.misura.core.nextup.tripKey(id, begin), begin + 240 * 60_000L, mapOf(com.misura.core.nextup.TripField.PLATFORM to "8",
+            facts.merge(com.misura.core.nextup.tripKey(id, begin), ev, mapOf(com.misura.core.nextup.TripField.PLATFORM to "8",
                 com.misura.core.nextup.TripField.SECTION to "B", com.misura.core.nextup.TripField.COACH to "12", com.misura.core.nextup.TripField.SEAT to "45",
                 com.misura.core.nextup.TripField.ARRIVAL_DELAY to "5"), 0)
         }
@@ -371,33 +372,33 @@ class HomeNextUpTest {
     @Test fun tripFactsLineNothingBefore() = factsTile(com.misura.phone.cards.Look.NOTHING, onTheWay = false)
     @Test fun tripFactsLineNothingOnTheWay() = factsTile(com.misura.phone.cards.Look.NOTHING, onTheWay = true)
 
-    private fun trainWithFacts(inMinutes: Long = 60): Pair<com.misura.phone.store.RoomTripFactStore, String> {
+    private fun trainWithFacts(inMinutes: Long = 60): Pair<com.misura.phone.store.RoomTripFactStore, com.misura.core.nextup.CalEvent> {
         val id = addEvent("ICE 1234 to Hamburg Hbf", inMinutes, minutes = 240, location = "Berlin Hbf")
-        val begin = NextUpCalendar(ctx).events(System.currentTimeMillis()).single { it.id == id }.begin
-        return com.misura.phone.store.RoomTripFactStore(db) to com.misura.core.nextup.tripKey(id, begin)
+        return com.misura.phone.store.RoomTripFactStore(db) to NextUpCalendar(ctx).events(System.currentTimeMillis()).single { it.id == id }
     }
+    private val com.misura.core.nextup.CalEvent.key get() = com.misura.core.nextup.tripKey(id, begin)
     private val fourFacts = mapOf(com.misura.core.nextup.TripField.PLATFORM to "8", com.misura.core.nextup.TripField.SECTION to "B",
         com.misura.core.nextup.TripField.COACH to "12", com.misura.core.nextup.TripField.SEAT to "45")
 
     /** Codex: a fact kept while Home is already on screen shows at once (the store's change signal), not at the next minute. */
     @Test fun aFactKeptWhileHomeIsOpenShowsAtOnce() {
-        val (facts, key) = trainWithFacts()
+        val (facts, trip) = trainWithFacts()
         val o = Opens { true }
         rule.setContent { HomeScreen(agent(), sessions, null, null, shortcutStore = store, openTarget = o.open, nextUpCalendar = NextUpCalendar(ctx),
             installedApps = { setOf(db_pkg) }, openEvent = {}, nextUpHidden = NextUpHidden(ctx), tripFacts = facts) }
         waitFor(tileTitle); settle()
         count(hasTestTag("tile-facts")) shouldBe 0
-        kotlinx.coroutines.runBlocking { facts.merge(key, System.currentTimeMillis() + 300 * 60_000L, fourFacts, System.currentTimeMillis()) }
+        kotlinx.coroutines.runBlocking { facts.merge(trip.key, trip, fourFacts, System.currentTimeMillis()) }
         waitFor(hasText("Platform 8 · B · Coach 12 · Seat 45"), ms = 5_000)
-        kotlinx.coroutines.runBlocking { facts.merge(key, System.currentTimeMillis() + 300 * 60_000L, mapOf(com.misura.core.nextup.TripField.ARRIVAL_DELAY to "7"), System.currentTimeMillis()) }
+        kotlinx.coroutines.runBlocking { facts.merge(trip.key, trip, mapOf(com.misura.core.nextup.TripField.ARRIVAL_DELAY to "7"), System.currentTimeMillis()) }
         waitFor(hasText("+7 min", substring = true), ms = 5_000)
     }
 
     /** Codex P3: the facts line gives way first. At every height the tile shows exactly where it shows without facts; the line only when it fits too. */
     @Test fun factsNeverDecideWhetherTheTileShows() {
         keep("One"); keep("Two"); keep("Three")
-        val (facts, key) = trainWithFacts()
-        kotlinx.coroutines.runBlocking { facts.merge(key, System.currentTimeMillis() + 300 * 60_000L, fourFacts, 0) }
+        val (facts, trip) = trainWithFacts()
+        kotlinx.coroutines.runBlocking { facts.merge(trip.key, trip, fourFacts, 0) }
         var h by mutableStateOf(800.dp)
         var withFacts by mutableStateOf(false)
         val o = Opens { true }

@@ -167,7 +167,7 @@ class TripFactsRouteTest {
         // A new process: the database opened again, a fresh store.
         db.close(); db = MisuraDb.open(ctx, dbName)
         assertEquals("Platform 8 · B · Coach 12 · Seat 45", tile(RoomTripFactStore(db, cipher)).facts)
-        clock = trip.end
+        clock = trip.end + com.misura.core.nextup.LATE_NEWS_MS
         runBlocking { RoomTripFactStore(db, cipher).read(clock) }
         assertEquals(0, runBlocking { db.dao().tripFacts() }.size)
     }
@@ -236,5 +236,43 @@ class TripFactsRouteTest {
         assertEquals("s", runBlocking { db.dao().session("s") }!!.id)
         post("Your journey starts", start)
         assertEquals("Platform 8 · B · Coach 12 · Seat 45", tile().facts)
+    }
+
+    /** Rule 1: a notification is judged by its post time. Yesterday's journey text, replayed from the shade this morning, stays yesterday's. */
+    @Test fun yesterdaysShadeReplayedThisMorningStaysYesterdays() {
+        val day = 24 * 60 * min
+        val yesterday = trip.copy(begin = trip.begin - day, end = trip.end - day)
+        calendar = listOf(yesterday, trip)
+        org.robolectric.Shadows.shadowOf(listener).addActiveNotification(sbn("Your journey starts", start, now - day))
+        listener.onListenerConnected() // this morning, 07:50
+        runBlocking { scope.coroutineContext[Job]!!.children.toList().joinAll() }
+        assertEquals(setOf("1:${yesterday.begin}"), runBlocking { db.dao().tripFacts() }.map { it.key }.toSet())
+        assertNull(tile().facts)
+        // Without yesterday's event in the calendar any more, the old text attaches to nothing (a fresh reader: a restart).
+        calendar = listOf(trip)
+        runBlocking { db.dao().pruneTripFacts(Long.MAX_VALUE) }
+        feed(store)
+        listener.onListenerConnected()
+        runBlocking { scope.coroutineContext[Job]!!.children.toList().joinAll() }
+        assertEquals(0, runBlocking { db.dao().tripFacts() }.size)
+    }
+
+    /** Rule 2: a trip's lifetime runs on its estimated times. An 08:00–08:20 train leaving 08:30 keeps its tile and platform past 08:20,
+     *  and its coach and seat survive until a late arrival update brings the tile back. */
+    @Test fun aShortTrainLeavingLateKeepsItsTileAndFacts() {
+        val short = CalEvent(1, "ICE 1234 to Köln Hbf", "Hamburg Hbf", "", now + 10 * min, now + 30 * min) // 08:00 → 08:20
+        calendar = listOf(short)
+        val late = "Departure today at 08:30 AM instead of 08:00 AM from Hamburg Hbf"
+        answers[late] = mapOf("departure_time" to ("08:30 AM" to "Departure today at 08:30 AM"))
+        post("Your journey starts", start)
+        post("ICE 1234: departure is delayed by 30 min.", late, id = 2)
+        clock = short.end + 2 * min // 08:22: past the scheduled arrival, still waiting on the platform
+        tile().let { assertEquals("Next · train", it.label); assertEquals("Platform 8 · B · Coach 12 · Seat 45", it.facts) }
+        clock = now + 50 * min // 08:40: past even the estimated end; no arrival news yet, the facts are still kept
+        assertEquals(1, runBlocking { db.dao().tripFacts().size })
+        val arrives = "Arrival today at 08:52 AM instead of 08:20 AM in Köln Hbf"
+        answers[arrives] = mapOf("arrival_time" to ("08:52 AM" to "Arrival today at 08:52 AM"))
+        post("ICE 1234: arrival is delayed by 32 min.", arrives, id = 3)
+        tile().let { assertEquals("Coach 12 · Seat 45", it.facts); assertEquals("arrives 08:52 (+32) · 12 min left", it.detail) }
     }
 }

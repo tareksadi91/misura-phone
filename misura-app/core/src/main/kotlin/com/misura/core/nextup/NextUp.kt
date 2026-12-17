@@ -154,10 +154,7 @@ fun nextUp(events: List<CalEvent>, now: Long, installed: Set<String>, zone: Zone
     val open = events.mapNotNull { raw ->
         val kind = classify(raw) ?: return@mapNotNull null
         val f = facts[tripKey(raw.id, raw.begin)]
-        val e = if (f == null || !raw.validEnd()) raw else {
-            val begin = raw.begin + (f.departureDelay ?: 0) * MIN
-            raw.copy(begin = begin, end = maxOf(raw.end + (f.arrivalDelay ?: 0) * MIN, begin + MIN))
-        }
+        val e = estimated(raw, f)
         if (now >= e.begin - kind.leadMs() && now < until(e, kind)) Open(raw, e, kind, f) else null
     }
     val upcoming = open.filter { it.e.begin > now }

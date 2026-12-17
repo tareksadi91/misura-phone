@@ -55,9 +55,10 @@ internal class ScriptedBrain(var override: Map<String, Map<String, Pair<String, 
 
 internal class MemoryStore : TripFactStore {
     val rows = HashMap<String, Pair<Long, TripFacts>>()
-    override suspend fun read(now: Long) = rows.filterValues { (end, f) -> now < end + (f.arrivalDelay ?: 0) * 60_000L }.mapValues { it.value.second }
-    override suspend fun merge(key: String, end: Long, update: Map<TripField, String?>, at: Long) {
-        rows[key] = end to (rows[key]?.second ?: TripFacts()).merge(update, at)
+    override suspend fun read(now: Long) = rows.filterValues { (until, _) -> now < until }.mapValues { it.value.second }
+    override suspend fun merge(key: String, trip: CalEvent, update: Map<TripField, String?>, at: Long) {
+        val f = (rows[key]?.second ?: TripFacts()).merge(update, at)
+        rows[key] = keepUntil(trip, f) to f
     }
 }
 
@@ -141,12 +142,31 @@ class TripFactsTest {
         tile().facts shouldBe "Platform 8 · B · Coach 12"
     }
 
+    /** The tile ends with the delayed arrival; the facts stay for the late-news window after it, then go. */
     @Test fun factsEndWithTheDelayedTrip() {
         post(Rail.START); clock = now + 30.min; post(Rail.DELAY, key = "rail|2")
         clock = trip.end + 4.min
-        runBlocking { store.read(clock).size } shouldBe 1
+        tile().detail shouldBe "arrives 12:15 (+5) · 1 min left"
         clock = trip.end + 5.min
+        runBlocking { nextUp(calendar, clock, setOf(RAIL), zone, store.read(clock)) } shouldBe null
+        clock = trip.end + 5.min + LATE_NEWS_MS - 1
+        runBlocking { store.read(clock).size } shouldBe 1
+        clock = trip.end + 5.min + LATE_NEWS_MS
         runBlocking { store.read(clock) } shouldBe emptyMap()
+    }
+
+    /** Rule 1 (post time, not arrival order): an older post of a notification, read after a newer one of it, never displaces the newer. */
+    @Test fun anOlderPostReadLateNeverDisplacesANewerOne(): Unit = runBlocking {
+        val older = "ICE 1234 from Hamburg Hbf now leaves from platform 7."
+        val newer = "ICE 1234 from Hamburg Hbf now leaves from platform 9."
+        brain.override = mapOf(older to mapOf("platform" to ("7" to "platform 7")), newer to mapOf("platform" to ("9" to "platform 9")))
+        post(Rail.PROMO, key = "rail|2") // takes this trip's call for the window
+        // The newer post (08:00) is handed over first, the older (07:58) after it, both while the window is taken.
+        val a = launch { reader.posted("rail|1", RAIL, now + 10.min, newer) }
+        val b = launch { reader.posted("rail|1", RAIL, now + 8.min, older) }
+        a.join(); b.join()
+        brain.asked.drop(1) shouldBe listOf(newer)
+        tile().facts shouldBe "Platform 9"
     }
 
     /** Codex P2a: a first delay posted just after the scheduled arrival still lands, and on today's trip, not tomorrow's with the same number. */

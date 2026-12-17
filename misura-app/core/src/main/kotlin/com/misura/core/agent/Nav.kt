@@ -36,14 +36,15 @@ enum class HomeKind { RUNNING, YOURS, FAILED, DONE }
  */
 fun homeKind(s: Session, draft: com.misura.core.task.TaskState? = null): HomeKind = when {
     s.status == SessionStatus.THINKING -> HomeKind.RUNNING
-    s.status == SessionStatus.FAILED || s.say is Say.Problem -> HomeKind.FAILED
-    s.say is Say.Approve -> when (draft) {
+    s.status == SessionStatus.FAILED -> HomeKind.FAILED
+    s.message != null -> when (draft) {
         null, com.misura.core.task.TaskState.PLANNING, com.misura.core.task.TaskState.NEEDS_APPROVAL -> HomeKind.YOURS
         com.misura.core.task.TaskState.EXECUTING, com.misura.core.task.TaskState.CHECKING -> HomeKind.RUNNING
         // Sent, with more on the list: between two things, the next one is on its way.
-        com.misura.core.task.TaskState.DONE, com.misura.core.task.TaskState.WAITING -> if (s.say.more) HomeKind.RUNNING else HomeKind.DONE
+        com.misura.core.task.TaskState.DONE, com.misura.core.task.TaskState.WAITING -> if (s.message.told) HomeKind.DONE else HomeKind.RUNNING
         else -> HomeKind.FAILED
     }
+    s.say is Say.Problem -> HomeKind.FAILED
     s.say is Say.Question -> HomeKind.YOURS
     else -> HomeKind.DONE
 }
@@ -66,7 +67,7 @@ fun cardState(states: List<com.misura.core.task.TaskState?>): com.misura.core.ta
 fun lastActive(s: Session): Long = maxOf(s.createdAt, s.steps.maxOfOrNull { it.endedAt ?: it.startedAt } ?: 0L)
 
 /** The few words a task goes by on home: who a waiting message is for, else what you asked. */
-fun homeName(s: Session, asked: String): String = (s.say as? Say.Approve)?.let { if (it.also.isEmpty()) "Message to ${it.name}" else "${it.all.size} messages" } ?: asked
+fun homeName(s: Session, asked: String): String = s.message?.let { if (it.also.isEmpty()) "Message to ${it.name}" else "${it.all.size} messages" } ?: asked
 
 /** One plain-text row on home: what you asked + the task's state. [stale] = Places content past 30 days. */
 /** [sent] = ids of this task's messages that went out: a sent message reads as sent, not as one still waiting for you. */
@@ -74,14 +75,14 @@ fun homeLine(s: Session, asked: String, stale: Boolean = false, sent: Set<String
     val state = when {
         s.status == SessionStatus.THINKING -> "Working"
         s.status == SessionStatus.FAILED -> "Failed"
-        s.say is Say.Approve && sent.containsAll(s.say.all) -> sentLine(s.say, sent.size)
-        s.say is Say.Approve -> if (s.say.also.isEmpty()) "Message to ${s.say.name}" else "${s.say.all.size} messages"
+        s.message != null && sent.containsAll(s.message.all) -> sentLine(s.message, sent.size)
+        s.message != null -> if (s.message.also.isEmpty()) "Message to ${s.message.name}" else "${s.message.all.size} messages"
         s.places != null -> s.places.placeIds.size.let { if (it == 1) "1 place" else "$it places" }
         s.items != null -> s.items.itemIds.size.let { if (it == 1) "1 item" else "$it items" }
         // Old answers can carry old hours: past the 30-day limit they show only that they're old.
         stale && s.say is Say.Answer -> "Older answer"
         s.say != null -> when (val say = s.say) {
-            is Say.Answer -> say.line; is Say.Question -> say.line; is Say.Problem -> "Failed"; is Say.Approve -> "Message to ${say.name}"
+            is Say.Answer -> say.line; is Say.Question -> say.line; is Say.Problem -> "Failed"
         }.let { if (it.length > 40) it.take(40).trimEnd() + "…" else it }
         else -> null
     }
@@ -108,7 +109,7 @@ fun backLabel(s: Session, facts: Map<String, PlaceFact>, nav: Nav): String {
  * (a stale ✕ is noise), except a failed message ([kind] FAILED with a draft on the card: it may not have gone out), which keeps the day.
  */
 fun onHome(s: Session, now: Long, kind: HomeKind = homeKind(s)): Boolean {
-    val failedMessage = s.say is Say.Approve
+    val failedMessage = s.message != null
     val keeps = if (kind == HomeKind.FAILED && !failedMessage) 3_600_000L else 24L * 3_600_000
     return s.dismissedAt == null && (kind == HomeKind.RUNNING || now - lastActive(s) < keeps)
 }
@@ -117,7 +118,7 @@ fun onHome(s: Session, now: Long, kind: HomeKind = homeKind(s)): Boolean {
 fun pastDismissThreshold(left: Float, width: Float): Boolean = width > 0 && left > width / 2
 
 /** A message card is done once every message on it went out and Misura has nothing more to do after it (11 Dec). */
-fun cardDone(say: Say?, sent: (String) -> Boolean): Boolean = say is Say.Approve && !say.more && say.all.all(sent)
+fun cardDone(card: MessageCard?, sent: (String) -> Boolean): Boolean = card != null && card.told && card.all.all(sent)
 
 /** What a done card says, on Home's row and above what the task found: "Sent to <name>" or "<n> messages sent" ([count] = how many went out). */
-fun sentLine(a: Say.Approve, count: Int = a.all.size): String = if (count > 1) "$count messages sent" else "Sent to ${a.name}"
+fun sentLine(a: MessageCard, count: Int = a.all.size): String = if (count > 1) "$count messages sent" else "Sent to ${a.name}"

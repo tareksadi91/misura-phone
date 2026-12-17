@@ -221,7 +221,7 @@ object MisuraGraph {
             onProblem = { s, why -> ProblemAlert.showSession(app, s.id, why) }, onStep = { if (BuildConfig.DEBUG || (BuildConfig.DIAGNOSTICS && " failed: " !in it)) android.util.Log.i("MisuraAgent", it) }, // fast builds: counts and timings only (failure lines can carry error text)
             drafter = drafter)
         // A list moves on wherever you are: the next message is drafted while you're on home, and its row says who it's for.
-        controller.onSent = { t -> scope.launch { runCatching { routeLearning.sent(t) }; agent.taskSent(t.id) { id -> tasks.load(id)?.state.let { it == com.misura.core.task.TaskState.DONE || it == com.misura.core.task.TaskState.WAITING } } } }
+        controller.onSent = reportSends(agent, tasks, scope) { t -> routeLearning.sent(t) }
         // ponytail: everyone counts as a person and "?" means a question, until the model classifies (Plan 2).
         router = Router(inbox, isPerson = { true }, asksSomething = { '?' in it.text }, maxAgeMs = INBOX_RETENTION_MS)
         MisuraListener.onCaptured = { _, c ->
@@ -229,4 +229,13 @@ object MisuraGraph {
         }
         refreshVoiceWords()
     }
+}
+
+/**
+ * What a confirmed send does: [also] (route learning), then the agent hears of it, so a list moves on wherever you are; once every
+ * message on its card went out. The screen no longer reports sends itself (16 Dec); device tests wire this same function.
+ */
+fun reportSends(agent: com.misura.core.agent.Agent, tasks: com.misura.core.exec.TaskStore, scope: kotlinx.coroutines.CoroutineScope,
+    also: suspend (com.misura.core.task.Task) -> Unit = {}): (com.misura.core.task.Task) -> Unit = { t ->
+    scope.launch { runCatching { also(t) }; agent.taskSent(t.id) { id -> tasks.load(id)?.state.let { it == com.misura.core.task.TaskState.DONE || it == com.misura.core.task.TaskState.WAITING } } }
 }

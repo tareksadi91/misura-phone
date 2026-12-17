@@ -17,11 +17,25 @@ data class Session(
     /** Hidden from home, still kept in Earlier. New words clear this. */
     val dismissedAt: Long? = null,
     val pendingCalls: PendingCalls? = null,
-    /** A later answer alongside a still-pending approval card. The card remains [say]; speech and screen keep this answer too. */
-    val approvalAnswer: Say.Answer? = null,
-    /** Non-gated follow-up question or problem beside a pending message; never another approval. */
-    val approvalAside: Say? = null,
+    /** The message card waiting for your tap ([MessageCard]); [say] is the reply beside it. */
+    val message: MessageCard? = null,
 )
+
+/**
+ * A stored session row from before the card left [Say] (16 Dec): a card in "say" (type "approve") moves to "message", and the reply
+ * that stood beside it (approvalAside, else approvalAnswer, which was stored without its type) becomes "say". `told` is taken from
+ * the old `more` for now; [Agent.recover] checks it against the tasks, since unsent drafts before 11 Dec also had more = false.
+ */
+fun migrateSessionJson(o: JsonObject): JsonObject {
+    if ("approvalAnswer" !in o && "approvalAside" !in o && (o["say"] as? JsonObject)?.get("type") != JsonPrimitive("approve")) return o
+    val m = o.toMutableMap()
+    val answer = (m.remove("approvalAnswer") as? JsonObject)?.let { JsonObject(it + ("type" to JsonPrimitive("answer"))) }
+    val beside = m.remove("approvalAside") as? JsonObject ?: answer
+    val card = (o["say"] as? JsonObject)?.takeIf { it["type"] == JsonPrimitive("approve") } ?: return JsonObject(m)
+    m["message"] = JsonObject(card - "type" - "more" + ("told" to JsonPrimitive((card["more"] as? JsonPrimitive)?.content != "true")))
+    if (beside != null) m["say"] = beside else m.remove("say")
+    return JsonObject(m)
+}
 
 /** Durable evidence until the ordered result turn is appended. Older sessions have no evidence. */
 @Serializable data class PendingCalls(val started: Int = 0, val outcomes: List<JsonObject> = emptyList())

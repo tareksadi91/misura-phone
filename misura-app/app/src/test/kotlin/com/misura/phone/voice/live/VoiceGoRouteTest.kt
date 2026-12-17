@@ -345,7 +345,7 @@ class VoiceGoRouteTest {
         r.owner("u1", "tell FriendA dinner at 8"); r.call("c1")
         r.owner("u2", "what time is it"); r.call("c2"); advanceTimeBy(8_000)
         r.results().map { it.first } shouldBe listOf("c1")
-        val sid = r.store.s.values.first { (it.say as? Say.Approve) != null }.id
+        val sid = r.store.s.values.first { it.message != null }.id
         val w = ControllerVoiceSends(r.tasks, r.controller).waiting(listOf(r.task().id)).single()
         r.agent.declineDraft(sid, listOf(w.taskId to w.digest)).await() shouldBe true; advanceTimeBy(4_000) // a few seconds later
         r.results().last() shouldBe ("c2" to "It is noon.")

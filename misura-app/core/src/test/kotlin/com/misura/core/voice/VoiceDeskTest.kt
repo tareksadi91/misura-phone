@@ -1,5 +1,6 @@
 package com.misura.core.voice
 
+import com.misura.core.agent.MessageCard
 import com.misura.core.agent.*
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -253,8 +254,8 @@ class VoiceDeskTest {
     }
     @Test fun cardsAreNeverReadOutAsDone() {
         val s = Session("s", SessionStatus.IDLE, 0, 0)
-        VoiceDesk.spoken(s.copy(say = Say.Approve("t", "Friend", "app")), draftWaits = true) shouldBe VoiceDesk.NEEDS_OK
-        VoiceDesk.spoken(s.copy(say = Say.Approve("t", "Friend", "app"))) shouldBe "Check the message status on the phone."
+        VoiceDesk.spoken(s.copy(message = MessageCard("t", "Friend", "app")), draftWaits = true) shouldBe VoiceDesk.NEEDS_OK
+        VoiceDesk.spoken(s.copy(message = MessageCard("t", "Friend", "app"))) shouldBe "Check the message status on the phone."
         VoiceDesk.spoken(s.copy(say = Say.Question("Pay 40 euros?", listOf("Go ahead", "No"), gate = "g"))) shouldBe VoiceDesk.NEEDS_OK
         VoiceDesk.spoken(s.copy(say = Say.Question("Which one?", listOf("A", "B")))) shouldBe "Which one? " + VoiceDesk.CHOICES.format("A, B")
         VoiceDesk.spoken(s.copy(say = Say.Problem("Took too long."))) shouldBe "Took too long."

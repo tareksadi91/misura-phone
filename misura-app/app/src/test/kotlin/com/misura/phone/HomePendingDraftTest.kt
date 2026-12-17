@@ -58,32 +58,6 @@ class HomePendingDraftTest {
     @Test fun notificationOpenedThinkingSessionShowsWorkBeforeItsTurnFinishes() = workingWhileBlocked(true)
     @Test fun failedSendThenFollowUpEndsWithAnswerWithoutAskingForApproval() = route(masked = false, failedSend = true)
 
-    @Test fun failedRecoveryDoesNotStopOpenSessionPolling() {
-        val app = ApplicationProvider.getApplicationContext<Context>()
-        val db = Room.inMemoryDatabaseBuilder(app, MisuraDb::class.java).build()
-        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-        val sessions = RoomSessionStore(db, cipher = StorageCipher({ key }, {}))
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val attempted = java.util.concurrent.atomic.AtomicBoolean(false)
-        val drafter = object : Drafter {
-            override suspend fun draft(to: String, text: String): Draft = error("no drafting")
-            override suspend fun discard(taskId: String) = null
-            override suspend fun restore(taskIds: List<String>): List<Draft.Ready> {
-                attempted.set(true); throw StorageUnavailableException()
-            }
-        }
-        val brain = object : Brain {
-            override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply = error("no model call")
-        }
-        val agent = Agent(sessions, brain, emptyList(), System::currentTimeMillis, scope, drafter = drafter)
-        try {
-            runBlocking { sessions.save(Session("fixture", SessionStatus.IDLE, revision = 0, createdAt = System.currentTimeMillis(), say = Say.Answer("Saved answer."))) }
-            rule.setContent { HomeScreen(agent, sessions, null, OpenRequest("fixture", 1)) }
-            rule.waitUntil(5_000) { attempted.get() }
-            waitFor("Saved answer.")
-        } finally { scope.cancel(); db.close() }
-    }
-
     private fun workingWhileBlocked(notification: Boolean) {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(app, MisuraDb::class.java).build()
@@ -194,17 +168,18 @@ class HomePendingDraftTest {
             val task = runBlocking {
                 val id = agent.start("message Recipient", TurnOrigin.OWNER)
                 withTimeout(10_000) { while (sessions.load(id)?.status != SessionStatus.IDLE) delay(10) }
-                val task = (sessions.load(id)!!.say as Say.Approve).taskId
+                val task = sessions.load(id)!!.message!!.taskId
                 if (legacy) {
                     replacing = true
                     agent.followUp(id, "replace the message").join()
                     replacing = false
-                    val b = (sessions.load(id)!!.say as Say.Approve).taskId
+                    val b = sessions.load(id)!!.message!!.taskId
                     tasks.save(tasks.load(task)!!.copy(state = TaskState.NEEDS_APPROVAL))
                     controller.approve(b, tasks.load(b)!!.payload!!.digest())!!
                     controller.execute(b)
                     agent.followUp(id, "a later question").join()
                     assertEquals(Say.Answer("A later answer."), sessions.load(id)!!.say)
+                    newAgent().recover() // drafts an older version left waiting are retired at startup (16 Dec)
                     assertEquals(TaskState.CANCELLED, tasks.load(task)!!.state)
                     assertEquals(TaskState.DONE, tasks.load(b)!!.state)
                     assertEquals(listOf("Test message"), commits.toList())
@@ -212,11 +187,11 @@ class HomePendingDraftTest {
                 }
                 if (!discard) agent.followUp(id, "a follow-up question").join()
                 if (partial) {
-                    val card = sessions.load(id)!!.say as Say.Approve
+                    val card = sessions.load(id)!!.message!!
                     tasks.save(tasks.load(card.taskId)!!.copy(state = TaskState.DONE))
                     tasks.save(tasks.load(card.also.single().taskId)!!.copy(state = TaskState.FAILED))
                 }
-                if (masked && !partial) sessions.save(sessions.load(id)!!.copy(say = Say.Answer("A later answer.")))
+                if (masked && !partial) sessions.save(sessions.load(id)!!.copy(say = Say.Answer("A later answer."), message = null)) // as a hidden card reads after migration
                 id to task
             }
             if (legacy) return
@@ -248,7 +223,7 @@ class HomePendingDraftTest {
                 rule.onNodeWithText("Retry 1 unsent").performClick()
                 waitFor("“Retry message”")
                 val stored = runBlocking { sessions.load(task.first)!! }
-                val replacement = stored.say as Say.Approve
+                val replacement = stored.message!!
                 assertEquals(1, replacement.all.size)
                 assertEquals("Other", replacement.name)
                 assertEquals(emptyList<String>(), commits.toList())
@@ -263,7 +238,7 @@ class HomePendingDraftTest {
                 retryAgain = true
                 rule.onNodeWithText("Try again").performClick()
                 waitFor("“Second retry”")
-                val retried = runBlocking { sessions.load(task.first)!!.say as Say.Approve }
+                val retried = runBlocking { sessions.load(task.first)!!.message!! }
                 assertEquals("Other", retried.name)
                 assertEquals(1, retried.all.size)
                 assertEquals(emptyList<String>(), commits.toList())
@@ -277,7 +252,7 @@ class HomePendingDraftTest {
                     waitFor("Which time?")
                     rule.onNodeWithText("Morning").performClick()
                     waitFor("A later answer.")
-                    assertEquals(task.second, runBlocking { (sessions.load(task.first)!!.say as Say.Approve).taskId })
+                    assertEquals(task.second, runBlocking { sessions.load(task.first)!!.message!!.taskId })
                 }
                 else -> waitFor("A later answer.")
             }

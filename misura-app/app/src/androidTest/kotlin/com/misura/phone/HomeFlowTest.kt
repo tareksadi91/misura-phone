@@ -384,7 +384,7 @@ class HomeFlowTest {
         ask("tell FriendA there in five"); waitText("There in 5")
         runBlocking {
             val s = store.recent(1).single()
-            val t = tasks.load((s.say as com.misura.core.agent.Say.Approve).taskId)!!
+            val t = tasks.load(s.message!!.taskId)!!
             tasks.save(t.copy(state = TaskState.OUTCOME_UNKNOWN))
         }
         waitText("Prepare new draft")
@@ -400,7 +400,7 @@ class HomeFlowTest {
         twoChats(brain, sent)
         ask("tell both dinner at eight"); waitText("Send 2")
         runBlocking {
-            val ids = (store.recent(1).single().say as com.misura.core.agent.Say.Approve).all
+            val ids = store.recent(1).single().message!!.all
             tasksFor(ids[0], TaskState.FAILED)
             tasksFor(ids[1], TaskState.OUTCOME_UNKNOWN)
         }
@@ -417,7 +417,7 @@ class HomeFlowTest {
         twoChats(Script(draftTwo, draftTwo), sent)
         ask("tell both dinner at eight"); waitText("Send 2")
         val oldIds = runBlocking {
-            (store.recent(1).single().say as com.misura.core.agent.Say.Approve).all.also { ids ->
+            store.recent(1).single().message!!.all.also { ids ->
                 ids.forEach { tasksFor(it, TaskState.OUTCOME_UNKNOWN) }
             }
         }
@@ -425,7 +425,7 @@ class HomeFlowTest {
         rule.onNodeWithText("Prepare new draft").performClick()
         waitText("Send 2")
         rule.waitUntil(5_000) { runBlocking {
-            store.recent(1).single().let { s -> s.status == SessionStatus.IDLE && (s.say as? com.misura.core.agent.Say.Approve)?.all?.none { it in oldIds } == true }
+            store.recent(1).single().let { s -> s.status == SessionStatus.IDLE && s.message?.all?.none { it in oldIds } == true }
         } }
         sent shouldBe emptyList()
         rule.onNodeWithText("Send 2").assertIsDisplayed()
@@ -658,6 +658,7 @@ class HomeFlowTest {
         messageController = controller
         val drafter = ChatDrafter({ listOf(Chat("k1", "FriendA", "com.misura.testapp")) }, { "Testchat" }, tasks, controller, System::currentTimeMillis, { listOf("com.misura.testapp") })
         val agent = Agent(store, brain, listOf(places), System::currentTimeMillis, scope, drafter = drafter)
+        controller.onSent = reportSends(agent, tasks, scope) // production's route for a confirmed send (Home no longer reports it)
         rule.setContent { HomeScreen(agent, store, photos = null, openRequest = null, sends = Sends(tasks, controller, scope), homeTap = homeTap) }
         return tasks to agent
     }
@@ -753,6 +754,7 @@ class HomeFlowTest {
         val controller = Controller(tasks, listOf(OkHand(sent)), System::currentTimeMillis, scope)
         val drafter = ChatDrafter({ listOf(Chat("k1", "FriendA", "com.misura.testapp"), Chat("k2", "Guest", "com.misura.testapp")) }, { "Testchat" }, tasks, controller, System::currentTimeMillis, { listOf("com.misura.testapp") })
         val agent = Agent(store, brain, listOf(places), System::currentTimeMillis, scope, drafter = drafter)
+        controller.onSent = reportSends(agent, tasks, scope)
         rule.setContent {
             val density = androidx.compose.ui.platform.LocalDensity.current
             androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, fontScale ?: density.fontScale)) {
@@ -1011,7 +1013,7 @@ class HomeFlowTest {
         val (tasks, _) = messaging(Script(draft), sent)
         ask("tell FriendA we'll be there in 5"); waitText("There in 5")
         val s = runBlocking { store.recent(1).single() }
-        val task = runBlocking { tasks.load((s.say as com.misura.core.agent.Say.Approve).taskId)!! }
+        val task = runBlocking { tasks.load(s.message!!.taskId)!! }
         homeTap = 1L; waitText("Message to FriendA"); earlierTasks()
         waitText(earlierDraft); swipeTask(earlierDraft)
         rule.waitUntil(8_000) { runBlocking { store.load(s.id) == null } }

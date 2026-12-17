@@ -20,6 +20,7 @@ import com.misura.core.agent.SessionStore
 import com.misura.core.agent.Turn
 import com.misura.core.task.TaskState
 import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -98,7 +99,9 @@ class RoomSessionStore(private val db: MisuraDb, private val itemDir: java.io.Fi
     // Read-side only: the exact stored string -> what it decoded to. Write guards (requireReadable) never look here, so a lost key still blocks overwrites.
     private val sessionMemo = RowMemo<Session>(memoEntries, memoChars, "session")
     private val turnMemo = RowMemo<Turn>(memoEntries, memoChars, "turn")
-    private fun session(json: String): Session? = sessionMemo.get(json) { cipher.unpack<Session>(json)?.upgraded() }
+    // Rows from before the message card left `say` are moved over as they are read ([com.misura.core.agent.migrateSessionJson]).
+    private fun session(json: String): Session? = sessionMemo.get(json) { cipher.decrypt(json)?.let { plain ->
+        codec.decodeFromJsonElement(Session.serializer(), com.misura.core.agent.migrateSessionJson(codec.parseToJsonElement(plain).jsonObject)).upgraded() } }
     private fun turn(json: String): Turn? = turnMemo.get(json) { cipher.unpack<Turn>(json) }
     override suspend fun load(id: String) = withContext(Dispatchers.IO) { dao.session(id)?.let { session(it.json) } }
     override suspend fun save(s: Session) = db.withTransaction {
@@ -113,7 +116,7 @@ class RoomSessionStore(private val db: MisuraDb, private val itemDir: java.io.Fi
         do {
             page = dao.sessionPage(100, offset)
             found = page.mapNotNull { row -> runCatching { session(row.json) }.getOrNull() }.firstOrNull { session ->
-                session.steps.any { it.taskId == taskId } || taskId in (session.say as? Say.Approve)?.all.orEmpty()
+                session.steps.any { it.taskId == taskId } || taskId in session.message?.all.orEmpty()
             }
             offset += page.size
         } while (found == null && page.size == 100)

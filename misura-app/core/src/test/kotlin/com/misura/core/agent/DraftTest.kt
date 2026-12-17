@@ -58,7 +58,7 @@ class DraftTest {
         val agent = Agent(store, ScriptedBrain(moreDraft("Bob", "hi"), call("use_app", obj("app" to JsonPrimitive("com.whatsapp"), "goal" to JsonPrimitive("send hi to Bob")))),
             listOf(preparingApp("prep-1")), { testScheduler.currentTime }, this, drafter = d)
         val id = agent.start("tell Bob hi, then find a cafe", TurnOrigin.OWNER); advanceUntilIdle()
-        store.load(id)!!.say shouldBe Say.Approve("prep-1", "Bob", "WhatsApp", more = true)
+        store.load(id)!!.message shouldBe MessageCard("prep-1", "Bob", "WhatsApp")
     }
 
     @Test fun draftShowsApproveCardWithAWillStep() = runTest {
@@ -66,7 +66,7 @@ class DraftTest {
         val (store, agent) = agent(ScriptedBrain(draftCall("FriendA", "There in 5")), d)
         val id = agent.start("tell FriendA we'll be there in 5", TurnOrigin.OWNER); advanceUntilIdle()
         val s = store.load(id)!!
-        s.say shouldBe Say.Approve("task-1", "FriendA", "Testchat", more = true)
+        s.message shouldBe MessageCard("task-1", "FriendA", "Testchat")
         s.status shouldBe SessionStatus.IDLE
         s.steps.single().let { it.state shouldBe StepState.WILL; it.taskId shouldBe "task-1"; it.label shouldBe "Send to FriendA" }
         d.drafts shouldBe listOf("FriendA" to "There in 5")
@@ -133,11 +133,11 @@ class DraftTest {
         val (store, agent) = agent(brain, d)
         val id = agent.start("tell NeighborB and Guest dinner is at 8", TurnOrigin.OWNER); advanceUntilIdle()
         // One card, both messages, each its own send task.
-        store.load(id)!!.say shouldBe Say.Approve("task-1", "NeighborB", "Testchat", more = true, also = listOf(Say.Also("task-2", "Guest")))
-        (store.load(id)!!.say as Say.Approve).all shouldBe listOf("task-1", "task-2")
+        store.load(id)!!.message shouldBe MessageCard("task-1", "NeighborB", "Testchat", also = listOf(MessageCard.Also("task-2", "Guest")))
+        store.load(id)!!.message!!.all shouldBe listOf("task-1", "task-2")
         agent.followUp(id, "make it 9"); advanceUntilIdle()
         // The new pair replaces the old one whole: both old tasks are retired, none can still be tapped.
-        store.load(id)!!.say shouldBe Say.Approve("task-3", "NeighborB", "Testchat", more = true, also = listOf(Say.Also("task-4", "Guest")))
+        store.load(id)!!.message shouldBe MessageCard("task-3", "NeighborB", "Testchat", also = listOf(MessageCard.Also("task-4", "Guest")))
         d.discarded shouldBe listOf("task-1", "task-2")
         // Some went out, one did not: the model hears which by their place on the card, never a name.
         agent.retryRest(id, went = listOf(0), failed = listOf(1)); advanceUntilIdle()
@@ -153,9 +153,24 @@ class DraftTest {
         val store = object : SessionStore by inner { override suspend fun save(s: Session) { saved += s; inner.save(s) } }
         val agent = Agent(store, brain, emptyList(), { testScheduler.currentTime }, this, drafter = d)
         val id = agent.start("tell NeighborB, Guest and FriendA dinner is at 8", TurnOrigin.OWNER); advanceUntilIdle()
-        (store.load(id)!!.say as Say.Approve).all shouldBe listOf("task-1", "task-2", "task-3")
+        store.load(id)!!.message!!.all shouldBe listOf("task-1", "task-2", "task-3")
         // Every save shows either no card or the whole group with all its send steps.
-        saved.mapNotNull { s -> (s.say as? Say.Approve)?.let { it.all.size to s.steps.count { st -> st.taskId != null } } }.distinct() shouldBe listOf(3 to 3)
+        saved.mapNotNull { s -> s.message?.let { it.all.size to s.steps.count { st -> st.taskId != null } } }.distinct() shouldBe listOf(3 to 3)
+    }
+
+    /** Codex P2 on step 1: after a send, a reply that drafts, ends quietly and drafts again leaves a new card that still carries on once sent. */
+    @Test fun aQuietEndInTheReplyThatDraftsANewCardNeverFinishesThatCard() = runTest {
+        val d = FakeDrafter(mapOf("frienda" to "FriendA", "neighborb" to "NeighborB", "guest" to "Guest"))
+        fun drafting(to: String) = Triple(DRAFT_MESSAGE, obj("to" to JsonPrimitive(to), "text" to JsonPrimitive("Dinner at 8")), null as String?)
+        val brain = ScriptedBrain(draftCall("FriendA", "hi"),
+            Calls(listOf(drafting("NeighborB"), Triple("answer", obj("quiet" to JsonPrimitive(true)), null), drafting("Guest"))), text("All done."))
+        val (store, agent) = agent(brain, d)
+        val id = agent.start("tell FriendA hi, then NeighborB and Guest dinner is at 8", TurnOrigin.OWNER); advanceUntilIdle()
+        agent.taskSent("task-1"); advanceUntilIdle()
+        store.load(id)!!.message!!.let { it.all shouldBe listOf("task-2", "task-3"); it.told shouldBe false }
+        agent.taskSent("task-3") { true }; advanceUntilIdle()
+        brain.seen.size shouldBe 3 // the new card went out: the model hears so and goes on
+        store.load(id)!!.say shouldBe Say.Answer("All done.")
     }
 
     @Test fun withoutADrafterTheToolIsNotOffered() = runTest {
@@ -173,7 +188,7 @@ class DraftTest {
         val id = agent.start("tell FriendA", TurnOrigin.OWNER); advanceUntilIdle()
         agent.followUp(id, "say I'm late"); advanceUntilIdle()
         d.discarded shouldBe listOf("task-1")
-        (store.load(id)!!.say as Say.Approve).taskId shouldBe "task-2"
+        store.load(id)!!.message!!.taskId shouldBe "task-2"
     }
 
     private fun task(state: TaskState) = Task("t", "message", state, Payload(mapOf("name" to "FriendA", "content" to "There in 5")), emptyList(), 0, null)
@@ -197,7 +212,7 @@ class DraftTest {
         val old = will.copy(id = "o", taskId = "old"); val sent = will.copy(id = "x", taskId = "sent"); val now = will.copy(id = "n", taskId = "new")
         val gone = will.copy(id = "g", taskId = "gone")
         val tasks = mapOf("old" to task(TaskState.NEEDS_APPROVAL), "sent" to task(TaskState.DONE), "new" to task(TaskState.NEEDS_APPROVAL), "gone" to task(TaskState.CANCELLED))
-        val shown = shownSteps(listOf(sent, old, gone, now), Say.Approve("new", "FriendA", "Testchat"), { tasks[it] }, { false })
+        val shown = shownSteps(listOf(sent, old, gone, now), MessageCard("new", "FriendA", "Testchat"), { tasks[it] }, { false })
         shown.map { it.id to it.state } shouldBe listOf("x" to StepState.DONE) // the one will line repeats the card, so it hides
     }
 
@@ -208,13 +223,13 @@ class DraftTest {
         val brain = ScriptedBrain(draftMore("NeighborB", "hi"), draftCall("Guest", "hi"))
         val (store, agent) = agent(brain, d)
         val id = agent.start("say hi to NeighborB and Guest", TurnOrigin.OWNER); advanceUntilIdle()
-        store.load(id)!!.say shouldBe Say.Approve("task-1", "NeighborB", "Testchat", more = true)
+        store.load(id)!!.message shouldBe MessageCard("task-1", "NeighborB", "Testchat")
 
         agent.sent(id, "nope"); advanceUntilIdle() // not the draft on the card: nothing happens
         brain.seen.size shouldBe 1
         agent.sent(id, "task-1"); advanceUntilIdle()
         val s = store.load(id)!!
-        s.say shouldBe Say.Approve("task-2", "Guest", "Testchat", more = true)
+        s.message shouldBe MessageCard("task-2", "Guest", "Testchat")
         s.steps.map { it.turn } shouldBe listOf(1, 1) // one request, one turn: NeighborB's tick stays on screen next to Guest's card
         turnNumber(store.turns(id)) shouldBe 1
         d.discarded shouldBe listOf("task-1") // asked to retire the old draft; the controller leaves a sent one alone
@@ -241,7 +256,7 @@ class DraftTest {
         agent.retry(id); advanceUntilIdle() // Guest's send failed; the card's Try again
         val heard = store.turns(id).last { it.role == "user" && it.content["parts"]!!.jsonArray[0].jsonObject.containsKey("text") }
         heard.content["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content shouldContain "did not go out"
-        store.load(id)!!.say shouldBe Say.Approve("task-3", "Guest", "Testchat", more = true)
+        store.load(id)!!.message shouldBe MessageCard("task-3", "Guest", "Testchat")
     }
 
     @Test fun aConfirmedSendMovesItsListOnWithoutTheScreen() = runTest {
@@ -251,7 +266,7 @@ class DraftTest {
         agent.taskSent("someone-else"); advanceUntilIdle()
         brain.seen.size shouldBe 1
         agent.taskSent("task-1"); advanceUntilIdle()
-        store.load(id)!!.say shouldBe Say.Approve("task-2", "Guest", "Testchat", more = true)
+        store.load(id)!!.message shouldBe MessageCard("task-2", "Guest", "Testchat")
     }
 
     @Test fun wordsSaidWhileItWorksStopThatWorkAndGoNext() = runTest {

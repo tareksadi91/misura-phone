@@ -297,6 +297,21 @@ class DraftTest {
         store.load(id)!!.say shouldBe Say.Answer("Found two.")
     }
 
+    /** 13 Dec, hand task 56 (ported from the earlier branch): Send on a card never waits for a request running in its conversation. */
+    @Test fun sendOnACardDoesNotWaitForARequestRunningInTheSameConversation() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val brain = ScriptedBrain(draftCall("NeighborB", "hi"), { gate.await(); text("Found two.")() })
+        val store = InMemorySessionStore()
+        val agent = Agent(store, brain, emptyList(), { testScheduler.currentTime }, this, drafter = FakeDrafter(mapOf("neighborb" to "NeighborB")))
+        val id = agent.start("say hi to NeighborB", TurnOrigin.OWNER); advanceUntilIdle()
+        val card = store.load(id)!!.message!!
+        agent.followUp(id, "check Vinted for a Nothing Ear 3"); runCurrent()
+        store.load(id)!!.status shouldBe SessionStatus.THINKING
+        val resumed = agent.resumeDraft(id, card.taskId); runCurrent()
+        resumed.isCompleted shouldBe true // the tap goes on to send now, not when Vinted is done
+        gate.complete(Unit); advanceUntilIdle()
+    }
+
     @Test fun withoutADrafterTheToolIsNotOffered() = runTest {
         var offered: List<String> = emptyList()
         val brain = object : Brain { override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply { offered = tools.map { it.name }; return text("ok")() } }

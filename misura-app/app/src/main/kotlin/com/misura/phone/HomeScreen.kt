@@ -740,8 +740,9 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                     }
                     is Say.Problem -> ProblemCard(say) { agent.retry(o.s.id) }
                     else -> {}
-                }
-                // The message card stands beside the reply above, never in its place (16 Dec).
+                } }
+                // The message card stands beside the reply above, never in its place, and stays while Misura works on another request in the
+                // same conversation: its Send goes out at once (owner, 16 Dec; hand task 56). A spoken go never sends it mid-run, only a tap.
                 o.s.message?.let { say ->
                         // Every message on the card, each its own send task. The card shows nothing until all of them are loaded.
                         val ts = say.all.mapNotNull { o.tasks[it] }.takeIf { it.size == say.all.size && it.all { t -> t.payload != null } }.orEmpty()
@@ -776,7 +777,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                         // The go is bound to this card AND the session as it was when the talk button went down (its revision): the agent sends
                         // only if both are still exactly so, in the session's own order (Codex P1, round 3).
                         val goKey = cardKey to o.s.revision
-                        if (ts.isNotEmpty() && ts.all { it.state == TaskState.NEEDS_APPROVAL } && tapped != say.taskId && (o.s.say as? Say.Question)?.gate == null) { go.key = goKey; if (armed == null) go.now = { armed = goKey } }
+                        if (!thinking && ts.isNotEmpty() && ts.all { it.state == TaskState.NEEDS_APPROVAL } && tapped != say.taskId && (o.s.say as? Say.Question)?.gate == null) { go.key = goKey; if (armed == null) go.now = { armed = goKey } }
                         when {
                             ts.isEmpty() -> {}
                             // Said "go": a few seconds to take it back before anything leaves.
@@ -814,7 +815,6 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                             }
                         }
                     }
-                }
                 }
                 // The card you're talking about docks while you type, and stays docked while Misura works on it.
                 val docked = target?.takeIf { focused || thinking }

@@ -843,6 +843,54 @@ class HomeFlowTest {
         sent.size shouldBe 0
     }
 
+    /** 13 Dec, hand task 56 (ported): a second request in the card's own conversation hid the card, and Send waited for that run. */
+    @Test fun aMessageCardStaysAndSendsWhileASecondRequestRuns() {
+        val sent = mutableListOf<Payload>()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val brain = object : Brain {
+            var calls = 0
+            override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply =
+                if (calls++ == 0) draft() else { gate.await(); text("Found two.")() }
+        }
+        messaging(brain, sent); ask("tell FriendA we'll be there in 5")
+        waitText("There in 5")
+        try {
+            ask("check Vinted for a Nothing Ear 3")
+            rule.waitUntil(5_000) { runBlocking { store.recent(1).single().status == SessionStatus.THINKING } }
+            rule.waitForIdle()
+            rule.onNodeWithText("There in 5", substring = true).assertExists() // the card stays while the second request runs
+            rule.onNodeWithText("Send").performClick()
+            rule.waitUntil(5_000) { sent.size == 1 } // out now, not when the run ends
+        } finally { gate.complete(Unit) }
+        waitText("Found two.")
+        sent.size shouldBe 1
+    }
+
+    /** Owner, 16 Dec: while a request runs, the card can be sent with a tap only; a spoken go is not armed. */
+    @Test fun aSpokenGoMidRunDoesNotSend() {
+        val sent = mutableListOf<Payload>()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val brain = object : Brain {
+            var calls = 0
+            override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply = when (calls++) {
+                0 -> draftTwo(); 1 -> { gate.await(); text("Found two.")() }; else -> text("Tap Send on the card to send it.")()
+            }
+        }
+        twoChats(brain, sent, voice = SaysOnRelease("go"))
+        ask("tell FriendA and Guest dinner is at 8"); waitText("Send 2")
+        try {
+            ask("check Vinted for a Nothing Ear 3")
+            rule.waitUntil(5_000) { runBlocking { store.recent(1).single().status == SessionStatus.THINKING } }
+            waitText("Send 2") // the card is there while Misura works
+            rule.onNodeWithContentDescription("Hold to talk").performTouchInput { down(center); advanceEventTime(300); up() }
+            rule.onNodeWithText("Undo").assertDoesNotExist() // not armed: no go mid-run
+            rule.mainClock.advanceTimeBy(UNDO_MS + 1_500); rule.waitForIdle(); Thread.sleep(1_000)
+            sent.size shouldBe 0
+        } finally { gate.complete(Unit) }
+        rule.waitUntil(10_000) { runBlocking { store.recent(1).single().status != SessionStatus.THINKING } }
+        sent.size shouldBe 0 // nothing sent by the go, before or after the run
+    }
+
     @Test fun aSpokenGoSendsAfterTheUndoWindowAndUndoStopsIt() {
         val sent = mutableListOf<Payload>()
         twoChats(Script(draftTwo, quiet), sent, voice = SaysOnRelease("go")); ask("tell FriendA and Guest dinner is at 8")

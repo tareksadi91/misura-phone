@@ -312,11 +312,15 @@ class Agent(
         }
     }
 
-    /** A fresh go on a reopened draft lets its list carry on; opening it alone never does. */
-    fun resumeDraft(sessionId: String, taskId: String): Deferred<Unit> = enqueue(sessionId) {
-        val s = store.load(sessionId) ?: return@enqueue
-        if (s.message?.taskId == taskId && (s.dismissedAt != null || s.status == SessionStatus.FAILED))
-            store.save(s.copy(dismissedAt = null, status = if (s.status == SessionStatus.FAILED) SessionStatus.IDLE else s.status))
+    /**
+     * A fresh go on a reopened draft lets its list carry on; opening it alone never does. Only a dismissed or failed session needs that,
+     * and only then does the tap wait for the session's queue: a Send tapped while another request runs goes out at once (16 Dec).
+     */
+    fun resumeDraft(sessionId: String, taskId: String): Deferred<Unit> = scope.async {
+        fun reopens(s: Session?) = s?.message?.taskId == taskId && (s.dismissedAt != null || s.status == SessionStatus.FAILED)
+        if (!reopens(store.load(sessionId))) return@async
+        enqueue(sessionId) { store.load(sessionId)?.takeIf { reopens(it) }?.let { s ->
+            store.save(s.copy(dismissedAt = null, status = if (s.status == SessionStatus.FAILED) SessionStatus.IDLE else s.status)) } }.await()
     }
 
     /**

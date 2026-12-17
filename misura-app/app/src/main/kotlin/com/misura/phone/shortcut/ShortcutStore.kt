@@ -63,6 +63,22 @@ class ShortcutStore(ctx: Context) {
         l.any { it.id == id }.also { if (it) write(l.filterNot { s -> s.id == id }) }
     }
 
+    /** Sets the title of [id] and nothing else (id, target, prompt and place stay). False when [id] is gone; nothing is written then. */
+    fun rename(id: String, title: String): Boolean = locked {
+        val l = writable()
+        l.any { it.id == id }.also { if (it) write(l.map { s -> if (s.id == id) s.copy(title = title) else s }) }
+    }
+
+    /** Puts [id] at place [toIndex] of the list (clamped), the others keep their order. Home shows the stored order. False when [id] is gone. */
+    fun move(id: String, toIndex: Int): Boolean = locked {
+        val l = writable()
+        val from = l.indexOfFirst { it.id == id }
+        if (from < 0) return@locked false
+        val to = toIndex.coerceIn(0, l.lastIndex)
+        if (to != from) write(l.toMutableList().apply { add(to, removeAt(from)) })
+        true
+    }
+
     fun used(id: String, at: Long) = locked {
         val l = writable()
         if (l.any { it.id == id }) write(l.map { if (it.id == id) it.copy(lastUsedAt = at) else it })

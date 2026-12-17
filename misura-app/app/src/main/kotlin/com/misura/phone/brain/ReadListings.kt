@@ -45,8 +45,11 @@ internal class ListingsTool(private val exa: ExaListings?, private val pages: Re
         "leave price out only when the block shows none). The card's title is the listing's own. Code checks each pick against its block; a refused pick says what that block shows. " +
         "The cards come back as items for show_items. " +
         "When the place matters (near me, to pick up, a city, something bulky), use use_app instead. Always pick the good matches a page showed before looking anywhere else, " +
-        "even one. With fewer than 3 good matches in all, read another marketplace's results page next; use use_app only after that, or when this gives an error " +
-        "or blocks that don't match the search (some sites ignore the query). Shop and price-comparison pages are not listings: use look_up for prices there.",
+        "even one. Unless the user named a marketplace, compare up to three marketplaces that sell this kind of thing in the user's country, chosen for the item, " +
+        "even when the first already had enough good matches; then show the best across them, and say in the answer why a marketplace you read gave nothing " +
+        "(for example only other models). Use use_app only for a marketplace whose page gave an error here " +
+        "or blocks that don't match the search (some sites ignore the query), never for one whose results you already read here: its app shows the same listings. " +
+        "Shop and price-comparison pages are not listings: use look_up for prices there.",
         buildJsonObject {
             put("type", "OBJECT")
             putJsonObject("properties") {
@@ -56,7 +59,12 @@ internal class ListingsTool(private val exa: ExaListings?, private val pages: Re
             }
             put("required", JsonArray(listOf(JsonPrimitive("url"))))
         })
-    override fun label(args: JsonObject) = if (args["pick"] != null) "Checking those listings" else "Reading that results page"
+    // Named by the page's own site, so three reads in a row say where each went (owner, 16 Dec).
+    override fun label(args: JsonObject): String {
+        val site = args.field("url")?.let(::host)
+        return if (args["pick"] != null) site?.let { "Checking listings from $it" } ?: "Checking those listings"
+            else site?.let { "Reading $it" } ?: "Reading that results page"
+    }
     override fun summary(result: JsonObject) = (result["items"] as? JsonArray)?.size?.let { if (it == 1) "1 card found" else "$it cards found" }
 
     override suspend fun run(args: JsonObject): JsonObject {

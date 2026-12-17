@@ -47,7 +47,9 @@ class VoiceGoRouteTest {
     }
     private class Tasks : TaskStore {
         val tasks = HashMap<String, Task>(); val approvals = HashMap<String, Approval>(); val attempts = HashMap<String, Attempt>()
-        override suspend fun load(id: String) = tasks[id]
+        /** The next read waits for this: a session's queued work that reads its messages before anything is written. */
+        var gate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        override suspend fun load(id: String): Task? { gate?.let { gate = null; it.await() }; return tasks[id] }
         override suspend fun save(t: Task) { tasks[t.id] = t }
         override suspend fun unfinished() = tasks.values.toList()
         override suspend fun unreportedProblems() = emptyList<Task>()
@@ -259,6 +261,19 @@ class VoiceGoRouteTest {
         r.owner("u2", "yes"); r.answers("a1", true); advanceTimeBy(5_000)
         r.hand.sent shouldBe emptyList()
         r.hold.complete(Unit); advanceUntilIdle()
+        r.hand.sent shouldBe emptyList(); r.task().state shouldBe TaskState.NEEDS_APPROVAL
+    }
+
+    /** Codex P1b, round 3: a correction from Home is queued and still reading its messages (nothing written yet) when the yes comes; the yes
+     *  waits its turn behind it and then finds the session moved on, so it sends nothing. */
+    @Test fun aYesBeforeACorrectionFromHomeStartsSendsNothing() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), asks("Nine tonight or tomorrow?")); offered(r)
+        val sid = r.store.s.values.first { it.message != null }.id
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>(); r.tasks.gate = gate
+        r.agent.followUp(sid, "change it to nine"); runCurrent()
+        r.store.load(sid)!!.status shouldBe com.misura.core.agent.SessionStatus.IDLE // queued, nothing written yet
+        r.owner("u2", "yes"); r.answers("a1", true); runCurrent()
+        gate.complete(Unit); advanceUntilIdle()
         r.hand.sent shouldBe emptyList(); r.task().state shouldBe TaskState.NEEDS_APPROVAL
     }
 

@@ -96,6 +96,8 @@ class VoiceDesk(
     private val sends: VoiceSends? = null,
     /** A spoken no: the card's decline (Agent.declineDraft), for exactly the messages read out (task id, digest). */
     private val decline: suspend (sessionId: String, expected: List<Pair<String, String>>) -> Unit = { _, _ -> },
+    /** A spoken yes: the agent's compare-and-claim ([com.misura.core.agent.Agent.approveSpoken]) for exactly the messages read out, at the revision read. */
+    private val approve: suspend (sessionId: String, expected: List<Pair<String, String>>, revision: Int) -> Boolean = { _, _, _ -> false },
     /** Sessions whose result the last conversation never said (it closed first), with the words it handed over to each: said here once
      * they are done and the voice is ready (4 Dec walk). */
     carried: Map<String, List<String>> = emptyMap(),
@@ -421,9 +423,6 @@ class VoiceDesk(
     // front, from the first owner turn begun after its speech request went out. Talking over it and how the yes is worded don't matter
     // (owner rule 4 Dec, confirmed 15 Dec; accepted limits in SYSTEM.md).
     private suspend fun answerReadback(item: Item, call: String, send: Boolean, first: Boolean) {
-        // The session moved on since the readback (a correction typed on the phone is running, or landed): the yes is about words no longer
-        // in front, so nothing is sent and the voice is told nothing was asked (Astra 16 Dec; Codex P1b). Whatever comes next is said afresh.
-        if (!fresh(item)) { floor.remove(item); onStep("answer to a gone readback"); reply(call, NOTHING_ASKED); return }
         // Not the first thing the owner said after it (small talk came between, or the voice made a yes up): read it again, send nothing.
         if (!first) {
             val still = runCatching { sends!!.waiting(item.msgs.map { it.taskId }) }.getOrDefault(emptyList())
@@ -437,8 +436,9 @@ class VoiceDesk(
         floor.remove(item); onStep("floor pop readback thread ${threadOf(item.session)}: " + if (send) "spoken go: sending" else "spoken no")
         sending += item.msgs.map { it.taskId }; sendingIn += item.session
         scope.launch {
-            runCatching { if (send) sends!!.send(item.msgs) else decline(item.session, item.msgs.map { it.taskId to it.digest }) }
-            val line = runCatching { sends!!.outcome(item.msgs) }.getOrDefault(NOT_CONFIRMED)
+            // A yes claims through the agent, in the session's own order: a correction asked before it, here or on the phone, wins (Codex P1).
+            val claimed = runCatching { if (send) approve(item.session, item.msgs.map { it.taskId to it.digest }, item.revision) else { decline(item.session, item.msgs.map { it.taskId to it.digest }); true } }.getOrDefault(false)
+            val line = if (!claimed) NOTHING_ASKED else runCatching { sends!!.outcome(item.msgs) }.getOrDefault(NOT_CONFIRMED)
             work.trySend { sending -= item.msgs.map { it.taskId }.toSet(); sendingIn -= item.session; if (send && line == SENT) continuing[item.session] = null; onStep("spoken outcome"); reply(call, line); look() }
         }
     }

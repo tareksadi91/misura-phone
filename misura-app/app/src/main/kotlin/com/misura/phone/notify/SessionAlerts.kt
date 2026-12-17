@@ -44,10 +44,12 @@ sealed interface Alert {
 /** [allSent] = every message on a finished card went out. [asked] = the user's latest words (the result's title). Null = say nothing. */
 fun alertFor(s: Session, asked: String?, allSent: Boolean = false, draftWaits: Boolean = false): Alert? {
     val title = asked?.trim()?.takeIf { it.isNotEmpty() } ?: "Misura"
-    if (allSent) return Alert.Result(title, "Sent.")
     val say = s.say
     // A tool's own stopped tap is an approval: its label ("WhatsApp · FriendA"), never the exact words it would type.
     if (say is Say.Question && say.gate != null) return Alert.NeedsOk(say.label ?: "A step is waiting for your OK")
+    // An open question beside the card speaks before "Sent.": it still needs the owner (Codex P3 on step 3).
+    if (say is Say.Question) return Alert.NeedsInput(say.line)
+    if (allSent) return Alert.Result(title, "Sent.")
     // A message card speaks for its task while it waits; sent, failed or expired since, it needs no OK and the reply beside it speaks.
     s.message?.takeIf { draftWaits }?.let { m -> return Alert.NeedsOk(if (m.also.isEmpty()) "Message to ${m.name}" else "Messages to ${m.also.size + 1} people") }
     return when (say) {

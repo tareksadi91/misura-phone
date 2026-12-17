@@ -262,8 +262,6 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     var tapped by remember { mutableStateOf<String?>(null) }
     // Said "go" on the card in front: it is armed for a few seconds (Undo) before the sends start. Null = nothing armed.
     var armed by remember { mutableStateOf<Any?>(null) }
-    // The session's revision when the go was said: if anything ran or changed since, the go is void (the screen may not have read it yet).
-    var armedAt by remember { mutableStateOf(-1) }
     // What a spoken "go" does right now: set while a card of routine messages is in front and waits; null otherwise.
     // [key] = exactly which card that is (its tasks and the digest of each message). A go counts only for the card that was
     // in front when the talk button went down AND is still in front, unchanged, when the words arrive (Codex P1).
@@ -775,12 +773,16 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                         // Don't (and the swipe): the agent declines exactly this card, as a spoken no or discard_draft would.
                         val dont = suspend { agent.declineDraft(o.s.id, cardKey).await(); Unit }
                         // A spoken go has one meaning: beside a step's own stopped tap, it is that tap's, never this card's.
-                        if (ts.isNotEmpty() && ts.all { it.state == TaskState.NEEDS_APPROVAL } && tapped != say.taskId && (o.s.say as? Say.Question)?.gate == null) { go.key = cardKey; if (armed == null) go.now = { armed = cardKey; armedAt = o.s.revision } }
+                        // The go is bound to this card AND the session as it was when the talk button went down (its revision): the agent sends
+                        // only if both are still exactly so, in the session's own order (Codex P1, round 3).
+                        val goKey = cardKey to o.s.revision
+                        if (ts.isNotEmpty() && ts.all { it.state == TaskState.NEEDS_APPROVAL } && tapped != say.taskId && (o.s.say as? Say.Question)?.gate == null) { go.key = goKey; if (armed == null) go.now = { armed = goKey } }
                         when {
                             ts.isEmpty() -> {}
                             // Said "go": a few seconds to take it back before anything leaves.
-                            armed == cardKey && ts.all { it.state == TaskState.NEEDS_APPROVAL } -> {
-                                LaunchedEffect(cardKey) { delay(UNDO_MS); if (armed == cardKey) { armed = null; if (agent.untouchedSince(o.s.id, armedAt)) sendAll() } }
+                            armed == goKey && ts.all { it.state == TaskState.NEEDS_APPROVAL } -> {
+                                LaunchedEffect(goKey) { delay(UNDO_MS); if (armed == goKey) { armed = null; tapped = say.taskId
+                                    sends?.scope?.launch { if (!agent.approveSpoken(o.s.id, cardKey, goKey.second)) tapped = null } } }
                                 ApproveCard(cardApp, msgs, sending = true, onSend = {}, onDont = {}, onUndo = { armed = null }, scroll = approvalScroll)
                             }
                             // Keyed by tasks + digests: if a draft changes under a finger, the pending press (or swipe) dies with the old card.

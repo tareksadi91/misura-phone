@@ -231,20 +231,36 @@ class PreparedSendTest {
     }
 
     /** The phone, 4 Dec: over the voice the phone went dark while the message waited, and every yes failed "another app is on the screen".
-     *  The yes goes the voice's way (ControllerVoiceSends) with the screen asleep: Send lights the parked screen again and posts once. */
+     *  The yes goes the voice's whole way (VoiceDesk readback, answer_send, the agent's compare-and-claim) with the screen asleep: Send
+     *  lights the parked screen again and posts once (Codex: through VoiceDesk, not the sends directly). */
     @Test fun aVoiceYesAfterTheScreenWentDarkSendsOnce() {
         val was = ScreenHold.wanted
         // The class's shell(): a plain uiAutomation suppresses other accessibility services, Misura's included (12 Dec: the hand said
         // "accessibility is off" and the card never came).
         try {
-            val r = Rig(Script(useAppCall("send see you soon to FriendB")), Hand("see you soon"))
-            runBlocking { r.agent.start("tell FriendB see you soon", TurnOrigin.OWNER, voice = true) } // as the voice hands it over
-            rule.waitUntil(30_000) { r.message()?.state == TaskState.NEEDS_APPROVAL }
+            val r = Rig(Script(useAppCall("send see you soon to FriendB"), quiet()), Hand("see you soon"))
+            val work = VoiceWork(scope, { r.agent }, r.store::load, r.store::turns, sends = { com.misura.core.voice.ControllerVoiceSends(r.tasks, r.controller) }).also { r.settled = it.joined {} }
+            val sent = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val link = VoiceLink(OpenAiVoice("k"), object : VoiceOut { override fun play(itemId: String, pcm: ByteArray) {}; override fun interrupt() = emptyMap<String, Long>() }, { reply -> work.open(reply) }, {})
+                .also { l -> l.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text
+                    if (text == """{"type":"response.create"}""") scope.launch { l.message("""{"type":"response.created"}"""); l.message("""{"type":"response.done","response":{"status":"completed","output":[]}}""") }
+                    return true }; override fun close() {} }) }
+            link.message("""{"type":"session.updated"}""")
+            fun owner(item: String, words: String) {
+                link.message("""{"type":"input_audio_buffer.committed","item_id":"$item"}""")
+                link.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"$item","transcript":"$words"}""")
+            }
+            fun calls(name: String, call: String, args: String) = link.message("""{"type":"response.done","response":{"status":"completed","output":[{"type":"function_call","name":"$name","call_id":"$call","arguments":"$args"}]}}""")
+            fun answered(call: String) = sent.any { "function_call_output" in it && "\"$call\"" in it }
+            owner("i1", "tell FriendB see you soon"); calls("do_work", "c1", "{}")
+            rule.waitUntil(60_000) { answered("c1") && r.message()?.state == TaskState.NEEDS_APPROVAL }
             ScreenHold.wanted = { true } // a voice conversation is on
             shell("input keyevent KEYCODE_SLEEP"); Thread.sleep(3_000)
-            val sends = com.misura.core.voice.ControllerVoiceSends(r.tasks, r.controller)
-            runBlocking { val w = sends.waiting(listOf(r.message()!!.id)); w.size shouldBe 1; sends.send(w); io.kotest.assertions.withClue(r.message()!!.history.joinToString()) { sends.outcome(w) shouldBe "Sent." } }
+            owner("i2", "yes"); calls("answer_send", "a1", """{\"send\":true}""")
+            rule.waitUntil(30_000) { answered("a1") }
+            io.kotest.assertions.withClue(r.message()!!.history.joinToString()) { sent.last { "function_call_output" in it && "\"a1\"" in it } shouldContain "Sent." }
             r.message()!!.state shouldBe TaskState.DONE
+            link.close()
         } finally {
             ScreenHold.wanted = was
             shell("input keyevent KEYCODE_WAKEUP"); shell("wm dismiss-keyguard"); Thread.sleep(1_000)

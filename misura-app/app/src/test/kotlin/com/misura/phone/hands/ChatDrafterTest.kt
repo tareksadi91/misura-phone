@@ -8,6 +8,7 @@ import com.misura.core.exec.Attempt
 import com.misura.core.exec.Controller
 import com.misura.core.exec.TaskStore
 import com.misura.core.task.Task
+import com.misura.core.task.Payload
 import com.misura.phone.notify.Chat
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -577,6 +578,20 @@ class ChatDrafterTest {
         r.sessions.save(r.sessions.load(id)!!.message!!.let { r.sessions.load(id)!!.copy(message = it.copy(told = true)) })
         restart(r)
         r.sessions.load(id)!!.message!!.told shouldBe true // sent and told: finished, nothing carries on again
+    }
+
+    /** Codex P2 on step 3: a message typed in an app has its words only in its task; Try again hands them to the model as the app's note. */
+    @Test fun tryAgainOnAMessageTypedInAnAppCarriesItsSavedWords() = runTest {
+        val r = Route(this, draft("Test message"), answer("Drafting it again."))
+        val id = r.agent.start("message Recipient", TurnOrigin.OWNER); advanceUntilIdle()
+        val tid = r.drafter.prepared(Payload(mapOf("channel" to "reply", "recipient" to "fixture", "name" to "FriendB", "content" to "see you soon", "app" to "Chat")))
+        r.tasks.save(r.tasks.load(tid)!!.copy(state = TaskState.FAILED))
+        r.sessions.save(r.sessions.load(id)!!.copy(message = MessageCard(tid, "FriendB", "Chat")))
+        r.agent.retrySend(id, listOf(tid), emptyList(), listOf(0)); advanceUntilIdle()
+        val asked = r.sessions.turns(id).last { it.role == "user" }
+        asked.origin shouldBe TurnOrigin.APP
+        asked.content.toString() shouldContain "see you soon"
+        asked.content["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content.contains("FriendB") shouldBe false // the name only in the app's note
     }
 
     @Test fun defaultDraftStoreRejectsAccidentalApprovalThroughTheController() = runTest {

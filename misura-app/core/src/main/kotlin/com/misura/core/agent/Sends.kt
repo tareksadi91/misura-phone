@@ -20,6 +20,12 @@ interface Drafter {
     suspend fun restore(taskIds: List<String>): List<Draft.Ready> = taskIds.mapNotNull { pending(it) }
     /** What became of these messages by now, as one line for the model; null = none. Read from the controller, never from history. */
     suspend fun status(taskIds: List<String>): String? = null
+    /** Approves exactly this payload ([digest]) for one send: true = claimed, it goes out on [execute]. Single-use, as a tap's approval. */
+    suspend fun claim(taskId: String, digest: String): Boolean = false
+    /** Sends a claimed message. */
+    suspend fun execute(taskId: String) {}
+    /** Each message as saved (to whom, in which app, the exact words), for drafting it again; outside data, said as the app's note. */
+    suspend fun saved(taskIds: List<String>): List<String> = emptyList()
 }
 
 sealed interface Draft {

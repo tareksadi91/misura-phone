@@ -12,6 +12,8 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.misura.core.agent.*
@@ -48,6 +50,8 @@ class HomePendingDraftTest {
 
     @Test fun recoveredCardSendTapUndismissesAndNotifiesAllSent() = route(masked = true, tap = true)
     @Test fun recoveredPartialGroupRetriesOnlyTheUnsentMessage() = route(masked = true, partial = true)
+    /** Codex P2 on step 3: after a restart one of two went out and one still waits; a swipe dismisses the card and retires what waits. */
+    @Test fun aMixedCardIsDismissedBySwipeAndWhatWaitsIsRetired() = route(masked = true, partial = true, mixedDismiss = true)
     @Test fun legacyDraftCannotReturnAfterItsReplacementIsSent() = route(masked = false, legacy = true)
     @Test fun failedFollowUpShowsBothProblemAndPendingCard() = route(masked = false, problem = true)
     @Test fun recoveredDraftFromFailedFollowUpCanNotifyAllSent() = route(masked = false, problem = true, tap = true)
@@ -90,7 +94,7 @@ class HomePendingDraftTest {
         } finally { release.complete(Unit); scope.cancel(); db.close() }
     }
 
-    private fun route(masked: Boolean, tap: Boolean = false, partial: Boolean = false, legacy: Boolean = false, problem: Boolean = false, question: Boolean = false, discard: Boolean = false, failedSend: Boolean = false) {
+    private fun route(masked: Boolean, tap: Boolean = false, partial: Boolean = false, legacy: Boolean = false, problem: Boolean = false, question: Boolean = false, discard: Boolean = false, failedSend: Boolean = false, mixedDismiss: Boolean = false) {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(app, MisuraDb::class.java).build()
         val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
@@ -189,7 +193,7 @@ class HomePendingDraftTest {
                 if (partial) {
                     val card = sessions.load(id)!!.message!!
                     tasks.save(tasks.load(card.taskId)!!.copy(state = TaskState.DONE))
-                    tasks.save(tasks.load(card.also.single().taskId)!!.copy(state = TaskState.FAILED))
+                    if (!mixedDismiss) tasks.save(tasks.load(card.also.single().taskId)!!.copy(state = TaskState.FAILED))
                 }
                 if (masked && !partial) sessions.save(sessions.load(id)!!.copy(say = Say.Answer("A later answer."), message = null)) // as a hidden card reads after migration
                 id to task
@@ -219,6 +223,14 @@ class HomePendingDraftTest {
             rule.onNodeWithText(row).performClick()
             if (partial) {
                 waitFor("Retry 1 unsent")
+                if (mixedDismiss) {
+                    rule.onNodeWithText("Retry 1 unsent").performTouchInput { swipeLeft(startX = width * .9f, endX = width * .05f, durationMillis = 300) }
+                    rule.waitUntil(10_000) { runBlocking { sessions.load(task.first)!!.message == null } }
+                    val other = runBlocking { tasks.unfinished() }.filter { it.state == TaskState.NEEDS_APPROVAL }
+                    assertEquals(emptyList<String>(), other.map { it.id }) // no approval outlives its card
+                    assertEquals(emptyList<String>(), commits.toList())
+                    return
+                }
                 retry = true
                 rule.onNodeWithText("Retry 1 unsent").performClick()
                 waitFor("“Retry message”")

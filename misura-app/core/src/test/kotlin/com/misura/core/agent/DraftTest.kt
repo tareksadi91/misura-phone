@@ -254,6 +254,24 @@ class DraftTest {
         store.load(id)!!.message shouldBe null; store.load(id)!!.say shouldBe Say.Answer(LEFT_IT)
     }
 
+    /** Codex P2 on step 3: the process died after "Sent. Go on…" went in with the told card and before the model answered: at start the
+     *  turn simply runs, the card is kept, and the carry-on is never said twice. */
+    @Test fun aTurnTheProcessDiedInBeforeAnyModelReplyRunsAtStart() = runTest {
+        val d = Tracked(); val store = InMemorySessionStore()
+        val id = Agent(store, ScriptedBrain(draftCall("FriendA", "hi")), emptyList(), { testScheduler.currentTime }, this, drafter = d)
+            .start("tell FriendA hi", TurnOrigin.OWNER); advanceUntilIdle()
+        d.waiting.clear()
+        val s = store.load(id)!!
+        val words = kotlinx.serialization.json.buildJsonObject { put("role", JsonPrimitive("user")); put("parts", kotlinx.serialization.json.JsonArray(listOf(
+            obj("text" to JsonPrimitive(SENT_GO)), obj("text" to JsonPrimitive(SENT_NOTE))))) }
+        store.begin(s.copy(status = SessionStatus.THINKING, message = s.message!!.copy(told = true)), Turn("user", words, TurnOrigin.APP))
+        val brain = ScriptedBrain(quietEnd)
+        Agent(store, brain, emptyList(), { testScheduler.currentTime }, this, drafter = d).recover(); advanceUntilIdle()
+        brain.seen.size shouldBe 1
+        store.load(id)!!.let { it.status shouldBe SessionStatus.IDLE; it.message!!.told shouldBe true; it.say shouldBe null }
+        store.turns(id).count { SENT_GO in turnTexts(it) } shouldBe 1
+    }
+
     @Test fun withoutADrafterTheToolIsNotOffered() = runTest {
         var offered: List<String> = emptyList()
         val brain = object : Brain { override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply { offered = tools.map { it.name }; return text("ok")() } }

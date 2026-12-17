@@ -829,6 +829,20 @@ class HomeFlowTest {
         sent.size shouldBe 0 // the eight o'clock draft never leaves
     }
 
+    /** Codex P1a, round 3: a correction lands while the talk button is held; the go heard on release is for the card as it was at the press, so it sends nothing. */
+    @Test fun aGoHeldAcrossACorrectionSendsNothing() {
+        val sent = mutableListOf<Payload>()
+        twoChats(Script(draftTwo, call("ask", """{"line":"Nine tonight or tomorrow?"}""")), sent, voice = SaysOnRelease("go"))
+        ask("tell FriendA and Guest dinner is at 8"); waitText("Send 2")
+        rule.onNodeWithContentDescription("Hold to talk").performTouchInput { down(center) }
+        val sid = runBlocking { store.recent(1).single().id }
+        runBlocking { twoChatsAgent!!.followUp(sid, "change it to nine").join() }
+        waitText("Nine tonight or tomorrow?") // Home has read the correction; the old card is still beside it
+        rule.onNodeWithContentDescription("Listening").performTouchInput { up() } // the same button, still held
+        rule.mainClock.advanceTimeBy(UNDO_MS + 1_500); rule.waitForIdle(); Thread.sleep(1_000)
+        sent.size shouldBe 0
+    }
+
     @Test fun aSpokenGoSendsAfterTheUndoWindowAndUndoStopsIt() {
         val sent = mutableListOf<Payload>()
         twoChats(Script(draftTwo, quiet), sent, voice = SaysOnRelease("go")); ask("tell FriendA and Guest dinner is at 8")

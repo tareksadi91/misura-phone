@@ -33,6 +33,11 @@ class SessionAlertsTest {
         alertFor(s(message = MessageCard("t1", "Lena", "WhatsApp")), "tell Lena", allSent = true) shouldBe Alert.Result("tell Lena", "Sent.")
     }
 
+    /** Codex P3 on step 3: a question still open beside a card that finished keeps its alert; "Sent." never replaces it. */
+    @Test fun `an open question beside a sent card keeps asking`() {
+        alertFor(s(Say.Question("Pay by card?"), message = MessageCard("t1", "Lena", "WhatsApp", told = true)), "x", allSent = true) shouldBe Alert.NeedsInput("Pay by card?")
+    }
+
     @Test fun `a waiting draft needs your ok and never shows the words`() {
         alertFor(s(message = MessageCard("t1", "Lena", "WhatsApp")), "x", draftWaits = true) shouldBe Alert.NeedsOk("Message to Lena")
         alertFor(s(message = MessageCard("t1", "Lena", "WhatsApp", also = listOf(MessageCard.Also("t2", "Ana")))), "x", draftWaits = true) shouldBe Alert.NeedsOk("Messages to 2 people")

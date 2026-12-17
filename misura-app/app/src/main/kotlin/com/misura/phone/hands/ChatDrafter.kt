@@ -67,6 +67,11 @@ class ChatDrafter(
 
     override suspend fun discard(taskId: String): Task? = controller.discard(taskId)
 
+    override suspend fun claim(taskId: String, digest: String): Boolean = controller.approve(taskId, digest) != null
+    override suspend fun execute(taskId: String) { controller.execute(taskId) }
+    override suspend fun saved(taskIds: List<String>): List<String> = taskIds.mapNotNull { tasks.load(it)?.payload }
+        .map { p -> "to \"${p["name"].orEmpty()}\" in ${p["app"].orEmpty()}, the words: \"${p["content"].orEmpty()}\"" }
+
     override suspend fun pending(taskId: String): Draft.Ready? {
         return tasks.load(taskId)?.pendingDraft()
     }

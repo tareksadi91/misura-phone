@@ -284,10 +284,10 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                         Field(model, { model = it }, "Model ID", singleLine = true)
                     }
                     if (provider != null && provider != ModelProvider.VERTEX) SecretField(apiKey, { apiKey = it }, "${provider.label} API key",
-                        if (provider in saved.apiKeys) "Saved; leave blank to keep" else "Enter ${provider.label} API key", !saving)
+                        keyHint(provider in saved.apiKeys, provider in saved.unreadableApiKeys, "Enter ${provider.label} API key"), !saving)
                     if (provider != null && provider != ModelProvider.VERTEX) Text("Optional: a Google Cloud key makes place lookups faster.", style = ST.nav)
                     Text("Service-account JSON", style = ST.nav)
-                    SecretField(sa, { sa = it }, "Service-account JSON", if (saved.serviceAccount) "Saved; leave blank to keep" else "Paste service-account JSON", !saving)
+                    SecretField(sa, { sa = it }, "Service-account JSON", keyHint(saved.serviceAccount, saved.serviceAccountUnreadable, "Paste service-account JSON"), !saving)
                     Text("Vertex project", style = ST.nav)
                     Field(project, { project = it }, "Vertex project", singleLine = true,
                         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii))
@@ -297,7 +297,7 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                     }
                     Text("Optional. Providers may charge per search.", style = ST.nav)
                     if (search != null && search != SearchProvider.NATIVE) SecretField(searchKey, { searchKey = it }, "${search.label} key",
-                        if (search in saved.searchKeys) "Saved; leave blank to keep" else "Enter ${search.label} key", !saving)
+                        keyHint(search in saved.searchKeys, search in saved.unreadableSearchKeys, "Enter ${search.label} key"), !saving)
                     // Debug builds only, like the voice itself (debug manifest).
                     if (com.misura.phone.BuildConfig.DEBUG && saved.voices.size > 1) Picker("Voice", saved.voice?.label ?: "choose", saved.voices.map { it.label }, !saving) { label ->
                         val v = saved.voices.first { it.label == label }
@@ -397,13 +397,24 @@ private data class CredentialStatus(
     val project: String, val configured: Boolean, val serviceAccount: Boolean,
     val apiKeys: Set<ModelProvider>, val searchKeys: Set<SearchProvider>,
     val voices: List<VoiceProvider> = emptyList(), val voice: VoiceProvider? = null,
+    val serviceAccountUnreadable: Boolean = false,
+    val unreadableApiKeys: Set<ModelProvider> = emptySet(), val unreadableSearchKeys: Set<SearchProvider> = emptySet(),
 )
+
+/** A saved key the phone can no longer read must be entered again; saving blank over it is refused anyway. */
+internal fun keyHint(saved: Boolean, unreadable: Boolean, empty: String) = when {
+    unreadable -> "Can't read the saved key. Enter it again"
+    saved -> "Saved; leave blank to keep"
+    else -> empty
+}
 
 private fun CredentialSettings.status() = CredentialStatus(
     providerSelection(), searchSelection(), ModelProvider.entries.associateWith { model(it) }, project(), configured(),
     hasServiceAccount(), ModelProvider.entries.filter { it != ModelProvider.VERTEX && hasApiKey(it) }.toSet(),
     SearchProvider.entries.filter { it != SearchProvider.NATIVE && hasSearchKey(it) }.toSet(),
-    voiceOptions(), voice(),
+    voiceOptions(), voice(), serviceAccountUnreadable(),
+    ModelProvider.entries.filter { it != ModelProvider.VERTEX && apiKeyUnreadable(it) }.toSet(),
+    SearchProvider.entries.filter { it != SearchProvider.NATIVE && searchKeyUnreadable(it) }.toSet(),
 )
 
 private data class PhoneStatus(

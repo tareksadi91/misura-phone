@@ -9,6 +9,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.runCurrent
@@ -180,7 +181,10 @@ class DraftTest {
         override suspend fun draft(to: String, text: String): Draft = Draft.Ready("task-${++n}", to, "Testchat").also { waiting += it.taskId }
         override suspend fun discard(taskId: String): Task? { discarded += taskId; val was = waiting.remove(taskId)
             return Task(taskId, "message", if (was) TaskState.CANCELLED else TaskState.DONE, Payload(mapOf("name" to "FriendA")), emptyList(), 0, null) }
-        override suspend fun pending(taskId: String) = if (taskId in waiting) Draft.Ready(taskId, "FriendA", "Testchat", digest = "d-$taskId") else null
+        /** The next look at a message waits for this. */
+        var gate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        override suspend fun pending(taskId: String): Draft.Ready? { gate?.let { gate = null; it.await() }
+            return if (taskId in waiting) Draft.Ready(taskId, "FriendA", "Testchat", digest = "d-$taskId") else null }
     }
     private val quietEnd = call("answer", obj("quiet" to JsonPrimitive(true)))
 
@@ -270,6 +274,27 @@ class DraftTest {
         brain.seen.size shouldBe 1
         store.load(id)!!.let { it.status shouldBe SessionStatus.IDLE; it.message!!.told shouldBe true; it.say shouldBe null }
         store.turns(id).count { SENT_GO in turnTexts(it) } shouldBe 1
+    }
+
+    /** Codex P2 on 895be5b: words that arrive while start is checking an interrupted turn come after that turn runs again, never before it. */
+    @Test fun wordsSaidWhileStartChecksAnInterruptedTurnComeAfterIt() = runTest {
+        val d = Tracked(); val store = InMemorySessionStore()
+        val id = Agent(store, ScriptedBrain(draftCall("FriendA", "hi")), emptyList(), { testScheduler.currentTime }, this, drafter = d)
+            .start("tell FriendA hi", TurnOrigin.OWNER); advanceUntilIdle()
+        d.waiting.clear()
+        val s = store.load(id)!!
+        val words = kotlinx.serialization.json.buildJsonObject { put("role", JsonPrimitive("user")); put("parts", kotlinx.serialization.json.JsonArray(listOf(
+            obj("text" to JsonPrimitive(SENT_GO)), obj("text" to JsonPrimitive(SENT_NOTE))))) }
+        store.begin(s.copy(status = SessionStatus.THINKING, message = s.message!!.copy(told = true)), Turn("user", words, TurnOrigin.APP))
+        val brain = ScriptedBrain(quietEnd, text("Found two."))
+        val agent = Agent(store, brain, emptyList(), { testScheduler.currentTime }, this, drafter = d)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>(); d.gate = gate
+        val started = backgroundScope.launch { agent.recover() }; runCurrent() // start is checking the session
+        agent.followUp(id, "check Vinted"); runCurrent()
+        gate.complete(Unit); advanceUntilIdle(); started.join(); advanceUntilIdle()
+        brain.seen.size shouldBe 2
+        turnTexts(brain.seen[0].last()) shouldContain SENT_GO // the interrupted turn first, with its own history
+        store.load(id)!!.say shouldBe Say.Answer("Found two.")
     }
 
     @Test fun withoutADrafterTheToolIsNotOffered() = runTest {

@@ -503,20 +503,22 @@ class Agent(
     suspend fun recover(isSent: suspend (String) -> Boolean = { false }) {
         val now = clock()
         // Each fix goes through the session's own queue and re-reads first, so it never overwrites a newer answer.
-        store.recent(500).filter { it.id !in live }.map { s0 -> enqueue(s0.id) {
+        // Start waits for each session's check, never for a turn that runs again (that is the session's own work, in its queue).
+        store.recent(500).filter { it.id !in live }.map { s0 -> val checked = CompletableDeferred<Unit>(); enqueue(s0.id) { try {
             val s = store.load(s0.id)?.let { recoverCard(it) } ?: return@enqueue
             // The process died after a turn's words went in and before the model answered: nothing ran yet, so the turn simply runs now
-            // (a carry-on's "Sent." is not lost, nor said twice: Codex P2 on step 3).
+            // (a carry-on's "Sent." is not lost, nor said twice: Codex P2 on step 3). Checked and run in this one queue entry, so words
+            // that arrive meanwhile come after it and are never read as part of it (Codex P2 on 895be5b).
             val last = store.turns(s.id).lastOrNull()
             if (s.status == SessionStatus.THINKING && s.pendingCalls == null && last?.role == "user" && last.texts().isNotEmpty()) {
-                enqueue(s.id) { run(s.id, last.content, last.origin, last.deny, last.voice) }; return@enqueue
+                checked.complete(Unit); run(s.id, last.content, last.origin, last.deny, last.voice); return@enqueue
             }
             if (s.status == SessionStatus.THINKING) {
                 closeOpenCalls(s.id, "interrupted")
                 store.save(withSay(s.copy(status = SessionStatus.FAILED,
                     pendingCalls = null, steps = s.steps.closeRunning("Interrupted", now)), Say.Problem("Misura stopped mid-answer. Ask again.")))
             }
-        } }.awaitAll()
+        } finally { checked.complete(Unit) } }; checked }.awaitAll()
         // ponytail: the latest CONFIRM_LOOKBACK tasks, as far back as a live confirm looks; [sent] says it only once per task.
         for (s in store.recent(CONFIRM_LOOKBACK)) {
             val a = s.message ?: continue

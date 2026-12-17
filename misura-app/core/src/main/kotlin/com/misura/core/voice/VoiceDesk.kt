@@ -421,6 +421,9 @@ class VoiceDesk(
     // front, from the first owner turn begun after its speech request went out. Talking over it and how the yes is worded don't matter
     // (owner rule 4 Dec, confirmed 15 Dec; accepted limits in SYSTEM.md).
     private suspend fun answerReadback(item: Item, call: String, send: Boolean, first: Boolean) {
+        // The session moved on since the readback (a correction typed on the phone is running, or landed): the yes is about words no longer
+        // in front, so nothing is sent and the voice is told nothing was asked (Astra 16 Dec; Codex P1b). Whatever comes next is said afresh.
+        if (!fresh(item)) { floor.remove(item); onStep("answer to a gone readback"); reply(call, NOTHING_ASKED); return }
         // Not the first thing the owner said after it (small talk came between, or the voice made a yes up): read it again, send nothing.
         if (!first) {
             val still = runCatching { sends!!.waiting(item.msgs.map { it.taskId }) }.getOrDefault(emptyList())

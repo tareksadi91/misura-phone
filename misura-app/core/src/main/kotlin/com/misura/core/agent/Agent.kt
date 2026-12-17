@@ -345,6 +345,13 @@ class Agent(
         left to com.misura.core.voice.outcomeLine(ends.map { (it?.payload?.get("name") ?: "?") to it?.state })
     }
 
+    /**
+     * Nothing ran, waits to run or changed in this session since the screen showed it at [revision]: read from the store and the queue, never
+     * from what a screen last read. A spoken go sends only then (owner: a go never sends a card while a request runs; Codex P1a).
+     */
+    suspend fun untouchedSince(sessionId: String, revision: Int): Boolean =
+        queues[sessionId]?.running?.get() != true && store.load(sessionId)?.let { it.status != SessionStatus.THINKING && it.revision == revision } == true
+
     /** Read controller state without joining the session queue: a status card alone is not a waiting approval. */
     suspend fun awaitingApproval(taskIds: List<String>): Boolean = taskIds.any { drafter?.pending(it) != null }
 

@@ -54,6 +54,7 @@ import com.misura.core.agent.BrainReply
 import com.misura.core.agent.Places
 import com.misura.core.agent.Session
 import com.misura.core.agent.SessionStatus
+import com.misura.core.agent.SessionStore
 import com.misura.core.agent.Tool
 import com.misura.core.agent.ToolCall
 import com.misura.core.agent.ToolSpec
@@ -650,6 +651,8 @@ class HomeFlowTest {
         override suspend fun cancel(attemptId: String) = HandResult.Unavailable("no")
     }
     private val draft = call("draft_message", """{"to":"FriendA","text":"There in 5"}""")
+    /** What the model says once told a message went out and nothing is left (SENT_GO). */
+    private val quiet = call("answer", """{"quiet":true}""")
     private lateinit var messageController: Controller
     private var homeTap by androidx.compose.runtime.mutableLongStateOf(0L)
     private fun messaging(brain: Brain, sent: MutableList<Payload>): Pair<RoomTaskStore, Agent> {
@@ -665,7 +668,7 @@ class HomeFlowTest {
 
     @Test fun draftedMessageWaitsForTheTapThenSendsOnce() {
         val sent = mutableListOf<Payload>()
-        messaging(Script(draft), sent); ask("tell FriendA we'll be there in 5")
+        messaging(Script(draft, quiet), sent); ask("tell FriendA we'll be there in 5")
         waitText("There in 5")
         rule.onNodeWithText("Testchat · FriendA").assertExists()
         rule.onNodeWithText("will").assertDoesNotExist() // one effect: the card says it, no will line repeating it
@@ -702,7 +705,7 @@ class HomeFlowTest {
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
         val slow = object : Brain {
             var calls = 0
-            override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply { if (calls++ == 0) gate.await(); return draft() }
+            override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply { val n = calls++; if (n == 0) gate.await(); return if (n == 0) draft() else quiet() }
         }
         messaging(slow, sent)
         rule.waitUntil(5_000) { textureShows() } // empty home
@@ -730,7 +733,7 @@ class HomeFlowTest {
 
     @Test fun wordsAfterSentStartANewTask() {
         val sent = mutableListOf<Payload>()
-        messaging(Script(draft, text("Friday 12–22")), sent); ask("tell FriendA we'll be there in 5"); waitText("There in 5")
+        messaging(Script(draft, quiet, text("Friday 12–22")), sent); ask("tell FriendA we'll be there in 5"); waitText("There in 5")
         rule.onNodeWithText("Send").performClick(); waitText("Sent.")
         ask("when is Namsan open?"); waitText("Friday 12–22")
         runBlocking { store.recent(5).size } shouldBe 2 // not a follow-up on the sent message
@@ -749,16 +752,18 @@ class HomeFlowTest {
         override fun start(onPartial: (String) -> Unit, onFinal: (String?) -> Unit): Boolean { done = onFinal; return true }
         override fun stop() { done?.invoke(said); done = null }
     }
-    private fun twoChats(brain: Brain, sent: MutableList<Payload>, voice: com.misura.phone.voice.Voice? = null, fontScale: Float? = null) {
+    private var twoChatsAgent: Agent? = null
+    private fun twoChats(brain: Brain, sent: MutableList<Payload>, voice: com.misura.phone.voice.Voice? = null, fontScale: Float? = null, homeStore: SessionStore = store) {
         val tasks = RoomTaskStore(db)
         val controller = Controller(tasks, listOf(OkHand(sent)), System::currentTimeMillis, scope)
         val drafter = ChatDrafter({ listOf(Chat("k1", "FriendA", "com.misura.testapp"), Chat("k2", "Guest", "com.misura.testapp")) }, { "Testchat" }, tasks, controller, System::currentTimeMillis, { listOf("com.misura.testapp") })
         val agent = Agent(store, brain, listOf(places), System::currentTimeMillis, scope, drafter = drafter)
+        twoChatsAgent = agent
         controller.onSent = reportSends(agent, tasks, scope)
         rule.setContent {
             val density = androidx.compose.ui.platform.LocalDensity.current
             androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, fontScale ?: density.fontScale)) {
-                HomeScreen(agent, store, photos = null, openRequest = null, sends = Sends(tasks, controller, scope), voice = voice)
+                HomeScreen(agent, homeStore, photos = null, openRequest = null, sends = Sends(tasks, controller, scope), voice = voice)
             }
         }
     }
@@ -786,7 +791,7 @@ class HomeFlowTest {
 
     @Test fun severalMessagesSitOnOneCardAndOneTapSendsThemAll() {
         val sent = mutableListOf<Payload>()
-        twoChats(Script(draftTwo), sent); ask("tell FriendA and Guest dinner is at 8")
+        twoChats(Script(draftTwo, quiet), sent); ask("tell FriendA and Guest dinner is at 8")
         waitText("Send 2")
         rule.onNodeWithText("Testchat · FriendA, Guest").assertExists() // same words: one block, both names
         sent.size shouldBe 0 // nothing goes out before the go
@@ -796,9 +801,32 @@ class HomeFlowTest {
         sent.map { it["recipient"].orEmpty() }.sorted() shouldBe listOf("k1", "k2")
     }
 
+    /** What Home last read, held while [frozen] (as while a finger rests on a card): the agent's own state moves on underneath. */
+    private class Lagging(val inner: SessionStore) : SessionStore by inner {
+        @Volatile var frozen = false; private val seen = java.util.concurrent.ConcurrentHashMap<String, Session>()
+        override suspend fun load(id: String) = if (frozen) seen[id] ?: inner.load(id) else inner.load(id)?.also { seen[id] = it }
+    }
+
+    /** Codex P1a (owner rule): a spoken go never sends while a request runs or after one changed the session, even if Home has not read it yet. */
+    @Test fun aSpokenGoNeverSendsOnceACorrectionRanEvenIfTheScreenLags() {
+        val sent = mutableListOf<Payload>()
+        val home = Lagging(store)
+        twoChats(Script(draftTwo, call("ask", """{"line":"Nine tonight or tomorrow?"}""")), sent, voice = SaysOnRelease("go"), homeStore = home)
+        ask("tell FriendA and Guest dinner is at 8"); waitText("Send 2")
+        rule.onNodeWithContentDescription("Hold to talk").performTouchInput { down(center); advanceEventTime(300); up() }
+        waitText("Undo")
+        home.frozen = true // the screen still shows the armed card
+        val sid = runBlocking { store.recent(1).single().id }
+        val agent = twoChatsAgent!!
+        runBlocking { agent.followUp(sid, "change it to nine").join() }
+        runBlocking { store.load(sid)!!.say } shouldBe com.misura.core.agent.Say.Question("Nine tonight or tomorrow?")
+        rule.mainClock.advanceTimeBy(UNDO_MS + 1_500); rule.waitForIdle(); Thread.sleep(1_000) // the Undo window runs out
+        sent.size shouldBe 0 // the eight o'clock draft never leaves
+    }
+
     @Test fun aSpokenGoSendsAfterTheUndoWindowAndUndoStopsIt() {
         val sent = mutableListOf<Payload>()
-        twoChats(Script(draftTwo), sent, voice = SaysOnRelease("go")); ask("tell FriendA and Guest dinner is at 8")
+        twoChats(Script(draftTwo, quiet), sent, voice = SaysOnRelease("go")); ask("tell FriendA and Guest dinner is at 8")
         waitText("Send 2")
         fun sayGo() = rule.onNodeWithContentDescription("Hold to talk").performTouchInput { down(center); advanceEventTime(300); up() }
         sayGo(); waitText("Undo")
@@ -873,7 +901,7 @@ class HomeFlowTest {
 
     @Test fun theSideKeyTalksLikeTheButton() {
         val sent = mutableListOf<Payload>()
-        twoChats(Script(draftTwo), sent, voice = SaysOnRelease("go")); ask("tell FriendA and Guest dinner is at 8")
+        twoChats(Script(draftTwo, quiet), sent, voice = SaysOnRelease("go")); ask("tell FriendA and Guest dinner is at 8")
         waitText("Send 2")
         val key = com.misura.phone.hidden.SideKey.listener!!
         rule.runOnUiThread { key(true) } // press: the Listening sign, no words streamed

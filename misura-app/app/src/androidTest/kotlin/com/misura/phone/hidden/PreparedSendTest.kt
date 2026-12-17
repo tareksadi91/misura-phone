@@ -108,6 +108,9 @@ class PreparedSendTest {
         BrainReply.Calls(model { put("functionCall", buildJsonObject { put("name", "use_app"); put("args", a) }) }, listOf(ToolCall(null, "use_app", a)))
     }
     private fun says(t: String): () -> BrainReply = { BrainReply.Text(model { put("text", t) }, t) }
+    /** The model's answer once told a message went out and nothing is left. */
+    private fun quiet(): () -> BrainReply = { val a = buildJsonObject { put("quiet", true) }
+        BrainReply.Calls(model { put("functionCall", buildJsonObject { put("name", "answer"); put("args", a) }) }, listOf(ToolCall(null, "answer", a))) }
     private class Script(vararg replies: () -> BrainReply) : Brain {
         private val q = ArrayDeque(replies.toList()); var calls = 0
         /** Per call: the system prompt and the newest turn as the model got them (the tool result it answers). */
@@ -185,7 +188,7 @@ class PreparedSendTest {
 
     @Test fun typedOnHomeTheCardOutlivesAnUnrelatedQuestionAndSendPressesThePreparedControlOnce() {
         val hand = Hand("hello there")
-        val r = Rig(Script(useAppCall("send hello there to FriendB"), says("It is noon.")), hand)
+        val r = Rig(Script(useAppCall("send hello there to FriendB"), says("It is noon."), quiet()), hand)
         r.home()
         ask("tell FriendB hello there")
         rule.waitUntil(30_000) { r.message()?.state == TaskState.NEEDS_APPROVAL }; waitText("Send")
@@ -199,7 +202,8 @@ class PreparedSendTest {
         rule.onNodeWithText("Send", substring = true).performClick()
         rule.waitUntil(15_000) { r.message()?.state == TaskState.DONE }
         // Nothing thought again: no main-model turn, no hand round. The prepared control was pressed, once.
-        r.main.calls shouldBe mainCalls; hand.rounds shouldBe handRounds
+        rule.waitUntil(15_000) { r.main.calls == mainCalls + 1 } // only the carry-on after the send: nothing prepared again
+        hand.rounds shouldBe handRounds
         chatNow("hello there") shouldBe (1 to "")
     }
 
@@ -214,14 +218,15 @@ class PreparedSendTest {
     /** A spoken "go" on Home arms the prepared message like a tap: Undo for 3 s, then one message, still no model turn. */
     @Test fun aSpokenGoOnHomeSendsThePreparedMessageAfterTheUndoWindow() {
         val hand = Hand("on my way")
-        val r = Rig(Script(useAppCall("send on my way to FriendB")), hand)
+        val r = Rig(Script(useAppCall("send on my way to FriendB"), quiet()), hand)
         r.home(SaysOnRelease("go"))
         ask("tell FriendB on my way"); rule.waitUntil(30_000) { r.message()?.state == TaskState.NEEDS_APPROVAL }; waitText("Send")
         val mainCalls = r.main.calls; val handRounds = hand.rounds
         rule.onNodeWithContentDescription("Hold to talk").performTouchInput { down(center); advanceEventTime(300); up() }
         waitText("Undo"); r.message()!!.state shouldBe TaskState.NEEDS_APPROVAL // armed, nothing sent yet
         rule.waitUntil(15_000) { r.message()?.state == TaskState.DONE }
-        r.main.calls shouldBe mainCalls; hand.rounds shouldBe handRounds
+        rule.waitUntil(15_000) { r.main.calls == mainCalls + 1 } // only the carry-on after the send: nothing prepared again
+        hand.rounds shouldBe handRounds
         chatNow("on my way") shouldBe (1 to "")
     }
 
@@ -262,7 +267,7 @@ class PreparedSendTest {
 
     @Test fun overVoiceTheCardOutlivesASecondRequestAndHomeSendPostsOnce() {
         val hand = Hand("see you soon")
-        val r = Rig(Script(useAppCall("send see you soon to FriendB"), says("It is noon.")), hand)
+        val r = Rig(Script(useAppCall("send see you soon to FriendB"), says("It is noon."), quiet()), hand)
         val work = VoiceWork(scope, { r.agent }, r.store::load, r.store::turns).also { r.settled = it.joined {} }
         val sent = java.util.Collections.synchronizedList(mutableListOf<String>())
         val link = VoiceLink(OpenAiVoice("k"), object : VoiceOut { override fun play(itemId: String, pcm: ByteArray) {}; override fun interrupt() = emptyMap<String, Long>() }, { reply -> work.open(reply) }, {})
@@ -289,7 +294,8 @@ class PreparedSendTest {
         waitText("Message to FriendB"); rule.onNodeWithText("Message to FriendB").performClick()
         waitText("Send"); rule.onNodeWithText("Send", substring = true).performClick()
         rule.waitUntil(15_000) { r.message()?.state == TaskState.DONE }
-        r.main.calls shouldBe mainCalls; hand.rounds shouldBe handRounds
+        rule.waitUntil(15_000) { r.main.calls == mainCalls + 1 } // only the carry-on after the send: nothing prepared again
+        hand.rounds shouldBe handRounds
         chatNow("see you soon") shouldBe (1 to "")
         link.close()
     }

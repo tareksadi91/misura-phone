@@ -250,6 +250,18 @@ class VoiceGoRouteTest {
         r.hand.sent shouldBe emptyList(); r.task().state shouldBe TaskState.NEEDS_APPROVAL
     }
 
+    /** Astra 16 Dec (1), Codex P1b: the owner starts a correction on Home after the readback; a yes said before it lands sends nothing. */
+    @Test fun aYesWhileACorrectionFromHomeRunsSendsNothing() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), asks("Nine tonight or tomorrow?")); offered(r)
+        r.holdAt = 2
+        val sid = r.store.s.values.first { it.message != null }.id
+        r.agent.followUp(sid, "change it to nine"); runCurrent()
+        r.owner("u2", "yes"); r.answers("a1", true); advanceTimeBy(5_000)
+        r.hand.sent shouldBe emptyList()
+        r.hold.complete(Unit); advanceUntilIdle()
+        r.hand.sent shouldBe emptyList(); r.task().state shouldBe TaskState.NEEDS_APPROVAL
+    }
+
     @Test fun aNoLeavesItAndSaysSo() = go {
         val r = Rig(this, draft("FriendA", "Dinner at 8")); offered(r)
         r.owner("u2", "no"); r.answers("a1", false); advanceUntilIdle()

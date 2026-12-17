@@ -768,7 +768,7 @@ class HomeFlowTest {
         rule.setContent {
             val density = androidx.compose.ui.platform.LocalDensity.current
             androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, fontScale ?: density.fontScale)) {
-                HomeScreen(agent, homeStore, photos = null, openRequest = null, sends = Sends(tasks, controller, scope), voice = voice)
+                HomeScreen(agent, homeStore, photos = null, openRequest = null, sends = Sends(tasks, controller, scope), voice = voice, homeTap = homeTap)
             }
         }
     }
@@ -891,6 +891,31 @@ class HomeFlowTest {
         } finally { gate.complete(Unit) }
         waitText("Tap Send on the card to send it.")
         runBlocking { store.turns(sid) }.any { t -> t.role == "user" && t.content.toString().contains("\"go\"") } shouldBe true
+        sent.size shouldBe 0
+    }
+
+    /** Codex P2 on ad0e55e: "go" said in one conversation, another opened before the words came back: the words go to the conversation the
+     *  press went down in, never to the one now open. */
+    @Test fun spokenWordsGoToTheConversationThePressWentDownIn() {
+        val sent = mutableListOf<Payload>()
+        val brain = object : Brain {
+            var calls = 0
+            override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply = when (calls++) {
+                0 -> draftTwo(); 1 -> call("ask", """{"line":"Which time zone?"}""")(); else -> text("Tap Send on the card to send it.")()
+            }
+        }
+        twoChats(brain, sent, voice = SaysOnRelease("go"))
+        ask("tell FriendA and Guest dinner is at 8"); waitText("Send 2")
+        val a = runBlocking { store.recent(1).single().id }
+        val b = runBlocking { twoChatsAgent!!.start("what time is it", com.misura.core.agent.TurnOrigin.OWNER).also { id ->
+            kotlinx.coroutines.withTimeout(10_000) { while (store.load(id)?.status != SessionStatus.IDLE) kotlinx.coroutines.delay(10) } } }
+        val key = com.misura.phone.hidden.SideKey.listener!!
+        rule.runOnUiThread { key(true) } // the press goes down in A, on its card
+        homeTap = 1L; waitText("what time is it")
+        rule.onNodeWithText("what time is it", substring = true).performClick(); waitText("Which time zone?") // B is open now
+        rule.runOnUiThread { com.misura.phone.hidden.SideKey.listener!!(false) } // the words come back
+        rule.waitUntil(10_000) { runBlocking { store.turns(a) }.any { t -> t.role == "user" && t.content.toString().contains("\"go\"") } }
+        runBlocking { store.turns(b) }.none { t -> t.role == "user" && t.content.toString().contains("\"go\"") } shouldBe true
         sent.size shouldBe 0
     }
 

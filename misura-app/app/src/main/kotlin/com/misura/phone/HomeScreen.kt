@@ -851,7 +851,9 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                 val g = go.now
                 val held = bound as? Pair<*, *>
                 if (com.misura.core.agent.isGo(said) && held != null && held.first == openId && held.second != null && held.second == go.key && g != null) { armedWords = said; armedIn = openId; g() }
-                else submit(said, target)
+                // The words belong to the conversation the press went down in, even if another one is open by the time they arrive (Codex P2).
+                else if (held == null || held.first == openId) submit(said, target)
+                else (held.first as? String).let { pressedIn -> scope.launch { if (pressedIn != null) agent.followUp(pressedIn, said) else startTask(said, com.misura.core.agent.TurnOrigin.OWNER) } }
             }
             val talk = remember(voice) { voice?.let { v -> com.misura.phone.voice.HoldToTalk(v, { /* words are not shown while you talk: the Listening sign is; they show as the echo after */ }, { listening = it }) { said, bound -> currentSubmit(said, bound) } } }
             // Like focusing the field: what you say is about the card in front right now.

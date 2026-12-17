@@ -447,6 +447,11 @@ class HomeFlowTest {
                 }
                 store.save(s)
             }
+            // A turn saves its start together with the words (one transaction): the same refusal applies.
+            override suspend fun begin(s: Session, t: Turn) {
+                if (reject.getAndSet(false)) { attempts.incrementAndGet(); throw com.misura.phone.store.StorageUnavailableException() }
+                store.begin(s, t)
+            }
         }
         val agent = Agent(guarded, Script(call("ask", """{"line":"Which area?","choices":["Kreuzberg","Mitte"]}"""), text("Mitte it is")), listOf(places), System::currentTimeMillis, scope)
         rule.setContent { HomeScreen(agent, guarded, photos = null, openRequest = null) }
@@ -983,7 +988,7 @@ class HomeFlowTest {
         homeTap = 1L; waitText("Message to FriendA")
         swipeTask("Message to FriendA")
         rule.waitUntil(8_000) { runBlocking { store.load(id)?.dismissedAt != null } }
-        rule.onNodeWithText("Message to FriendA").assertDoesNotExist()
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("Message to FriendA")).fetchSemanticsNodes().isEmpty() } // the line leaves with the next read
         // The flag survives a new store instance, and dismissal never retires or sends the draft.
         runBlocking { RoomSessionStore(db).load(id)!!.dismissedAt != null } shouldBe true
         runBlocking { tasks.unfinished().single().state } shouldBe TaskState.NEEDS_APPROVAL

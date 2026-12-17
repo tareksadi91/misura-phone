@@ -141,7 +141,7 @@ class HomePendingDraftTest {
                     } } }, listOf(ToolCall(null, "ask", ask)))
                 }
                 if (retry) {
-                    if (retryAgain) check(turns.last().content.toString().contains("That last message did not go out"))
+                    if (retryAgain) check(turns.last().content.toString().contains("number 1 did not")) // that card's message, never the latest request
                     else {
                         check(turns.last().content.toString().contains("number 1 went out"))
                         check(turns.last().content.toString().contains("number 2 did not"))
@@ -227,10 +227,9 @@ class HomePendingDraftTest {
                 assertEquals(1, replacement.all.size)
                 assertEquals("Other", replacement.name)
                 assertEquals(emptyList<String>(), commits.toList())
-                // The next retry is after SENT_NOTE. Recover its failed card, then use Home's real Try again tap.
+                // The redrafted card fails too: it stays until resolved, and Home's real Try again redrafts that card's message.
                 runBlocking {
                     tasks.save(tasks.load(replacement.taskId)!!.copy(state = TaskState.FAILED))
-                    // Failed-only status stays actionable while stored; an answer now intentionally replaces it.
                     sessions.save(stored)
                     newAgent().recover()
                 }

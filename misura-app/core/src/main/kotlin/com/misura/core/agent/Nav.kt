@@ -37,6 +37,8 @@ enum class HomeKind { RUNNING, YOURS, FAILED, DONE }
 fun homeKind(s: Session, draft: com.misura.core.task.TaskState? = null): HomeKind = when {
     s.status == SessionStatus.THINKING -> HomeKind.RUNNING
     s.status == SessionStatus.FAILED -> HomeKind.FAILED
+    // An unanswered question keeps the task yours, whatever the card beside it did (Codex P2 on step 2).
+    s.say is Say.Question -> HomeKind.YOURS
     s.message != null -> when (draft) {
         null, com.misura.core.task.TaskState.PLANNING, com.misura.core.task.TaskState.NEEDS_APPROVAL -> HomeKind.YOURS
         com.misura.core.task.TaskState.EXECUTING, com.misura.core.task.TaskState.CHECKING -> HomeKind.RUNNING
@@ -45,7 +47,6 @@ fun homeKind(s: Session, draft: com.misura.core.task.TaskState? = null): HomeKin
         else -> HomeKind.FAILED
     }
     s.say is Say.Problem -> HomeKind.FAILED
-    s.say is Say.Question -> HomeKind.YOURS
     else -> HomeKind.DONE
 }
 
@@ -119,6 +120,9 @@ fun pastDismissThreshold(left: Float, width: Float): Boolean = width > 0 && left
 
 /** A message card is done once every message on it went out and Misura has nothing more to do after it (11 Dec). */
 fun cardDone(card: MessageCard?, sent: (String) -> Boolean): Boolean = card != null && card.told && card.all.all(sent)
+
+/** A task is finished once its card is done, Misura is not working on it and no question waits for the owner (it folds home; new words start a new task). */
+fun taskDone(s: Session, sent: (String) -> Boolean): Boolean = s.status != SessionStatus.THINKING && s.say !is Say.Question && cardDone(s.message, sent)
 
 /** What a done card says, on Home's row and above what the task found: "Sent to <name>" or "<n> messages sent" ([count] = how many went out). */
 fun sentLine(a: MessageCard, count: Int = a.all.size): String = if (count > 1) "$count messages sent" else "Sent to ${a.name}"

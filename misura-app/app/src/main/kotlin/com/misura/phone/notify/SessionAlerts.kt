@@ -48,8 +48,8 @@ fun alertFor(s: Session, asked: String?, allSent: Boolean = false, draftWaits: B
     val say = s.say
     // A tool's own stopped tap is an approval: its label ("WhatsApp · FriendA"), never the exact words it would type.
     if (say is Say.Question && say.gate != null) return Alert.NeedsOk(say.label ?: "A step is waiting for your OK")
-    // A message card speaks for its task while it waits; sent, failed or expired since, it needs no OK and the card says the rest.
-    s.message?.let { m -> return if (draftWaits) Alert.NeedsOk(if (m.also.isEmpty()) "Message to ${m.name}" else "Messages to ${m.also.size + 1} people") else null }
+    // A message card speaks for its task while it waits; sent, failed or expired since, it needs no OK and the reply beside it speaks.
+    s.message?.takeIf { draftWaits }?.let { m -> return Alert.NeedsOk(if (m.also.isEmpty()) "Message to ${m.name}" else "Messages to ${m.also.size + 1} people") }
     return when (say) {
         is Say.Question -> Alert.NeedsInput(say.line)
         is Say.Problem -> null // the existing Problems alert speaks for failures

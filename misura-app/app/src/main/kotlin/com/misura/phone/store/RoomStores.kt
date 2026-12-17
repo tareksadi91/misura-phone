@@ -140,6 +140,11 @@ class RoomSessionStore(private val db: MisuraDb, private val itemDir: java.io.Fi
         found
     }
     override suspend fun append(id: String, t: Turn) = withContext(Dispatchers.IO) { dao.insertTurn(TurnRow(sessionId = id, json = cipher.pack(t))) }
+    override suspend fun begin(s: Session, t: Turn) = db.withTransaction {
+        cipher.requireReadable(dao.session(s.id)?.json)
+        dao.upsertSession(SessionRow(s.id, s.createdAt, cipher.pack(s)))
+        dao.insertTurn(TurnRow(sessionId = s.id, json = cipher.pack(t)))
+    }
     override suspend fun delete(id: String) = withContext(Dispatchers.IO) {
         val root = itemDir?.canonicalFile
         // ponytail: only photos saved in turns have session ownership; unreturned captures keep the existing seven-day cache ceiling.

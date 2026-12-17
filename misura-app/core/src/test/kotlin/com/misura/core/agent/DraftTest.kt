@@ -11,6 +11,7 @@ import io.kotest.matchers.types.shouldBeInstanceOf
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
@@ -140,7 +141,7 @@ class DraftTest {
         store.load(id)!!.message shouldBe MessageCard("task-3", "NeighborB", "Testchat", also = listOf(MessageCard.Also("task-4", "Guest")))
         d.discarded shouldBe listOf("task-1", "task-2")
         // Some went out, one did not: the model hears which by their place on the card, never a name.
-        agent.retryRest(id, went = listOf(0), failed = listOf(1)); advanceUntilIdle()
+        agent.retrySend(id, store.load(id)!!.message!!.all, went = listOf(0), failed = listOf(1)); advanceUntilIdle()
         val told = brain.seen.last().last().content.toString()
         told shouldContain "number 1 went out"; told shouldContain "number 2 did not"; told.contains("Guest") shouldBe false
     }
@@ -171,6 +172,86 @@ class DraftTest {
         agent.taskSent("task-3") { true }; advanceUntilIdle()
         brain.seen.size shouldBe 3 // the new card went out: the model hears so and goes on
         store.load(id)!!.say shouldBe Say.Answer("All done.")
+    }
+
+    /** Messages that wait for their tap until sent or retired, with a digest each (as the controller's tasks). */
+    private class Tracked : Drafter {
+        val waiting = mutableSetOf<String>(); val discarded = mutableListOf<String>(); private var n = 0
+        override suspend fun draft(to: String, text: String): Draft = Draft.Ready("task-${++n}", to, "Testchat").also { waiting += it.taskId }
+        override suspend fun discard(taskId: String): Task? { discarded += taskId; val was = waiting.remove(taskId)
+            return Task(taskId, "message", if (was) TaskState.CANCELLED else TaskState.DONE, Payload(mapOf("name" to "FriendA")), emptyList(), 0, null) }
+        override suspend fun pending(taskId: String) = if (taskId in waiting) Draft.Ready(taskId, "FriendA", "Testchat", digest = "d-$taskId") else null
+    }
+    private val quietEnd = call("answer", obj("quiet" to JsonPrimitive(true)))
+
+    /** Codex P2 on step 2: a send confirmed while another request runs is carried on after that request's answer, which stays. */
+    @Test fun aSendConfirmedWhileAnotherRequestRunsCarriesOnAfterItsAnswer() = runTest {
+        val d = Tracked(); val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val brain = ScriptedBrain(draftCall("FriendA", "hi"), { gate.await(); text("Found two.")() }, quietEnd)
+        val (store, agent) = agent(brain, d)
+        val id = agent.start("tell FriendA hi", TurnOrigin.OWNER); advanceUntilIdle()
+        agent.followUp(id, "check Vinted"); runCurrent()
+        d.waiting.clear(); agent.taskSent("task-1"); runCurrent() // tapped and confirmed while Vinted works
+        gate.complete(Unit); advanceUntilIdle()
+        brain.seen.size shouldBe 3; brain.seen.last().last().content.toString() shouldContain SENT_GO // the carry-on, after Vinted's answer
+        store.load(id)!!.say shouldBe Say.Answer("Found two.") // a quiet end keeps the other answer (Astra 5)
+        store.load(id)!!.message!!.told shouldBe true
+    }
+
+    /** Codex P2 on step 2: a reply that drafts the next message and ends quietly never reports the new card as all sent. */
+    @Test fun aQuietEndBesideANewCardNeverSaysAllSent() = runTest {
+        val d = Tracked(); var allSent = 0
+        val brain = ScriptedBrain(draftCall("FriendA", "hi"), Calls(listOf(Triple(DRAFT_MESSAGE, obj("to" to JsonPrimitive("Guest"), "text" to JsonPrimitive("hi")), null), Triple("answer", obj("quiet" to JsonPrimitive(true)), null))))
+        val store = InMemorySessionStore()
+        val agent = Agent(store, brain, emptyList(), { testScheduler.currentTime }, this, drafter = d, onAllSent = { allSent++ })
+        val id = agent.start("tell FriendA hi, then Guest", TurnOrigin.OWNER); advanceUntilIdle()
+        d.waiting -= "task-1"; agent.taskSent("task-1"); advanceUntilIdle()
+        store.load(id)!!.message!!.let { it.taskId shouldBe "task-2"; it.told shouldBe false }
+        allSent shouldBe 0
+    }
+
+    /** Codex P2 on step 2: a question left beside a card that finished keeps the task the owner's, never filed as done. */
+    @Test fun aQuestionLeftBesideAFinishedCardKeepsTheTaskYours() = runTest {
+        val d = Tracked()
+        val brain = ScriptedBrain(draftCall("FriendA", "hi"), call("ask", obj("line" to JsonPrimitive("Pay by card?"))), quietEnd)
+        val (store, agent) = agent(brain, d)
+        val id = agent.start("tell FriendA hi", TurnOrigin.OWNER); advanceUntilIdle()
+        agent.followUp(id, "and pay for it"); advanceUntilIdle()
+        d.waiting.clear(); agent.taskSent("task-1"); advanceUntilIdle()
+        val s = store.load(id)!!
+        s.say shouldBe Say.Question("Pay by card?")
+        homeKind(s, com.misura.core.task.TaskState.DONE) shouldBe HomeKind.YOURS
+        taskDone(s) { true } shouldBe false
+    }
+
+    /** Owner, 16 Dec: a card whose send failed stays across later answers until resolved; Try again is for that card only; a swipe dismisses it. */
+    @Test fun aFailedCardStaysUntilItIsResolved() = runTest {
+        val d = Tracked()
+        val brain = ScriptedBrain(draftCall("FriendA", "hi"), text("Found two."), text("unused"))
+        val (store, agent) = agent(brain, d)
+        val id = agent.start("tell FriendA hi", TurnOrigin.OWNER); advanceUntilIdle()
+        val card = store.load(id)!!.message!!
+        d.waiting.clear() // the send failed: nothing waits for a tap any more
+        agent.followUp(id, "check Vinted"); advanceUntilIdle()
+        store.load(id)!!.message shouldBe card; store.load(id)!!.say shouldBe Say.Answer("Found two.")
+        agent.retrySend(id, listOf("another"), emptyList(), listOf(0)); advanceUntilIdle()
+        brain.seen.size shouldBe 2 // a Try again for a card no longer in front does nothing
+        agent.dismissCard(id, card.all).await()
+        store.load(id)!!.message shouldBe null; store.load(id)!!.say shouldBe Say.Answer("Found two.")
+    }
+
+    /** Astra 16 Dec (2): Don't retires the messages at once, ahead of a request running in the session, so a later Send cannot win. */
+    @Test fun dontRetiresTheMessagesAtOnceWhileARequestRuns() = runTest {
+        val d = Tracked(); val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val brain = ScriptedBrain(draftCall("FriendA", "hi"), { gate.await(); text("Found two.")() })
+        val (store, agent) = agent(brain, d)
+        val id = agent.start("tell FriendA hi", TurnOrigin.OWNER); advanceUntilIdle()
+        agent.followUp(id, "check Vinted"); runCurrent()
+        val left = agent.declineDraft(id, listOf("task-1" to "d-task-1")); runCurrent()
+        d.discarded shouldBe listOf("task-1") // retired while Vinted still works
+        gate.complete(Unit); advanceUntilIdle()
+        left.await() shouldBe true
+        store.load(id)!!.message shouldBe null; store.load(id)!!.say shouldBe Say.Answer(LEFT_IT)
     }
 
     @Test fun withoutADrafterTheToolIsNotOffered() = runTest {
@@ -253,7 +334,7 @@ class DraftTest {
         val (store, agent) = agent(brain, FakeDrafter(mapOf("neighborb" to "NeighborB", "guest" to "Guest")))
         val id = agent.start("say hi to NeighborB and Guest", TurnOrigin.OWNER); advanceUntilIdle()
         agent.sent(id, "task-1"); advanceUntilIdle()
-        agent.retry(id); advanceUntilIdle() // Guest's send failed; the card's Try again
+        agent.retrySend(id, store.load(id)!!.message!!.all, emptyList(), listOf(0)); advanceUntilIdle() // Guest's send failed; the card's Try again
         val heard = store.turns(id).last { it.role == "user" && it.content["parts"]!!.jsonArray[0].jsonObject.containsKey("text") }
         heard.content["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content shouldContain "did not go out"
         store.load(id)!!.message shouldBe MessageCard("task-3", "Guest", "Testchat")

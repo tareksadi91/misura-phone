@@ -159,6 +159,8 @@ interface SessionStore {
     suspend fun append(id: String, t: Turn)
     suspend fun delete(id: String)
     suspend fun recent(limit: Int): List<Session>
+    /** Saves [s] and appends [t] to it as one write: a store that can, does it in one transaction (Room). */
+    suspend fun begin(s: Session, t: Turn) { save(s); append(s.id, t) }
     /** The task's first line: the first readable user turn with text. Stores may read less than the whole history to find it. */
     suspend fun firstText(id: String): String? = firstText(turns(id))
 }

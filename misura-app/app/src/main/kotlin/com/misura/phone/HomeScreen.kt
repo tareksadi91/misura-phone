@@ -546,7 +546,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     val homeHasLines = rows.any { it.visibleOnHome } || shortcuts.isNotEmpty()
     LaunchedEffect(homeTap) { if (homeTap != 0L) goHome() }
     // A task whose message went out is finished: nothing on it needs you (design-system §8 "done, then folds into home").
-    val finished = open?.takeIf { it.s.id == openId }?.let { o -> com.misura.core.agent.cardDone(o.s.message) { o.tasks[it]?.state in SENT } } == true
+    val finished = open?.takeIf { it.s.id == openId }?.let { o -> com.misura.core.agent.taskDone(o.s) { o.tasks[it]?.state in SENT } } == true
     // It folds when you leave (screen off, another app), never on a timer that could pull it away while you read.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (finished) goHome() }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
@@ -792,9 +792,11 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                             ts.all { it.state == TaskState.CANCELLED } -> {}
                             ts.any { it.state in SENDING || it.state == TaskState.OUTCOME_UNKNOWN && it.id in o.checking } || tapped == say.taskId && ts.any { it.state == TaskState.NEEDS_APPROVAL } ->
                                 ApproveCard(cardApp, msgs, sending = true, onSend = {}, onDont = {}, scroll = approvalScroll)
-                            // Never a blind resend: Try again asks Misura again, which drafts a new card you tap yourself.
-                            ts.size == 1 -> ProblemCard(Say.Problem(sendProblem(ts[0], ts[0].id in o.checking)),
-                                if (ts[0].state == TaskState.OUTCOME_UNKNOWN || ts[0].state == TaskState.PARTIAL) "Prepare new draft" else "Try again") { tapped = null; agent.retry(o.s.id) }
+                            // Never a blind resend: Try again has Misura draft this card's message again, which you tap yourself; never the latest request.
+                            // The card stays until then, until Don't, or until it is swiped away (owner, 16 Dec).
+                            ts.size == 1 -> com.misura.phone.screen.SwipeTaskLine("Dismiss", { agent.dismissCard(o.s.id, say.all).await() }) { m -> Box(m) {
+                                ProblemCard(Say.Problem(sendProblem(ts[0], ts[0].id in o.checking)),
+                                    if (ts[0].state == TaskState.OUTCOME_UNKNOWN || ts[0].state == TaskState.PARTIAL) "Prepare new draft" else "Try again") { tapped = null; agent.retrySend(o.s.id, say.all, emptyList(), listOf(0)) } } }
                             else -> {
                                 val went = ts.indices.filter { ts[it].state in SENT }
                                 // Unsure is not "not sent": a message that may have gone out is never drafted again behind your back (Codex P1).
@@ -805,7 +807,8 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                                     names(unsure).takeIf { unsure.isNotEmpty() }?.let { "Not confirmed: $it. Check the chat before sending again." }).joinToString(" ")
                                 // Only what surely did not go out is drafted again. With nothing but unsure ones left, Try again drafts those,
                                 // and the card has already said to check first: the new card still needs your own tap.
-                                ProblemCard(Say.Problem(line), if (not.isEmpty()) "Prepare new draft" else "Retry ${not.size} unsent") { tapped = null; agent.retryRest(o.s.id, went + if (not.isEmpty()) emptyList() else unsure, not.ifEmpty { unsure }) }
+                                com.misura.phone.screen.SwipeTaskLine("Dismiss", { agent.dismissCard(o.s.id, say.all).await() }) { m -> Box(m) {
+                                    ProblemCard(Say.Problem(line), if (not.isEmpty()) "Prepare new draft" else "Retry ${not.size} unsent") { tapped = null; agent.retrySend(o.s.id, say.all, went + if (not.isEmpty()) emptyList() else unsure, not.ifEmpty { unsure }) } } }
                             }
                         }
                     }

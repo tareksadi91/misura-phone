@@ -246,7 +246,7 @@ class ChatDrafterTest {
         val s = r.sessions.load(id)!!
         listOf(s.say == Say.Answer("A later answer."), VoiceDesk.NEEDS_OK !in speech.last(),
             alertFor(s, "a later question") == Alert.Result("a later question", "A later answer.")) shouldBe listOf(true, true, true)
-        s.message shouldBe null // nothing waits on it any more: the answer takes its place
+        s.message shouldBe card // owner, 16 Dec: a card that did not simply go out stays beside the answer until resolved; voice and alert speak for the answer
         desk.close(); advanceUntilIdle()
     }
 

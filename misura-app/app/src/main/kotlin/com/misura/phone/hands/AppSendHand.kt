@@ -112,10 +112,18 @@ class AppSendHand(
             if (ScreenReader.userIsInApp(pkg)) return HandResult.Failed("you have the app open; nothing was sent", dispatched = false)
             // The prepared screen went dark with the phone while it waited (the hold is let go then): light it again, dim and still locked,
             // and give the app a moment to draw before reading it (phone, 4 Dec: every Send from the pocket failed here).
-            useApp.wake(h.s)
-            for (i in 0 until 20) { if (ScreenReader.root(h.s.displayId)?.packageName?.toString() == pkg) break; kotlinx.coroutines.delay(100) }
-            if (ScreenReader.root(h.s.displayId)?.packageName?.toString() != pkg) return HandResult.Failed("another app is on the screen; nothing was sent", dispatched = false)
-            val tree = ScreenReader.read(h.s) ?: return HandResult.Failed("the app's screen can't be read; nothing was sent", dispatched = false)
+            if (!useApp.wake(h.s)) return HandResult.Failed("the screen didn't come back on; nothing was sent", dispatched = false)
+            // Once lit, the app may still be redrawing: the screen counts as back when it is the app's and reads whole, 2 s at most.
+            var tree: com.misura.phone.hidden.UiNode? = null
+            var mine = false
+            for (i in 0 until 20) {
+                mine = ScreenReader.root(h.s.displayId)?.packageName?.toString() == pkg
+                tree = if (mine) ScreenReader.read(h.s) else null
+                if (tree != null) break
+                delay(100)
+            }
+            if (!mine) return HandResult.Failed("another app is on the screen; nothing was sent", dispatched = false)
+            if (tree == null) return HandResult.Failed("the app's screen can't be read; nothing was sent", dispatched = false)
             val lines = flatten(tree, UseApp.W, UseApp.H, max = Int.MAX_VALUE)
             fun at(k: String) = p[k].orEmpty().split(',').mapNotNull { it.toIntOrNull() }
             val filled = lines.filter { it.editable && it.text.isNotBlank() }.map { it.text }

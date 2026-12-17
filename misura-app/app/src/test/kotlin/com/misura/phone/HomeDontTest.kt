@@ -101,14 +101,14 @@ class HomeDontTest {
             rule.onNodeWithText("Edit").assertDoesNotExist() // Edit is gone: Send and Don't
             act()
             if (go) { assertEquals(TaskState.NEEDS_APPROVAL, runBlocking { tasks.load(task)!!.state }); return }
-            waitFor(LEFT_IT)
+            rule.waitUntil(10_000) { rule.onAllNodesWithText("Send").fetchSemanticsNodes().isEmpty() } // the card leaves
             rule.onNodeWithText("Send").assertDoesNotExist()
             rule.onNodeWithText("Try again").assertDoesNotExist() // a declined card is no problem to retry
             runBlocking {
                 val t = tasks.load(task)!!
                 assertEquals(TaskState.CANCELLED, t.state)
                 assertEquals(null, controller.approve(t.id, t.payload!!.digest()))
-                assertEquals(Say.Answer(LEFT_IT), sessions.load(id)!!.say)
+                assertEquals(null, sessions.load(id)!!.message) // the reply is not touched (Codex P2 on 0ae34ac)
             }
             assertEquals(1, calls) // no model turn for Don't
             assertEquals(emptyList<String>(), commits.toList())

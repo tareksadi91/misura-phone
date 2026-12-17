@@ -393,7 +393,7 @@ class ChatDrafterTest {
         val seen = card.all.map { it to r.tasks.load(it)!!.payload!!.digest() }
         r.agent.declineDraft(id, seen).await() shouldBe true
         r.tasks.load(card.taskId)!!.state shouldBe TaskState.CANCELLED
-        r.sessions.load(id)!!.say shouldBe Say.Answer(LEFT_IT)
+        r.sessions.load(id)!!.message shouldBe null // the card leaves; the reply is left as it was
     }
 
     /** Codex audit P2-5: a decline queued behind a redraft must not retire the new card. */

@@ -349,10 +349,11 @@ class Agent(
         (ends.isNotEmpty() && ends.all { it?.state == com.misura.core.task.TaskState.CANCELLED }) to
             com.misura.core.voice.outcomeLine(ends.map { (it?.payload?.get("name") ?: "?") to it?.state })
     }
-    /** The declined card [ids] leaves and the session says [LEFT_IT]; a card drawn since is left alone. */
+    /** The declined card [ids] leaves; a card drawn since is left alone. The reply is not touched: the card and the reply are apart, so a
+     *  request that ran meanwhile keeps its answer (Codex P2 on 0ae34ac). What the decline did is said by the voice ([LEFT_IT]) and the card's steps. */
     private suspend fun leftIt(id: String, ids: List<String>) {
         val s = store.load(id) ?: return
-        if (s.message?.all == ids) store.save(s.copy(message = null, say = Say.Answer(LEFT_IT), revision = s.revision + 1))
+        if (s.message?.all == ids) store.save(s.copy(message = null, revision = s.revision + 1))
     }
 
     /**

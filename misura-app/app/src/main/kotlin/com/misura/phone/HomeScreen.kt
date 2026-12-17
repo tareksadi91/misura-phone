@@ -265,7 +265,9 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     // What a spoken "go" does right now: set while a card of routine messages is in front and waits; null otherwise.
     // [key] = exactly which card that is (its tasks and the digest of each message). A go counts only for the card that was
     // in front when the talk button went down AND is still in front, unchanged, when the words arrive (Codex P1).
-    val go = remember { object { var now: (() -> Unit)? = null; var key: Any? = null; var heldOn: Any? = null } }
+    val go = remember { object { var now: (() -> Unit)? = null; var key: Any? = null } }
+    // What was said with a go that was armed: if the go can't send after Undo (the session moved on), the words go to Misura instead.
+    var armedWords by remember { mutableStateOf("") }; var armedIn by remember { mutableStateOf<String?>(null) }
     var listening by remember { mutableStateOf(false) }
     // The list of all tasks, finished ones included: one tap away from home, never on it.
     var earlier by rememberSaveable { mutableStateOf(false) }
@@ -782,8 +784,9 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                             ts.isEmpty() -> {}
                             // Said "go": a few seconds to take it back before anything leaves.
                             armed == goKey && ts.all { it.state == TaskState.NEEDS_APPROVAL } -> {
-                                LaunchedEffect(goKey) { delay(UNDO_MS); if (armed == goKey) { armed = null; tapped = say.taskId
-                                    sends?.scope?.launch { if (!agent.approveSpoken(o.s.id, cardKey, goKey.second)) tapped = null } } }
+                                LaunchedEffect(goKey) { delay(UNDO_MS); if (armed == goKey) { armed = null; tapped = say.taskId; val words = armedWords; val sid = o.s.id
+                                    // A go sends only through the agent's check; one it refuses is the owner's words like any other (never lost).
+                                    sends?.scope?.launch { if (!agent.approveSpoken(sid, cardKey, goKey.second)) { tapped = null; agent.followUp(sid, words) } } } }
                                 ApproveCard(cardApp, msgs, sending = true, onSend = {}, onDont = {}, onUndo = { armed = null }, scroll = approvalScroll)
                             }
                             // Keyed by tasks + digests: if a draft changes under a finger, the pending press (or swipe) dies with the old card.
@@ -826,7 +829,9 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             } else Spacer(Modifier.weight(1f))
             // An armed go belongs to one exact card. If that card is not what is on screen now (redrafted, another task, home,
             // Misura working), the go is void: it never waits around to fire later (Codex P2).
-            androidx.compose.runtime.SideEffect { if (armed != null && armed != go.key) armed = null }
+            // The words of a go that died this way are still the owner's: they go to Misura as words (Codex P2: words never vanish). Undo is not this.
+            androidx.compose.runtime.SideEffect { if (armed != null && armed != go.key) { armed = null; val sid = armedIn; val w = armedWords
+                if (sid != null && w.isNotEmpty()) scope.launch { agent.followUp(sid, w) } } }
 
             // Typed or spoken, words go the same way. Words on a finished task start a new one: there's no card in front to talk to.
             fun submit(t: String, note: Looking?) {
@@ -840,14 +845,17 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             // Nothing typed: the button is hold-to-talk (stands in for the side key, like the field).
             // Spoken only: "go" (and nothing but go) on a waiting card of messages sends what the card shows. The app matches the
             // words itself; the model never decides that you meant go. Anything else you say goes to Misura as before.
-            val currentSubmit by rememberUpdatedState<(String) -> Unit> { said ->
+            // Each press is bound to what was in front when it went down (session and card with its revision). A "go" arms only that
+            // card, still exactly in front; anything else, a go included (no card, another card, mid-run), goes to Misura as words (Codex P2).
+            val currentSubmit by rememberUpdatedState<(String, Any?) -> Unit> { said, bound ->
                 val g = go.now
-                // "go" for a card that is no longer the one you were looking at when you started talking goes nowhere: not sent, not passed on.
-                if (com.misura.core.agent.isGo(said) && go.heldOn != null) { if (g != null && go.key == go.heldOn) g() } else submit(said, target)
+                val held = bound as? Pair<*, *>
+                if (com.misura.core.agent.isGo(said) && held != null && held.first == openId && held.second != null && held.second == go.key && g != null) { armedWords = said; armedIn = openId; g() }
+                else submit(said, target)
             }
-            val talk = remember(voice) { voice?.let { v -> com.misura.phone.voice.HoldToTalk(v, { /* words are not shown while you talk: the Listening sign is; they show as the echo after */ }, { listening = it }) { currentSubmit(it) } } }
+            val talk = remember(voice) { voice?.let { v -> com.misura.phone.voice.HoldToTalk(v, { /* words are not shown while you talk: the Listening sign is; they show as the echo after */ }, { listening = it }) { said, bound -> currentSubmit(said, bound) } } }
             // Like focusing the field: what you say is about the card in front right now.
-            val talkDown by rememberUpdatedState { targetId = lookingFront?.id; targetSession = openId; cleared = false; go.heldOn = go.key; talk?.down(); Unit }
+            val talkDown by rememberUpdatedState { targetId = lookingFront?.id; targetSession = openId; cleared = false; talk?.down(openId to go.key); Unit }
             // The side key does what the button does. Pressed in another app it brings this screen up; if it is still down by then, listen.
             androidx.lifecycle.compose.LifecycleResumeEffect(talk) {
                 val key = com.misura.phone.hidden.SideKey

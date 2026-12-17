@@ -866,6 +866,34 @@ class HomeFlowTest {
         sent.size shouldBe 1
     }
 
+    /** Codex P2 on 0ae34ac: the talk button went down on a card that could take a go, then work started before the words came back: the go
+     *  cannot send now, and the word still reaches Misura (as words), never vanishing. */
+    @Test fun aGoReleasedAfterARunStartedReachesMisuraAsWords() {
+        val sent = mutableListOf<Payload>()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val brain = object : Brain {
+            var calls = 0
+            override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply = when (calls++) {
+                0 -> draftTwo(); 1 -> { gate.await(); text("Found two.")() }; else -> text("Tap Send on the card to send it.")()
+            }
+        }
+        twoChats(brain, sent, voice = SaysOnRelease("go"))
+        ask("tell FriendA and Guest dinner is at 8"); waitText("Send 2")
+        rule.onNodeWithContentDescription("Hold to talk").performTouchInput { down(center) } // the card could take a go now
+        val sid = runBlocking { store.recent(1).single().id }
+        try {
+            twoChatsAgent!!.followUp(sid, "check Vinted for a Nothing Ear 3")
+            rule.waitUntil(5_000) { runBlocking { store.load(sid)!!.status == SessionStatus.THINKING } }
+            rule.waitForIdle(); Thread.sleep(500); rule.waitForIdle() // Home has read that Misura is working
+            rule.onNodeWithContentDescription("Listening").performTouchInput { up() }
+            rule.mainClock.advanceTimeBy(UNDO_MS + 1_500); rule.waitForIdle(); Thread.sleep(1_000)
+            sent.size shouldBe 0
+        } finally { gate.complete(Unit) }
+        waitText("Tap Send on the card to send it.")
+        runBlocking { store.turns(sid) }.any { t -> t.role == "user" && t.content.toString().contains("\"go\"") } shouldBe true
+        sent.size shouldBe 0
+    }
+
     /** Owner, 16 Dec: while a request runs, the card can be sent with a tap only; a spoken go is not armed. */
     @Test fun aSpokenGoMidRunDoesNotSend() {
         val sent = mutableListOf<Payload>()
@@ -887,7 +915,9 @@ class HomeFlowTest {
             rule.mainClock.advanceTimeBy(UNDO_MS + 1_500); rule.waitForIdle(); Thread.sleep(1_000)
             sent.size shouldBe 0
         } finally { gate.complete(Unit) }
-        rule.waitUntil(10_000) { runBlocking { store.recent(1).single().status != SessionStatus.THINKING } }
+        // The owner's word is never lost: it reaches Misura as words, like anything said while it works (Codex P2 on 0ae34ac).
+        waitText("Tap Send on the card to send it.")
+        runBlocking { store.turns(store.recent(1).single().id) }.any { t -> t.role == "user" && t.content.toString().contains("\"go\"") } shouldBe true
         sent.size shouldBe 0 // nothing sent by the go, before or after the run
     }
 

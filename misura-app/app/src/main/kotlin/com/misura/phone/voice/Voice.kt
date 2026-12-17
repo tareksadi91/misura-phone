@@ -94,14 +94,15 @@ class AndroidVoice(private val activity: Activity) : Voice {
  * so its words are kept and listening starts again while the button is still down.
  * [onWords] = everything heard so far (shown in the field); [onSubmit] = the whole thing, once, on release.
  */
-class HoldToTalk(private val voice: Voice, private val onWords: (String) -> Unit, private val onListening: (Boolean) -> Unit, private val onSubmit: (String) -> Unit) {
+/** [onSubmit] gets what one press heard and that press's own binding (what was in front when it went down: [down]'s [bound]). */
+class HoldToTalk(private val voice: Voice, private val onWords: (String) -> Unit, private val onListening: (Boolean) -> Unit, private val onSubmit: (String, Any?) -> Unit) {
     /** One hold: what it heard, whether it was let go of or cancelled. An answer only ever touches its own press (Codex, 15 Dec):
      *  with the transcriber it comes about a second after release, when a new press may have begun. */
-    private class Press { var held = true; var cancelled = false; var heard = "" }
+    private class Press(val bound: Any?) { var held = true; var cancelled = false; var heard = "" }
     private var now: Press? = null
     private var listening = false
 
-    fun down() { val p = Press(); now = p; listen(p) }
+    fun down(bound: Any? = null) { val p = Press(bound); now = p; listen(p) }
     fun up() { val p = now ?: return; if (!p.held) return; p.held = false; if (listening) voice.stop() else finish(p) }
     /** The screen went away mid-hold: nothing heard is asked or approved. Does nothing when no hold is running: words already let go of
      *  (the transcriber still working when the phone locks) still go out. */
@@ -114,10 +115,10 @@ class HoldToTalk(private val voice: Voice, private val onWords: (String) -> Unit
     private fun listen(p: Press) {
         set(voice.start({ if (!p.cancelled && p === now) onWords("${p.heard} $it".trim()) }) { said ->
             if (p !== now) {
-                // An earlier press answering after a new one began: its words are their own ask and it never listens again (no second
-                // recorder). A cancelled press asks nothing; a late "go" never fires: it would act on the new press's card.
+                // An earlier press answering after a new one began: its words are their own ask, with their own binding, and it never
+                // listens again (no second recorder). A cancelled press asks nothing; nothing else is dropped (Codex P2: words never vanish).
                 val t = "${p.heard} ${said ?: ""}".trim()
-                if (t.isNotEmpty() && !p.cancelled && !com.misura.core.agent.isGo(t)) onSubmit(t)
+                if (t.isNotEmpty() && !p.cancelled) onSubmit(t, p.bound)
                 return@start
             }
             if (p.cancelled) return@start drop()
@@ -131,5 +132,5 @@ class HoldToTalk(private val voice: Voice, private val onWords: (String) -> Unit
     }
     private fun set(on: Boolean) { listening = on; onListening(on) }
     private fun drop() { set(false); onWords("") }
-    private fun finish(p: Press) { set(false); onWords(""); if (p.heard.isNotEmpty()) onSubmit(p.heard) }
+    private fun finish(p: Press) { set(false); onWords(""); if (p.heard.isNotEmpty()) onSubmit(p.heard, p.bound) }
 }

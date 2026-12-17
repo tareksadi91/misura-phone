@@ -255,7 +255,8 @@ class DraftTest {
         d.discarded shouldBe listOf("task-1") // retired while Vinted still works
         gate.complete(Unit); advanceUntilIdle()
         left.await() shouldBe true
-        store.load(id)!!.message shouldBe null; store.load(id)!!.say shouldBe Say.Answer(LEFT_IT)
+        // The card leaves; the running request's answer is not overwritten by the decline (Codex P2 on 0ae34ac).
+        store.load(id)!!.message shouldBe null; store.load(id)!!.say shouldBe Say.Answer("Found two.")
     }
 
     /** Codex P2 on step 3: the process died after "Sent. Go on…" went in with the told card and before the model answered: at start the

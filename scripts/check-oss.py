@@ -84,6 +84,8 @@ REVIEWED_LOG_LINES = {
         "bd2d73e396dc3c0146e25803bf01108eb4dd6021e58efdf1555de67995b1b500",
     },
     "misura-app/app/src/main/kotlin/com/misura/phone/MisuraGraph.kt": {
+        # 17 Dec: TripFactReader's own lines (token usage, field counts, exception class name), debug/diagnostics only; never notification text.
+        "bcf6d6f5ac6a1868834f9a2aee9c3b45458bec03dd8f4479ad62a4ede7ce893d",
         # 15 Dec: the voice keyword list's size only (debug builds); never the names.
         "c540b59dd4dc88670fcf262e78bd4badd6f56809b872eb8e914efd8f56eaa980",
         # 14 Dec: read_listings' own word-free lines (host, shape, counts, why-codes; built in ReadListings.kt from no page text), debug/diagnostics only.

@@ -283,7 +283,7 @@ Misura draws in one of two looks. Layout, motion, states and every rule above st
 
 ### Next-up tile (8 Dec 2026)
 
-One temporary tile on Home under the clock and date, full card width, filled from the calendar (rules and windows: SYSTEM decisions log 8 Dec). Anatomy: top row = label (left) and the target app's one-colour mark (right); title; bottom row = detail (left) and one verb button (right): Open trip, Join, Navigate, Open event. While a trip is under way, a 14-segment strip (8 u high, 3 u gaps, 2 u corners) sits in the button row: done = `text`, now = `orange` (red in Nothing), remaining = `bar-off`. One line each for label, title and detail; the tile never wraps and within each state, short and long copy keep one height at 130 % text (the on-the-way tile has the extra strip row).
+One temporary tile on Home under the clock and date, full card width, filled from the calendar (rules and windows: SYSTEM decisions log 8 Dec). Anatomy: top row = label (left) and the target app's one-colour mark (right); title; the trip facts line when there are facts (17 Dec); bottom row = detail (left) and one verb button (right): Open trip, Join, Navigate, Open event. While a trip is under way, a 14-segment strip (8 u high, 3 u gaps, 2 u corners) sits in the button row: done = `text`, now = `orange` (red in Nothing), remaining = `bar-off`. One line each for label, title and detail; the tile never wraps and within each state, short and long copy keep one height at 130 % text (the on-the-way tile has the extra strip row).
 
 | | Misura | Nothing |
 |---|---|---|
@@ -291,9 +291,12 @@ One temporary tile on Home under the clock and date, full card width, filled fro
 | Label | Hanken 11.5, text-2 | NDot55Caps, red, capitals |
 | Title | Jost 17/700 | Geist 600 17 |
 | Detail | Hanken 12/400, text-2 (9 Dec: was 14) | Geist 400 12, text-2 |
+| Trip facts (17 Dec) | Hanken 13/400, `text` | Geist 400 13, `text` |
 | Button | forward: orange outline, compact | forward: white outline pill, compact |
 
 The button is the compact forward button (9 Dec, as in the mockup): no arrow, 6 u vertical padding, no 48 dp height floor (Compose still widens the touch target to 48 dp), so the detail keeps its room. The tile is not tappable as a whole (only its button opens), swipes away like a task line (Hide), and yields first when Home is short of space.
+
+**Trip facts line (17 Dec, owner-approved mockup).** One full-width line between the title and the detail, never beside the button (the detail row narrows for the button and cuts): "Platform 8 · B · Coach 12 · Seat 45" for a train, "Gate B44 · Seat 23A" for a flight, in the card line type and the text colour (not text-2), so it reads at a glance in a busy station. Once on the way, where you board drops: "Coach 12 · Seat 45" (the section goes with its platform; a section without a platform reads "Section B"). One line, ending in "…" when long. The delay stays where it was: "arrives 21:22 (+5)" on the way, "+5 min · in N min" before. No facts: the tile exactly as without them. The fit check counts the line's height. Values come only from the trip app's own notifications, each checked word for word (SYSTEM decisions log 17 Dec).
 
 ### Two looks: how UI changes are made (rule, 8 Dec)
 

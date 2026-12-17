@@ -36,7 +36,7 @@ internal val SegmentColor = androidx.compose.ui.semantics.SemanticsPropertyKey<a
 internal fun nowSegment(progress: Float): Int = (progress.coerceIn(0f, 1f) * PROGRESS_SEGMENTS).toInt().coerceAtMost(PROGRESS_SEGMENTS - 1)
 
 /**
- * The next-up tile (spec 8 Dec): label and app mark on top, title, then detail (with a progress strip while on the way)
+ * The next-up tile (spec 8 Dec): label and app mark on top, title, the trip facts line when there are facts (16 Dec), then detail (with a progress strip while on the way)
  * beside one verb button. Only the button taps; the tile itself is not clickable.
  */
 @Composable
@@ -52,6 +52,8 @@ fun NextUpTile(n: NextUp, mark: (@Composable () -> Unit)?, onOpen: () -> Unit, m
             if (mark != null) Box(Modifier.padding(start = 8.u)) { mark() }
         }
         Text(n.title, style = T.who, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("tile-title"))
+        // 16 Dec: the trip facts get their own full-width line, in the text colour (read at a glance in a busy station), never beside the button.
+        n.facts?.let { Text(it, style = factsStyle(), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("tile-facts")) }
         if (n.progress != null) Text(n.detail, style = detail(), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("tile-detail"))
         Row(Modifier.padding(top = 6.u), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f).padding(end = 10.u)) {
@@ -65,6 +67,9 @@ fun NextUpTile(n: NextUp, mark: (@Composable () -> Unit)?, onOpen: () -> Unit, m
 
 /** 9 Dec: the detail is quieter than card body (12, not 14) so the time and the station fit beside the button. Home's fit check reads it too. */
 internal fun detail() = T.line.copy(fontSize = 12.s)
+
+/** The facts line: the card line type (13) in the text colour, a step above the detail (12, quiet); Home's fit check reads it too. */
+internal fun factsStyle() = T.line.copy(color = M.text)
 
 /** The compact button's padding, top plus bottom (MButton compact: 6 u each); Home's fit check reads it. */
 internal val TILE_BUTTON_PAD = 12.u

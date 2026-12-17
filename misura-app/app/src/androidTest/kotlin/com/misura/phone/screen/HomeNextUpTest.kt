@@ -338,4 +338,36 @@ class HomeNextUpTest {
         count(tileTitle) shouldBe 0
         rule.onAllNodes(hasText("Next · train")).assertCountEquals(0)
     }
+
+    // ---- trip facts (16 Dec): their own full-width line under the title, both looks ----
+    private fun factsTile(look: com.misura.phone.cards.Look, onTheWay: Boolean) {
+        val begin0 = if (onTheWay) -20L else 60L
+        val id = addEvent("ICE 1234 to Hamburg Hbf", begin0, minutes = 240, location = "Berlin Hbf")
+        val begin = NextUpCalendar(ctx).events(System.currentTimeMillis()).single { it.id == id }.begin
+        val facts = com.misura.phone.store.RoomTripFactStore(db)
+        kotlinx.coroutines.runBlocking {
+            facts.merge(com.misura.core.nextup.tripKey(id, begin), begin + 240 * 60_000L, mapOf(com.misura.core.nextup.TripField.PLATFORM to "8",
+                com.misura.core.nextup.TripField.SECTION to "B", com.misura.core.nextup.TripField.COACH to "12", com.misura.core.nextup.TripField.SEAT to "45",
+                com.misura.core.nextup.TripField.DELAY to "5"), 0)
+        }
+        com.misura.phone.cards.Looks.use(look)
+        try {
+            val o = Opens { true }
+            rule.setContent { HomeScreen(agent(), sessions, null, null, shortcutStore = store, openTarget = o.open, nextUpCalendar = NextUpCalendar(ctx),
+                installedApps = { setOf(db_pkg) }, openEvent = {}, nextUpHidden = NextUpHidden(ctx), tripFacts = facts) }
+            val line = if (onTheWay) "Coach 12 · Seat 45" else "Platform 8 · B · Coach 12 · Seat 45"
+            waitFor(hasText(line) and hasTestTag("tile-facts"))
+            val title = bounds(tileTitle); val f = bounds(hasTestTag("tile-facts")); val button = bounds(hasText("Open trip"))
+            check(f.top >= title.bottom && f.bottom <= button.top) { "facts $f not between title $title and button $button" }
+            // Full width: the line may run past where the button starts; it never sits beside the button.
+            check(f.left == title.left) { "facts $f not aligned with title $title" }
+            val detail = rule.onAllNodes(hasTestTag("tile-detail")).fetchSemanticsNodes().single().config[SemanticsProperties.Text].joinToString()
+            if (onTheWay) check(detail.contains("(+5)")) { "delay lost: $detail" } else check(detail.startsWith("+5 min")) { "delay lost: $detail" }
+        } finally { com.misura.phone.cards.Looks.use(com.misura.phone.cards.Look.MISURA) }
+    }
+
+    @Test fun tripFactsLineMisuraBefore() = factsTile(com.misura.phone.cards.Look.MISURA, onTheWay = false)
+    @Test fun tripFactsLineMisuraOnTheWay() = factsTile(com.misura.phone.cards.Look.MISURA, onTheWay = true)
+    @Test fun tripFactsLineNothingBefore() = factsTile(com.misura.phone.cards.Look.NOTHING, onTheWay = false)
+    @Test fun tripFactsLineNothingOnTheWay() = factsTile(com.misura.phone.cards.Look.NOTHING, onTheWay = true)
 }

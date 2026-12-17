@@ -23,6 +23,7 @@ import com.misura.phone.store.RoomInboxStore
 import com.misura.phone.store.INBOX_RETENTION_MS
 import com.misura.phone.store.RoomSessionStore
 import com.misura.phone.store.RoomTaskStore
+import com.misura.phone.store.RoomTripFactStore
 import com.misura.phone.work.WorkingService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +36,7 @@ object MisuraGraph {
     lateinit var tasks: RoomTaskStore; private set
     lateinit var inbox: RoomInboxStore; private set
     lateinit var sessions: RoomSessionStore; private set
+    lateinit var tripFacts: com.misura.phone.store.RoomTripFactStore; private set
     /** The run trace, debug builds only (read by DebugReceiver `cmd trace`). */
     var traceStore: com.misura.phone.store.TraceStore? = null; private set
     lateinit var controller: Controller; private set
@@ -224,8 +226,18 @@ object MisuraGraph {
         controller.onSent = { t -> scope.launch { runCatching { routeLearning.sent(t) }; agent.taskSent(t.id) { id -> tasks.load(id)?.state.let { it == com.misura.core.task.TaskState.DONE || it == com.misura.core.task.TaskState.WAITING } } } }
         // ponytail: everyone counts as a person and "?" means a question, until the model classifies (Plan 2).
         router = Router(inbox, isPerson = { true }, asksSomething = { '?' in it.text }, maxAgeMs = INBOX_RETENTION_MS)
-        MisuraListener.onCaptured = { _, c ->
+        // Trip facts (16 Dec): a trip app's notification naming a calendar trip gets one model read, on the configured main model, outside any turn.
+        tripFacts = RoomTripFactStore(db)
+        val tripCalendar = com.misura.phone.nextup.NextUpCalendar(app)
+        val tripBrain = object : com.misura.core.agent.Brain {
+            override suspend fun next(system: String, turns: List<com.misura.core.agent.Turn>, tools: List<com.misura.core.agent.ToolSpec>) =
+                kotlinx.coroutines.withContext(routes.capture()) { ConfiguredBrain.next(system, turns, tools) }
+        }
+        val tripFeed = com.misura.phone.nextup.TripFactFeed(com.misura.core.nextup.TripFactReader(tripBrain, tripCalendar::events, tripFacts, System::currentTimeMillis,
+            log = { if (BuildConfig.DEBUG || BuildConfig.DIAGNOSTICS) android.util.Log.i("MisuraAgent", it) }), scope)
+        MisuraListener.onCaptured = { sbn, c ->
             scope.launch { c.msgs.forEach { m -> runCatching { router.route(m, System.currentTimeMillis()) } } }
+            tripFeed.posted(sbn, c)
         }
         refreshVoiceWords()
     }

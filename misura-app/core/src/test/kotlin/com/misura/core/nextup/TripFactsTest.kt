@@ -6,6 +6,7 @@ import com.misura.core.agent.ToolCall
 import com.misura.core.agent.ToolSpec
 import com.misura.core.agent.Turn
 import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -32,9 +33,9 @@ internal object Rail {
     val answers: Map<String, Map<String, Pair<String, String>>> = mapOf(
         START to mapOf("platform" to ("8" to "platform 8"), "section" to ("B" to "Platform section B"), "coach" to ("12" to "coach 12"), "seat" to ("45" to "seat 45")),
         PROMO to emptyMap(),
-        DELAY to mapOf("delay_min" to ("5" to "delayed by 5 min"), "arrival_time" to ("12:15 PM" to "Arrival today at 12:15 PM")),
+        DELAY to mapOf("arrival_delay_min" to ("5" to "delayed by 5 min"), "arrival_time" to ("12:15 PM" to "Arrival today at 12:15 PM")),
         GERMAN to mapOf("platform" to ("8" to "Gleis 8"), "section" to ("B" to "Abschnitt B"), "coach" to ("12" to "Wagen 12"), "seat" to ("45" to "Platz 45")),
-        GERMAN_DELAY to mapOf("delay_min" to ("5" to "+5 min")),
+        GERMAN_DELAY to mapOf("arrival_delay_min" to ("5" to "+5 min")),
         OTHER to mapOf("platform" to ("3" to "platform 3"), "coach" to ("7" to "coach 7"), "seat" to ("11" to "seat 11")),
     )
 
@@ -54,7 +55,7 @@ internal class ScriptedBrain(var override: Map<String, Map<String, Pair<String, 
 
 internal class MemoryStore : TripFactStore {
     val rows = HashMap<String, Pair<Long, TripFacts>>()
-    override suspend fun read(now: Long) = rows.filterValues { (end, f) -> now < end + (f.delayMin ?: 0) * 60_000L }.mapValues { it.value.second }
+    override suspend fun read(now: Long) = rows.filterValues { (end, f) -> now < end + (f.arrivalDelay ?: 0) * 60_000L }.mapValues { it.value.second }
     override suspend fun merge(key: String, end: Long, update: Map<TripField, String?>, at: Long) {
         rows[key] = end to (rows[key]?.second ?: TripFacts()).merge(update, at)
     }
@@ -67,8 +68,10 @@ class TripFactsTest {
     private val brain = ScriptedBrain()
     private val store = MemoryStore()
     private var clock = now
-    private val reader = TripFactReader(brain, { listOf(trip) }, store, { clock }, { zone })
-    private fun tile() = runBlocking { nextUp(listOf(trip), clock, setOf(RAIL), zone, store.read(clock)) }!!
+    private var calendar = listOf(trip)
+    // The per-trip window waits on this clock: a wait moves it on, as time would.
+    private val reader = TripFactReader(brain, { calendar }, store, { clock }, { zone }, sleep = { kotlinx.coroutines.yield(); clock += it })
+    private fun tile() = runBlocking { nextUp(calendar, clock, setOf(RAIL), zone, store.read(clock)) }!!
     private fun post(text: String, at: Long = clock, key: String = "rail|1") = runBlocking { reader.posted(key, RAIL, at, text) }
 
     @Test fun journeyThenDelayBuildTheLine() {
@@ -87,7 +90,7 @@ class TripFactsTest {
         tile().detail shouldBe "arrives 12:15 (+5) · 3 h 55 min left"
     }
 
-    @Test fun anotherTrainOrAnotherAppIsNeverRead() = runBlocking {
+    @Test fun anotherTrainOrAnotherAppIsNeverRead(): Unit = runBlocking {
         post(Rail.OTHER)
         reader.posted("x|1", "app.chat", now, Rail.START)
         brain.asked shouldBe emptyList()
@@ -144,5 +147,39 @@ class TripFactsTest {
         runBlocking { store.read(clock).size } shouldBe 1
         clock = trip.end + 5.min
         runBlocking { store.read(clock) } shouldBe emptyMap()
+    }
+
+    /** Codex P2a: a first delay posted just after the scheduled arrival still lands, and on today's trip, not tomorrow's with the same number. */
+    @Test fun lateNewsLandsOnTheNearestOccurrence() {
+        val tomorrow = trip.copy(begin = trip.begin + 24 * 60.min, end = trip.end + 24 * 60.min)
+        calendar = listOf(trip, tomorrow)
+        clock = trip.end + 1.min
+        post(Rail.DELAY)
+        runBlocking { store.read(clock).keys } shouldBe setOf(tripKey(trip.id, trip.begin))
+        tile().detail shouldBe "arrives 12:15 (+5) · 4 min left"
+    }
+
+    /** Codex P2b: a departure-only delay moves the departure, not the arrival; the platform stays until the train really leaves. */
+    @Test fun aDepartureDelayKeepsTheArrivalAndThePlatform() {
+        val late = "ICE 1234: departure is delayed by 20 min.\nDeparture today at 08:30 AM instead of 08:10 AM from Hamburg Hbf, platform 8."
+        brain.override = mapOf(late to mapOf("departure_delay_min" to ("20" to "departure is delayed by 20 min"), "platform" to ("8" to "platform 8")))
+        post(late)
+        clock = trip.begin + 5.min // 08:15: the scheduled departure has passed, the train has not left
+        tile().let {
+            it.label shouldBe "Next · train"; it.facts shouldBe "Platform 8"
+            it.detail shouldBe "+20 min · in 15 min · Hamburg Hbf"
+        }
+        clock = trip.begin + 25.min // 08:35: on the way; the arrival is still the calendar's
+        tile().let { it.label shouldBe "On the way"; it.detail shouldBe "arrives 12:10 · 3 h 35 min left" }
+    }
+
+    /** Codex P2d: a notification whose text changes every few seconds costs one call per trip per window, and the latest text is the one read. */
+    @Test fun aCountdownIsReadOncePerWindowLatestTextWins(): Unit = runBlocking {
+        val texts = (0 until 20).map { "ICE 1234 from Hamburg Hbf leaves in ${20 * 60 - it * 3} seconds from platform 8." }
+        brain.override = texts.associateWith { mapOf("platform" to ("8" to "platform 8")) }
+        // Twenty posts 3 s apart, each its own coroutine as the feed launches them; the window holds all but the first and the last.
+        val running = texts.mapIndexed { i, t -> launch { reader.posted("rail|1", RAIL, now + i * 3_000L, t) } }
+        running.forEach { it.join() }
+        brain.asked shouldBe listOf(texts.first(), texts.last())
     }
 }

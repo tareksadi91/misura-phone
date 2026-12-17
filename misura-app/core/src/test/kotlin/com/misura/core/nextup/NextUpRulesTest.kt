@@ -167,7 +167,7 @@ class NextUpRulesTest {
         nextUp(listOf(mk("Car rental pickup", "", "", 30.min, null, 60.min, 3)), now, none, zone)!!.action shouldBe "Open event"
     }
 
-    private fun late(min: Int, id: Long = 1, begin: Long) = mapOf(tripKey(id, begin) to TripFacts().merge(mapOf(TripField.DELAY to "$min"), 0))
+    private fun late(min: Int, id: Long = 1, begin: Long) = mapOf(tripKey(id, begin) to TripFacts().merge(mapOf(TripField.ARRIVAL_DELAY to "$min"), 0))
 
     /** 13 Dec trip: the rail app said the train was late; the tile kept the calendar's time. Ported from the rail-notes path: the kept delay of this trip moves its arrival. */
     @Test fun theKeptDelayForThisTripMovesTheArrival() {

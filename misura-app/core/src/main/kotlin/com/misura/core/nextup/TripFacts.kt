@@ -4,7 +4,6 @@ import com.misura.core.agent.Brain
 import com.misura.core.agent.BrainReply
 import com.misura.core.agent.ToolSpec
 import com.misura.core.agent.Turn
-import com.misura.core.agent.retryBlips
 import com.misura.core.agent.schema
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
@@ -18,8 +17,8 @@ import java.time.LocalTime
 import java.time.ZoneId
 import kotlin.math.abs
 
-/** What the trip's own app can say about a trip, beyond the calendar. [DELAY] is whole minutes late at arrival. */
-enum class TripField { PLATFORM, SECTION, COACH, SEAT, GATE, DELAY }
+/** What the trip's own app can say about a trip, beyond the calendar. The delays are whole minutes, departure and arrival kept apart. */
+enum class TripField { PLATFORM, SECTION, COACH, SEAT, GATE, DEPARTURE_DELAY, ARRIVAL_DELAY }
 
 /** One value and the post time of the notification that said it; a null value = the app withdrew it. */
 @Serializable data class Stamped(val value: String?, val at: Long)
@@ -30,7 +29,8 @@ enum class TripField { PLATFORM, SECTION, COACH, SEAT, GATE, DELAY }
  */
 @Serializable data class TripFacts(val fields: Map<TripField, Stamped> = emptyMap()) {
     operator fun get(f: TripField): String? = fields[f]?.value
-    val delayMin: Int? get() = get(TripField.DELAY)?.toIntOrNull()?.takeIf { it > 0 }
+    val departureDelay: Int? get() = get(TripField.DEPARTURE_DELAY)?.toIntOrNull()?.takeIf { it > 0 }
+    val arrivalDelay: Int? get() = get(TripField.ARRIVAL_DELAY)?.toIntOrNull()?.takeIf { it > 0 }
     fun merge(update: Map<TripField, String?>, at: Long): TripFacts =
         TripFacts(fields + update.filter { (f, _) -> (fields[f]?.at ?: Long.MIN_VALUE) <= at }.mapValues { Stamped(it.value, at) })
 }
@@ -65,33 +65,46 @@ fun serviceNumber(e: CalEvent, kind: NextKind): String? = when (kind) {
 
 private fun squashed(s: String) = s.replace(Regex("\\s+"), "").uppercase()
 
+/** How long after its known arrival a trip still takes news: a first delay can come after the scheduled arrival. */
+private const val LATE_NEWS_MS = 3 * 3_600_000L
+
 /**
- * The one calendar trip a notification from [pkg] is about: a trip whose own app is [pkg], not yet over (its kept delay counted),
- * whose number the text names ("ICE 1234" or "ICE1234"; "ICE 12" never matches "ICE 123"). Two trips named, or none: null.
+ * The one calendar trip occurrence a notification from [pkg] is about. Candidates: trips whose own app is [pkg] and whose number the
+ * text names ("ICE 1234" or "ICE1234"; "ICE 12" never matches "ICE 123"), not over for longer than [LATE_NEWS_MS] (their kept arrival
+ * delay counted). The occurrence nearest now wins (under way = nearest): today's train that just arrived, never tomorrow's with the
+ * same number. Two different trips equally near: null.
  */
-fun tripNamed(pkg: String, text: String, events: List<CalEvent>, now: Long, delayMin: (CalEvent) -> Int = { 0 }): Pair<CalEvent, NextKind>? {
-    return events.mapNotNull { e -> classify(e)?.let { e to it } }
-        .filter { (e, kind) -> tripApp(kind) == pkg && maxOf(e.end, e.begin) + delayMin(e) * 60_000L > now }
+fun tripNamed(pkg: String, text: String, events: List<CalEvent>, now: Long, kept: (CalEvent) -> TripFacts? = { null }): Pair<CalEvent, NextKind>? {
+    val near = events.mapNotNull { e -> classify(e)?.let { e to it } }
+        .filter { (e, kind) -> tripApp(kind) == pkg }
         .filter { (e, kind) ->
             val n = serviceNumber(e, kind)?.let(::squashed) ?: return@filter false
             val digits = n.takeLastWhile { it.isDigit() }
             Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(n.dropLast(digits.length)) + "\\s?" + digits + "(?!\\p{N})", RegexOption.IGNORE_CASE).containsMatchIn(text)
         }
         .distinctBy { it.first.id to it.first.begin }
-        .singleOrNull()
+        .map { (e, kind) ->
+            val arrives = maxOf(e.end, e.begin) + (kept(e)?.arrivalDelay ?: 0) * 60_000L
+            Triple(e, kind, if (now < e.begin) e.begin - now else maxOf(0L, now - arrives))
+        }
+        .filter { (e, _, away) -> now < e.begin || away <= LATE_NEWS_MS }
+        .sortedBy { it.third }
+    val best = near.firstOrNull() ?: return null
+    if (near.getOrNull(1)?.third == best.third) return null
+    return best.first to best.second
 }
 
 // ---- extraction: the model reads, code checks ----
 
 const val TRIP_FACTS_TOOL = "trip_facts"
-private val FIELDS = listOf("platform", "section", "coach", "seat", "gate", "delay_min", "arrival_time", "departure_time")
+private val FIELDS = listOf("platform", "section", "coach", "seat", "gate", "departure_delay_min", "arrival_delay_min", "departure_time", "arrival_time")
 internal val TRIP_FACTS = ToolSpec(TRIP_FACTS_TOOL,
     "The facts this notification states about the trip. Each value comes with <field>_phrase: the exact words of the notification it was read from, " +
         "copied character for character, containing the value and the word that says what it is (\"coach 12\", \"Gleis 8\"). Leave out what it does not state.",
     schema(*(FIELDS.flatMap { listOf(it to "string", "${it}_phrase" to "string") } + listOf("withdrawn" to "string", "withdrawn_phrase" to "string")).toTypedArray()))
 
 private fun prompt(number: String) = "You read one notification from the travel app of the owner's trip $number. Report only what it states about $number: " +
-    "platform, platform section, coach (car, Wagen), seat (Platz), gate, delay in minutes, new arrival time, new departure time, each as written. " +
+    "platform, platform section, coach (car, Wagen), seat (Platz), gate, the delay in minutes at departure and at arrival (kept apart: a delay said of the arrival is the arrival's), new departure time, new arrival time, each as written. " +
     "Never guess, never take a value from a connection, another train or flight, or an earlier trip; marketing or general text gives nothing. " +
     "withdrawn: comma-separated field names the notification explicitly says no longer apply (a cancelled seat reservation), with the phrase saying so. Answer with the tool."
 
@@ -128,20 +141,22 @@ internal fun minutesFrom(clock: String, ref: Long, zone: ZoneId): Int? {
 }
 
 /**
- * The checked facts from one model reply about [trip]. Delay: the stated minutes, else the new arrival against the calendar's end,
- * else the new departure against its start; early counts as on time (0). Withdrawn fields come back as null values.
+ * The checked facts from one model reply about [trip]. Departure and arrival delays stay apart, never filled from each other: each is
+ * its stated minutes, else its new clock time against the calendar's start or end; early counts as on time (0). Withdrawn fields come
+ * back as null values.
  */
 internal fun factsFrom(reply: JsonObject, text: String, trip: CalEvent, zone: ZoneId): Map<TripField, String?> {
     fun field(k: String) = checked(text, reply.str(k), reply.str("${k}_phrase"))
     val out = LinkedHashMap<TripField, String?>()
     listOf("platform" to TripField.PLATFORM, "section" to TripField.SECTION, "coach" to TripField.COACH, "seat" to TripField.SEAT, "gate" to TripField.GATE)
         .forEach { (k, f) -> field(k)?.let { out[f] = it } }
-    val late = field("delay_min")?.let { Regex("\\d{1,3}").find(it)?.value?.toInt() }
-        ?: field("arrival_time")?.let { minutesFrom(it, trip.end, zone) }
-        ?: field("departure_time")?.let { minutesFrom(it, trip.begin, zone) }
-    late?.let { out[TripField.DELAY] = maxOf(0, it).toString() }
+    fun minutes(k: String) = field(k)?.let { Regex("\\d{1,3}").find(it)?.value?.toInt() }
+    (minutes("departure_delay_min") ?: field("departure_time")?.let { minutesFrom(it, trip.begin, zone) })?.let { out[TripField.DEPARTURE_DELAY] = maxOf(0, it).toString() }
+    (minutes("arrival_delay_min") ?: field("arrival_time")?.let { minutesFrom(it, trip.end, zone) })?.let { out[TripField.ARRIVAL_DELAY] = maxOf(0, it).toString() }
+    val names = mapOf("platform" to TripField.PLATFORM, "section" to TripField.SECTION, "coach" to TripField.COACH, "seat" to TripField.SEAT,
+        "gate" to TripField.GATE, "departure" to TripField.DEPARTURE_DELAY, "arrival" to TripField.ARRIVAL_DELAY)
     val gone = reply.str("withdrawn_phrase")?.takeIf { spaced(text).contains(spaced(it), ignoreCase = true) }?.let { reply.str("withdrawn") }
-    gone?.split(',')?.mapNotNull { name -> TripField.entries.firstOrNull { it.name.equals(name.trim().substringBefore('_'), ignoreCase = true) } }
+    gone?.split(',')?.mapNotNull { name -> names.entries.firstOrNull { name.trim().lowercase().startsWith(it.key) }?.value }
         ?.forEach { if (it !in out) out[it] = null }
     return out
 }
@@ -149,14 +164,16 @@ internal fun factsFrom(reply: JsonObject, text: String, trip: CalEvent, zone: Zo
 /** Where trip facts are kept (encrypted, on the phone). [read] drops trips that have ended, their delay counted. */
 interface TripFactStore {
     suspend fun read(now: Long): Map<String, TripFacts>
-    /** Merges [update] (said at [at]) into the trip's facts; the row lives until the scheduled [end] plus the merged delay. */
+    /** Merges [update] (said at [at]) into the trip's facts; the row lives until the scheduled [end] plus the merged arrival delay. */
     suspend fun merge(key: String, end: Long, update: Map<TripField, String?>, at: Long)
 }
 
 /**
- * The trip-facts path (13 Dec + 16 Dec trips): a notification from a trip's own app that names exactly one calendar trip goes to one
- * tool-free model read; what survives [checked] is merged into [store]. Each notification is read once per distinct text, even when
- * the app reuses its tag. Nothing here throws: a failed read leaves the facts as they were, and the same text may try again.
+ * The trip-facts path (13 Dec + 16 Dec trips): a notification from a trip's own app that names one calendar trip occurrence goes to one
+ * model read; what survives [checked] is merged into [store]. Each notification is read once per distinct text, even when the app reuses
+ * its tag. Per trip at most one model call per [windowMs]; a text that comes inside the window waits for its end and is read only if no
+ * newer one came meanwhile (latest text wins). A failed read is not retried here: the next post (or replay) tries again, inside the same
+ * ceiling. Nothing here throws: a failed read leaves the facts as they were.
  */
 class TripFactReader(
     private val brain: Brain,
@@ -166,14 +183,20 @@ class TripFactReader(
     private val zone: () -> ZoneId = ZoneId::systemDefault,
     private val timeoutMs: Long = 30_000,
     private val log: (String) -> Unit = {},
+    // ponytail: the ceiling is one model call per trip per 60 s (at most ~60 an hour for a notification that changes every few seconds,
+    // retries included); lower it only with a phone measurement of how often the rail app really updates.
+    private val windowMs: Long = 60_000,
+    private val sleep: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
 ) {
     private val seen = object : LinkedHashMap<String, Int>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?) = size > 64
     }
+    private class Gate { var nextAt = Long.MIN_VALUE; var latest = 0L }
+    private val gates = HashMap<String, Gate>()
 
     /** One posted notification: its key (Android's, stable across updates), app, post time and visible text (title and body). */
     suspend fun posted(key: String, pkg: String, postTime: Long, text: String) {
-        if (text.isBlank()) return
+        if (text.isBlank() || NextKind.entries.none { tripApp(it) == pkg }) return // most notifications: no calendar read, no model call
         val hash = text.hashCode()
         if (synchronized(seen) { seen[key] == hash || run { seen[key] = hash; false } }) return
         val done = runCatching { read(pkg, postTime, text) }
@@ -183,21 +206,36 @@ class TripFactReader(
         }
     }
 
+    /** Waits for this trip's next free call; false = a newer text for the trip came while waiting (it will be read instead). */
+    private suspend fun turn(trip: String): Boolean {
+        val (gate, mine) = synchronized(gates) { gates.getOrPut(trip, ::Gate).let { it to ++it.latest } }
+        while (true) {
+            val wait = synchronized(gates) {
+                when {
+                    gate.latest != mine -> return false
+                    clock() >= gate.nextAt -> { gate.nextAt = clock() + windowMs; return true }
+                    else -> gate.nextAt - clock()
+                }
+            }
+            sleep(wait)
+        }
+    }
+
     private suspend fun read(pkg: String, postTime: Long, text: String) {
-        if (NextKind.entries.none { tripApp(it) == pkg }) return // most notifications: no calendar read, no model call
         val now = clock()
-        val all = events(now)
         val kept = store.read(now)
-        val (trip, kind) = tripNamed(pkg, text, all, now) { e -> kept[tripKey(e.id, e.begin)]?.delayMin ?: 0 } ?: return
+        val (trip, kind) = tripNamed(pkg, text, events(now), now) { e -> kept[tripKey(e.id, e.begin)] } ?: return
         val number = serviceNumber(trip, kind) ?: return
+        val key = tripKey(trip.id, trip.begin)
+        if (!turn(key)) return
         val turn = Turn("user", buildJsonObject {
             put("role", "user"); put("parts", buildJsonArray { add(buildJsonObject { put("text", text) }) })
         })
-        val reply = retryBlips { withTimeout(timeoutMs) { brain.next(prompt(number), listOf(turn), listOf(TRIP_FACTS)) } }
+        val reply = withTimeout(timeoutMs) { brain.next(prompt(number), listOf(turn), listOf(TRIP_FACTS)) }
         reply.usage?.let { log("trip facts: ${it.line()}") }
         val args = (reply as? BrainReply.Calls)?.calls?.singleOrNull { it.name == TRIP_FACTS_TOOL }?.args ?: return
         val update = factsFrom(args, text, trip, zone())
         log("trip facts: ${update.size} field(s) kept of ${FIELDS.count { args.str(it) != null }} read")
-        if (update.isNotEmpty()) store.merge(tripKey(trip.id, trip.begin), maxOf(trip.end, trip.begin), update, postTime)
+        if (update.isNotEmpty()) store.merge(key, maxOf(trip.end, trip.begin), update, postTime)
     }
 }

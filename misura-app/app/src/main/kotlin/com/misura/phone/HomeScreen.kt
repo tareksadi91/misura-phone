@@ -1161,8 +1161,10 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
     val headlineFits = open.isEmpty() && shortcuts.isEmpty() && maxHeight - header - earlierReserve >= heightOf("What should we do?", ST.home) + 24.u + cueHeight
     // The next-up tile gives way first: it shows only when what is left under the date still holds it plus 16 u, and it never moves the clock,
     // the date or a line (none of the fit above reads it).
-    fun tileFits(shortcutLines: Int) = nextUp != null && onEarlier != null && run {
-        val n = nextUp
+    // The facts line gives way first (Codex P3): whether the tile shows, and which shortcuts it trades, is decided by the tile without
+    // facts; the line is added only when the tile with it still fits. A seat update never takes the whole tile away.
+    fun tileFits(shortcutLines: Int, withFacts: Boolean = false) = nextUp != null && onEarlier != null && run {
+        val n = if (withFacts) nextUp else nextUp.copy(facts = null)
         val button = heightOf(n.action, com.misura.phone.cards.T.btn, 1) + com.misura.phone.screen.TILE_BUTTON_PAD
         val label = maxOf(16.u, heightOf(n.label, com.misura.phone.cards.T.src, 1))
         val title = heightOf(n.title, com.misura.phone.cards.T.who, 1)
@@ -1177,6 +1179,7 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
     }
     val shownShortcuts = shortcutsBesideTile(fitShortcuts, noted ?: renamed, ::tileFits)
     val tileShown = tileFits(shownShortcuts.size)
+    val tileFacts = tileShown && nextUp?.facts != null && tileFits(shownShortcuts.size, withFacts = true)
     // A menu or a rename belongs to a line that is on screen: when its line is gone (a task took its place) the state goes with it,
     // so nothing stays open that cannot be seen (the menu popup, the hidden question bar, the disabled sheet swipe).
     val shownIds = shownShortcuts.map { it.id }
@@ -1203,7 +1206,7 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
             // Keyed per event: a swiped-away tile's offset and zero height never carry over to the next event's tile.
             key(nextUp.eventId, nextUp.begin) {
                 com.misura.phone.screen.SwipeTaskLine("Hide", onHideNextUp) { m ->
-                    com.misura.phone.screen.NextUpTile(nextUp, markPkg?.let { p -> { NextUpMark(p) } }, onNextUp, m)
+                    com.misura.phone.screen.NextUpTile(if (tileFacts) nextUp else nextUp.copy(facts = null), markPkg?.let { p -> { NextUpMark(p) } }, onNextUp, m)
                 }
             }
         }

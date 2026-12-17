@@ -235,9 +235,9 @@ object MisuraGraph {
         }
         val tripFeed = com.misura.phone.nextup.TripFactFeed(com.misura.core.nextup.TripFactReader(tripBrain, tripCalendar::events, tripFacts, System::currentTimeMillis,
             log = { if (BuildConfig.DEBUG || BuildConfig.DIAGNOSTICS) android.util.Log.i("MisuraAgent", it) }), scope)
-        MisuraListener.onCaptured = { sbn, c ->
+        MisuraListener.onShown = tripFeed::posted
+        MisuraListener.onCaptured = { _, c ->
             scope.launch { c.msgs.forEach { m -> runCatching { router.route(m, System.currentTimeMillis()) } } }
-            tripFeed.posted(sbn, c)
         }
         refreshVoiceWords()
     }

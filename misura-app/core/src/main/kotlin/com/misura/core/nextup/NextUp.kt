@@ -101,8 +101,9 @@ private fun timeLeft(ms: Long): String {
     return when { h == 0L -> "$m min left"; r == 0L -> "$h h left"; else -> "$h h $r min left" }
 }
 
-private fun build(e: CalEvent, kind: NextKind, now: Long, installed: Set<String>, zone: ZoneId, f: TripFacts?): NextUp {
-    val late = if (e.validEnd()) f?.delayMin else null
+/** [raw] is the calendar's event (title, keys); [e] the same with the trip app's departure and arrival estimates (stage, window, times). */
+private fun build(raw: CalEvent, e: CalEvent, kind: NextKind, now: Long, installed: Set<String>, zone: ZoneId, f: TripFacts?): NextUp {
+    val arriveLate = f?.arrivalDelay.takeIf { raw.validEnd() }
     val onTheWay = kind.isTrip() && kind != NextKind.CAR && e.validEnd() && now >= e.begin && now < e.end
     val location = e.location.trim()
     val navigate = Target.Link(LinkTemplate.MAPS_NAV, location).takeIf { LinkTemplate.MAPS_NAV.uri(location) != null }
@@ -125,15 +126,16 @@ private fun build(e: CalEvent, kind: NextKind, now: Long, installed: Set<String>
     }
     val number = when (kind) { NextKind.TRAIN -> trainNumber(e); NextKind.FLIGHT -> flightNumber(e); else -> null }
     val title = if (kind.isTrip()) {
-        (if (number != null) "$number " else "") + fmt(e.begin, zone) + " → " + (if (kind == NextKind.CAR) e.title.trim() else destination(e, kind))
+        (if (number != null) "$number " else "") + fmt(raw.begin, zone) + " → " + (if (kind == NextKind.CAR) e.title.trim() else destination(e, kind))
     } else e.title
     // 9 Dec: the detail never repeats the number the title shows (only that token, never place words), and a place or car
     // shows the part before the first comma (venue or street); the rest of an address is what the button cut anyway.
     val where = if (number != null) location.replace(number, "").replace(Regex("\\s+"), " ").trim(' ', ',', '·', '-') else location
     val short = location.substringBefore(',').trim().ifEmpty { location }
     val detail = when {
-        onTheWay -> "arrives ${fmt(e.end, zone)}${late?.let { " (+$it)" }.orEmpty()} · ${timeLeft(e.end - now)}"
-        late != null -> "+$late min · " + (if (where.isEmpty()) inMin(e.begin, now) else "${inMin(e.begin, now)} · $where")
+        onTheWay -> "arrives ${fmt(e.end, zone)}${arriveLate?.let { " (+$it)" }.orEmpty()} · ${timeLeft(e.end - now)}"
+        // Before departure the departure's delay leads, else the arrival's (14 Dec); "in N min" counts to the estimated departure.
+        (f?.departureDelay ?: arriveLate) != null -> "+${f?.departureDelay ?: arriveLate} min · " + (if (where.isEmpty()) inMin(e.begin, now) else "${inMin(e.begin, now)} · $where")
         kind == NextKind.TRAIN || kind == NextKind.FLIGHT ->
             // Time first: the button narrows the line, so the location gets cut, never "in N min" (phone check 8 Dec).
             if (where.isEmpty()) inMin(e.begin, now) else "${inMin(e.begin, now)} · $where"
@@ -141,20 +143,25 @@ private fun build(e: CalEvent, kind: NextKind, now: Long, installed: Set<String>
         else -> short
     }
     val progress = if (onTheWay) ((now - e.begin).toDouble() / (e.end - e.begin)).toFloat() else null
-    return NextUp(e.id, e.begin, kind, onTheWay, label, title, detail, progress, action, open, fallback, factsLine(kind, onTheWay, f))
+    return NextUp(raw.id, raw.begin, kind, onTheWay, label, title, detail, progress, action, open, fallback, factsLine(kind, onTheWay, f))
 }
 
 /** The one event to show now, or null. Open windows only; the earliest upcoming wins (same minute: trip, then call, then place), else the latest-started ongoing one.
- *  [facts]: the kept trip facts by [tripKey]; a trip's delay moves its arrival (window, time left, strip), its facts make the tile's facts line. */
+ *  [facts]: the kept trip facts by [tripKey]. A departure delay moves the departure (on the way starts then), an arrival delay the arrival
+ *  (window, time left, strip); neither moves the other. The facts make the tile's facts line. */
 fun nextUp(events: List<CalEvent>, now: Long, installed: Set<String>, zone: ZoneId, facts: Map<String, TripFacts> = emptyMap()): NextUp? {
+    class Open(val raw: CalEvent, val e: CalEvent, val kind: NextKind, val f: TripFacts?)
     val open = events.mapNotNull { raw ->
         val kind = classify(raw) ?: return@mapNotNull null
-        val d = if (raw.validEnd()) facts[tripKey(raw.id, raw.begin)]?.delayMin else null
-        val e = if (d != null) raw.copy(end = raw.end + d * MIN) else raw
-        if (now >= e.begin - kind.leadMs() && now < until(e, kind)) e to kind else null
+        val f = facts[tripKey(raw.id, raw.begin)]
+        val e = if (f == null || !raw.validEnd()) raw else {
+            val begin = raw.begin + (f.departureDelay ?: 0) * MIN
+            raw.copy(begin = begin, end = maxOf(raw.end + (f.arrivalDelay ?: 0) * MIN, begin + MIN))
+        }
+        if (now >= e.begin - kind.leadMs() && now < until(e, kind)) Open(raw, e, kind, f) else null
     }
-    val upcoming = open.filter { it.first.begin > now }
-    val pick = if (upcoming.isNotEmpty()) upcoming.minWithOrNull(compareBy({ it.first.begin / MIN }, { it.second.rank() }, { it.first.begin }))
-    else open.maxByOrNull { it.first.begin }
-    return pick?.let { build(it.first, it.second, now, installed, zone, facts[tripKey(it.first.id, it.first.begin)]) }
+    val upcoming = open.filter { it.e.begin > now }
+    val pick = if (upcoming.isNotEmpty()) upcoming.minWithOrNull(compareBy({ it.e.begin / MIN }, { it.kind.rank() }, { it.e.begin }))
+    else open.maxByOrNull { it.e.begin }
+    return pick?.let { build(it.raw, it.e, it.kind, now, installed, zone, it.f) }
 }

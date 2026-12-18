@@ -1,5 +1,6 @@
 package com.misura.phone.screen
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,12 +27,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
@@ -71,7 +75,7 @@ internal val WEEK_LABEL_GAP = 6.u
 /**
  * A habit tile (spec §2, design-system §13): the app's cover as background with a dark fade from the text side, or the plain card surface
  * without one; app mark and name (label), title, (large: this week's seven dots), then the one line beside Play, which only opens.
- * Done: the same tile, cover drained to grey, a ✓ in place of the button. Same anatomy and paddings as [NextUpTile].
+ * Done: the same tile, cover drained to grey, the [DoneMark] in place of the button. Same anatomy and paddings as [NextUpTile].
  */
 @Composable
 fun HabitTile(face: HabitFace, large: Boolean, onPlay: () -> Unit, onMenu: () -> Unit, menuActions: List<CustomAccessibilityAction>, modifier: Modifier = Modifier) {
@@ -101,7 +105,7 @@ fun HabitTile(face: HabitFace, large: Boolean, onPlay: () -> Unit, onMenu: () ->
             Row(Modifier.padding(top = 6.u), verticalAlignment = Alignment.CenterVertically) {
                 Text(face.line, style = detail().copy(color = if (cover != null) onCover else M.text2).read(), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).padding(end = 10.u).testTag("habit-line"))
-                if (face.done) Text("✓", style = T.who.read(), color = M.text, modifier = Modifier.semantics { contentDescription = "Done" }.testTag("habit-done"))
+                if (face.done) DoneMark(onTile = true, color = if (cover != null) onCover else M.text)
                 // On a cover the outline would not read, so Play is filled (Misura orange, Nothing white, as the approved mockup); it still only opens.
                 else MButton(HABIT_PLAY, if (cover != null) Kind.Commit else Kind.Forward, compact = true, onClick = onPlay)
             }
@@ -128,7 +132,7 @@ private fun WeekRow(week: Week, labels: List<String>, onImage: Boolean) {
 }
 
 /**
- * The small size: a Home line like a shortcut (mark, title, a ring at the end); done = title in text-2 and a ✓. Tap opens, long-press
+ * The small size: a Home line like a shortcut (mark, title, a ring at the end); done = title in text-2 and the [DoneMark]. Tap opens, long-press
  * opens the menu; the swipe is the caller's ([SwipeTaskLine]). The ring is quiet text-2 (never the orange "ready for your go" ring).
  */
 @Composable
@@ -142,7 +146,38 @@ fun HabitLine(face: HabitFace, onOpen: () -> Unit, onMenu: () -> Unit, menuActio
             face.mark?.let { Image(it, null, Modifier.size(16.u), colorFilter = ColorFilter.tint(M.text2)) } ?: LineIcon(Icon.Pin)
         }
         Text(face.title, style = ST.step, color = if (face.done) M.text2 else M.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        if (face.done) Text("✓", style = ST.step, color = M.text)
+        if (face.done) DoneMark(onTile = false)
         else Box(Modifier.size(14.u).border(1.5.dp, M.text2, CircleShape))
     }
 }
+
+/**
+ * A habit's done mark, drawn per look (design-system §13, owner-approved 18 Dec), never a font glyph: Misura = the cut tick (flat-cut ends,
+ * heavier short arm) in the accent, on the line and the tile; Nothing = "DONE" in the label's dot capitals on the line and the dot tick on
+ * the tile, both in [color]. Sized to the line's text, a little larger on the tile. TalkBack reads "Done".
+ */
+@Composable
+fun DoneMark(onTile: Boolean, color: androidx.compose.ui.graphics.Color = M.text) {
+    val tag = Modifier.testTag("habit-done").clearAndSetSemantics { contentDescription = "Done" }
+    if (Looks.nothing && !onTile) { Text("DONE", style = T.src.copy(fontSize = ST.step.fontSize), color = color, maxLines = 1, modifier = tag); return }
+    val side = with(LocalDensity.current) { (if (onTile) T.who.fontSize * 1.4f else ST.step.fontSize * 1.3f).toDp() }
+    val accent = M.orange
+    Canvas(tag.size(side)) {
+        if (Looks.nothing) {
+            // N1: seven dots on a 7 × 7 grid, radius 0.42 of the step.
+            val g = size.width / 7
+            for ((x, y) in DOT_TICK) drawCircle(color, g * .42f, Offset((x + .5f) * g, (y + .5f) * g))
+        } else {
+            // M1: the polygon in a 40-unit box, centred on its own bounds (x −18…22, y −18…16).
+            val k = size.width / 40
+            val path = Path().apply {
+                CUT_TICK.forEachIndexed { i, (x, y) -> val px = (x - 2 + 20) * k; val py = (y + 1 + 20) * k; if (i == 0) moveTo(px, py) else lineTo(px, py) }
+                close()
+            }
+            drawPath(path, accent)
+        }
+    }
+}
+
+private val CUT_TICK = listOf(-18f to 2f, -10f to -6f, -3f to 2f, 14f to -18f, 22f to -10f, -3f to 16f)
+private val DOT_TICK = listOf(0 to 3, 1 to 4, 2 to 5, 3 to 4, 4 to 3, 5 to 2, 6 to 1)

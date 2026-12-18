@@ -53,7 +53,9 @@ internal class VoiceWork(private val scope: CoroutineScope, private val agent: (
             approve = { id, expected, revision -> agent().approveSpoken(id, expected, revision) },
             carried = if (active) prev!!.unanswered else emptyMap(), carriedThreads = if (active) prev!!.threadList else emptyMap(),
             // What still waited to be said or answered goes back to the front: questions asked again, readbacks read again (never their approval).
-            carriedFloor = if (active) prev!!.floorCarry else emptyList(), clock = now).also { desk = it }
+            carriedFloor = if (active) prev!!.floorCarry else emptyList(), clock = now,
+            // A spoken stop is Home's dismissal: the same cancellation, the session archived, drafts kept.
+            stopWork = { agent().dismiss(it).await() }).also { desk = it }
     }
 
     /** The Agent's onSettled with the voice joined to it. A throw on one side never keeps the other from hearing. */

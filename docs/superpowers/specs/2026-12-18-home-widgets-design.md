@@ -57,7 +57,7 @@ Accepted limits (v1): **playback proves playback, not the habit** (a short clip 
 
 - **Swipe** (as the next-up tile and task lines): hides that widget **until its next window** (habit: tomorrow; next-up: that event, unchanged).
 - **Long press** (as shortcuts): Rename, Change size, Mark done (habit, when not done), Remove.
-- **Settings → Widgets**: every widget with an on/off switch (off = kept, never shows) and Remove there too, so nothing removed by accident is lost without a way back. Next-up is listed (its switch replaces nothing today; off = no tile).
+- **Settings → Widgets**: one row on Settings opens a list: every widget with an on/off switch (off = kept, never shows); swipe a habit's row to remove it. Next-up has no remove. Next-up is listed (its switch replaces nothing today; off = no tile).
 
 ## 6. Making a widget
 

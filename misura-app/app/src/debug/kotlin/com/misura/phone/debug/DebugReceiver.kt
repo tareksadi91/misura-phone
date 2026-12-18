@@ -34,6 +34,8 @@ import kotlinx.coroutines.launch
  * `trace` [+ `session`, `clear`=yes]: writes the run trace (metadata only) to files/trace-export.jsonl, or deletes that copy.
  * `widget` + `json` (a habit description, spec §6) [+ `id`, default `habit1`]: adds or replaces that habit (state kept); `widget` + `remove` = id
  *   removes one; `widget` alone lists ids. Phase 1 of Home widgets (18 Dec): how the first habits are made; release builds have no receiver.
+ * `media`: for each active media session (through the listener's access) logs the package, whether it has a duration (and its ms), whether it
+ *   has a media id (and a short hash of it), a short hash of (title, duration), the playback state and position. Never a title (habit done rule check, 18 Dec).
  * `reset`: closes every open expectation and cancels every unfinished task that can be cancelled (manual testing).
  */
 class DebugReceiver : BroadcastReceiver() {
@@ -44,6 +46,27 @@ class DebugReceiver : BroadcastReceiver() {
         MisuraGraph.scope.launch {
             try {
                 when (i.getStringExtra("cmd")) {
+                    "media" -> {
+                        fun h(v: String) = java.security.MessageDigest.getInstance("SHA-256").digest(v.toByteArray()).joinToString("") { "%02x".format(it) }.take(8)
+                        val m = ctx.getSystemService(android.media.session.MediaSessionManager::class.java)
+                        val sessions = runCatching { m.getActiveSessions(android.content.ComponentName(ctx, com.misura.phone.notify.MisuraListener::class.java)) }
+                        val lines = sessions.getOrNull()?.map { c ->
+                            val md = c.metadata
+                            val dur = md?.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION)?.takeIf { it > 0 }
+                            val id = md?.getString(android.media.MediaMetadata.METADATA_KEY_MEDIA_ID)?.takeIf { it.isNotEmpty() }
+                            val title = md?.getString(android.media.MediaMetadata.METADATA_KEY_TITLE) ?: md?.description?.title?.toString()
+                            val st = c.playbackState
+                            "pkg=${c.packageName} duration=${if (dur != null) "y $dur" else "n"} mediaId=${if (id != null) "y ${h(id)}" else "n"} " +
+                                "titleDur=${if (title != null) h("$title|${dur ?: 0}") else "none"} state=${st?.state ?: "none"} position=${st?.position ?: -1}"
+                        }
+                        val said = when {
+                            sessions.isFailure -> "media: no access (${sessions.exceptionOrNull()?.javaClass?.simpleName})"
+                            lines.isNullOrEmpty() -> "media: no active sessions"
+                            else -> "media: " + lines.joinToString(" | ")
+                        }
+                        lines?.forEach { android.util.Log.i("MisuraMedia", it) } ?: android.util.Log.i("MisuraMedia", said)
+                        pending.resultData = said
+                    }
                     "widget" -> {
                         val w = MisuraGraph.widgets
                         val json = i.getStringExtra("json"); val remove = i.getStringExtra("remove")

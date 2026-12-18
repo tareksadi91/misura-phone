@@ -326,8 +326,12 @@ class VoiceDesk(
     private fun answered(item: String) {
         val keys = heard.keys.toList(); val upTo = keys.indexOf(item).takeIf { it >= 0 } ?: return
         val done = keys.subList(0, upTo + 1).filter { batch?.said?.contains(it) != true }
-        claimed += done.filter { it in open }; open -= done.toSet(); heard.keys.removeAll(done.toSet()); done.forEach { sent.remove(it); startOf.remove(it) }
-        onStep("answered by talking: ${done.size} items")
+        retire(done); onStep("answered by talking: ${done.size} items")
+    }
+
+    /** These items' words are spoken for: background from here, a late transcript of them too. */
+    private fun retire(ids: Collection<String>) {
+        claimed += ids.filter { it in open }; open -= ids.toSet(); heard.keys.removeAll(ids.toSet()); ids.forEach { sent.remove(it); startOf.remove(it) }
     }
 
     /** The words of these items only, in the order heard. */
@@ -395,7 +399,8 @@ class VoiceDesk(
         val gone = stops.mapNotNull { it.thread }.toSet()
         val cs = (b.calls - stops.toSet()).map { if (it is VoiceEvent.HandOver && it.thread in gone) it.copy(thread = null) else it }
         val head = floor.firstOrNull()
-        val target = start?.front?.takeIf { it === head && cs.isNotEmpty() }
+        // A breath that stops work answers no question: its other words are their own requests (Codex re-check: the replacement went to "Walk or bike?").
+        val target = start?.front?.takeIf { it === head && cs.isNotEmpty() && stops.isEmpty() }
         onStep("owner turn: " + (target?.let { "${it.kind.name.lowercase()} thread ${threadOf(it.session) ?: "?"}" } ?: "none") + ", ${b.calls.size} calls")
         when (target?.kind) {
             FloorKind.READBACK -> toReadback(target, cs, start, text, lastWords)
@@ -483,6 +488,12 @@ class VoiceDesk(
         onStep("stop thread $n")
         pending.remove(id)?.let { reply(it, STOPPED_BEFORE) }; calls = pending.size
         owed -= id; continuing.remove(id); stopped += id
+        // Words for this thread still waiting for their transcript would reopen it once they come (Codex re-check): they are settled now.
+        batch?.let { b ->
+            val (dead, keep) = b.calls.partition { it is VoiceEvent.HandOver && it.thread == n }
+            dead.forEach { reply(id(it), STOPPED_BEFORE) }
+            if (dead.isNotEmpty()) batch = if (keep.isEmpty()) { retire(b.said); null } else Batch(keep, b.said, b.item)
+        }
         // A call already answered (a question or readback said) is never answered twice (Codex P3).
         floor.filter { it.session == id }.forEach { i -> floor.remove(i); if (i.given == 0) i.call?.let { reply(it, STOPPED_BEFORE) } }
         scope.launch { runCatching { stopWork(id) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; onStep("stop failed ${it.javaClass.simpleName}") } }

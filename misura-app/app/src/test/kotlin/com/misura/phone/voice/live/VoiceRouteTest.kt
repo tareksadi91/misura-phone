@@ -257,6 +257,33 @@ class VoiceRouteTest {
         r.results().count { it.first == "c1" } shouldBe 1; r.results().last() shouldBe ("s1" to com.misura.core.voice.VoiceDesk.STOPPED)
         r.link.close(); advanceUntilIdle()
     }
+    /** Codex re-check: a correction to thread 1 still waiting for its transcript never reopens thread 1 once it is stopped. */
+    @Test fun aLateCorrectionToAStoppedThreadDoesNotReopenIt() = runTest {
+        val r = Rig(this)
+        val gate = CompletableDeferred<Unit>().also { r.hold = it }
+        r.heard("search for flights"); r.call("c1"); runCurrent()
+        val first = r.store.s.keys.single()
+        r.link.message("""{"type":"input_audio_buffer.committed","item_id":"n"}"""); r.link.message("""{"type":"response.created"}"""); r.call("c2", thread = 1); runCurrent()
+        r.heard("stop the flights"); r.link.message("""{"type":"response.created"}"""); r.breath(Triple("stop_work", "s1", "{\"thread\":1}")); runCurrent()
+        r.link.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"n","transcript":"only nonstop"}"""); runCurrent()
+        r.store.s[first]!!.dismissedAt shouldBe 0L; r.store.s.size shouldBe 1
+        r.ownerWords(first).none { "nonstop" in it } shouldBe true
+        r.results().toMap()["c2"] shouldBe com.misura.core.voice.VoiceDesk.STOPPED_BEFORE
+        gate.complete(Unit); r.link.close(); advanceUntilIdle()
+    }
+    /** Codex re-check: with a question waiting on another thread, "cancel X and do Y instead" starts Y as its own; the question still waits. */
+    @Test fun aReplacementNeverAnswersAnotherThreadsQuestion() = runTest {
+        val r = Rig(this, says("Walk or bike?"), says("Trains found."))
+        val gate = CompletableDeferred<Unit>().also { r.hold = it }
+        r.heard("search for flights"); r.call("c1"); runCurrent()
+        r.heard("navigate to the station"); r.call("c2"); runCurrent()
+        val nav = r.store.s.keys.last(); r.results() shouldBe listOf("c2" to "Walk or bike?")
+        r.link.message("""{"type":"input_audio_buffer.speech_started","item_id":"x"}""")
+        r.heard("x"); r.link.message("""{"type":"response.created"}""")
+        r.breath(Triple("stop_work", "s1", "{\"thread\":1}"), Triple("do_work", "c3", "{\"words\":\"find trains instead\"}")); runCurrent()
+        r.ownerWords(nav) shouldBe listOf("navigate to the station"); r.store.s.size shouldBe 3
+        gate.complete(Unit); r.link.close(); advanceUntilIdle()
+    }
     /** The voice's calls of one response (one breath): (call id, thread, words). */
     private fun Rig.calls(vararg cs: Triple<String, Int?, String?>) = link.message(buildJsonObject { put("type", "response.done"); putJsonObject("response") { put("status", "completed"); putJsonArray("output") {
         cs.forEach { (id, thread, words) -> addJsonObject { put("type", "function_call"); put("name", "do_work"); put("call_id", id)

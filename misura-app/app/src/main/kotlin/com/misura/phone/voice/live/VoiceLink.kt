@@ -74,10 +74,11 @@ internal class VoiceLink(
         is VoiceEvent.Said -> mark("said ${e.text.length} chars")
         is VoiceEvent.SpeechDone -> mark("speech done")
         is VoiceEvent.HandOver -> mark("hand-over call words=${if (e.words == null) "transcript" else "model"}")
-        is VoiceEvent.Calls -> e.calls.forEach { timing(it) }
+        is VoiceEvent.Calls -> if (e.calls.isEmpty()) mark("answered by talking") else e.calls.forEach { timing(it) }
         is VoiceEvent.Begun -> Unit
         is VoiceEvent.Cancelled -> mark("cancelled ${e.callIds.size}")
         is VoiceEvent.Answer -> mark("answer")
+        is VoiceEvent.Stop -> mark("stop")
         is VoiceEvent.Failed -> mark("failed")
         is VoiceEvent.Status -> mark(e.what)
         // Every speech start is an Interrupted here; only a real cut is news, and that one logs "talked over" below (Codex P3).

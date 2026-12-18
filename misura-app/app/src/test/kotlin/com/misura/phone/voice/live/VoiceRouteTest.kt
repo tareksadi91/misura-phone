@@ -158,6 +158,26 @@ class VoiceRouteTest {
         r.ownerWords(r.store.s.keys.single()) shouldBe listOf("play my playlist")
         r.link.close(); advanceUntilIdle()
     }
+    /** Codex P2: a reply cut short (the owner talked on) answered nothing: its words still go over with the correction. */
+    @Test fun wordsOfAReplyCutShortStillGoOver() = runTest {
+        val r = Rig(this, calls("look"), says("Route by bike."))
+        r.heard("navigate to the station"); r.link.message("""{"type":"response.created"}""")
+        r.link.message("""{"type":"response.done","response":{"status":"cancelled","status_details":{"reason":"turn_detected"},"output":[]}}""")
+        r.heard("by bike"); r.link.message("""{"type":"response.created"}"""); r.call("c1"); advanceUntilIdle()
+        r.ownerWords(r.store.s.keys.single()) shouldBe listOf("navigate to the station by bike")
+        r.link.close(); advanceUntilIdle()
+    }
+    /** The transcript of words answered by talking may come after the reply: it is background too. */
+    @Test fun aLateTranscriptOfWordsAnsweredByTalkingStaysBackground() = runTest {
+        val r = Rig(this, calls("look"), says("Playing."))
+        r.link.message("""{"type":"input_audio_buffer.speech_started","item_id":"a"}"""); r.link.message("""{"type":"input_audio_buffer.speech_stopped"}""")
+        r.link.message("""{"type":"input_audio_buffer.committed","item_id":"a"}"""); r.link.message("""{"type":"response.created"}""")
+        r.link.message("""{"type":"response.done","response":{"status":"completed","output":[]}}""")
+        r.link.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"a","transcript":"thanks"}""")
+        r.heard("play my playlist"); r.link.message("""{"type":"response.created"}"""); r.call("c1"); advanceUntilIdle()
+        r.ownerWords(r.store.s.keys.single()) shouldBe listOf("play my playlist")
+        r.link.close(); advanceUntilIdle()
+    }
     /** The same log: answered words, then a turn with no words, then a hand-over: nothing starts, the voice asks again. */
     @Test fun aHandOverAfterWordsAnsweredByTalkingAndAnEmptyTurnAsksAgain() = runTest {
         val r = Rig(this)
@@ -166,6 +186,43 @@ class VoiceRouteTest {
         r.link.message("""{"type":"response.created"}"""); r.call("c1"); advanceUntilIdle()
         r.store.s.size shouldBe 0; r.results() shouldBe listOf("c1" to com.misura.core.voice.VoiceDesk.NO_WORDS)
         r.link.close(); advanceUntilIdle()
+    }
+    /** One breath of calls, raw: (name, call id, arguments). */
+    private fun Rig.breath(vararg cs: Triple<String, String, String>) = link.message(buildJsonObject { put("type", "response.done"); putJsonObject("response") { put("status", "completed"); putJsonArray("output") {
+        cs.forEach { (name, id, args) -> addJsonObject { put("type", "function_call"); put("name", name); put("call_id", id); put("arguments", args) } } } } }.toString())
+    /** Pocket call 18 Dec: a search ran for minutes and nothing could withdraw it. "Cancel that, play my playlist instead" stops it first. */
+    @Test fun anExplicitStopEndsTheRunningWorkAndTheReplacementStarts() = runTest {
+        val r = Rig(this, says("Playing."))
+        r.hold = CompletableDeferred()
+        r.heard("search for flights"); r.call("c1"); runCurrent()
+        val first = r.store.s.keys.single(); r.store.s[first]!!.status shouldBe SessionStatus.THINKING
+        r.heard("cancel that, play my playlist instead")
+        r.breath(Triple("stop_work", "s1", "{\"thread\":1}"), Triple("do_work", "c2", "{\"words\":\"play my playlist instead\"}")); runCurrent()
+        r.store.s[first]!!.dismissedAt shouldBe 0L; r.store.s[first]!!.status shouldBe SessionStatus.IDLE
+        r.results() shouldBe listOf("c1" to com.misura.core.voice.VoiceDesk.STOPPED_BEFORE, "s1" to com.misura.core.voice.VoiceDesk.STOPPED, "c2" to "Playing.")
+        r.ownerWords(r.store.s.keys.last()) shouldBe listOf("play my playlist instead")
+        r.link.close(); advanceUntilIdle()
+    }
+    /** A stop that names no thread asks which, and stops nothing. */
+    @Test fun aStopWithoutAThreadAsksWhichAndStopsNothing() = runTest {
+        val r = Rig(this)
+        r.hold = CompletableDeferred()
+        r.heard("search for flights"); r.call("c1"); runCurrent()
+        r.heard("stop it"); r.breath(Triple("stop_work", "s1", "{}")); runCurrent()
+        r.store.s.values.single().dismissedAt shouldBe null
+        r.results().single().first shouldBe "s1"; r.results().single().second shouldStartWith com.misura.core.voice.VoiceDesk.WHICH
+        r.hold?.complete(Unit); r.link.close(); advanceUntilIdle()
+    }
+    /** Stopping one thread leaves the others: their results are still said. */
+    @Test fun stoppingOneThreadLeavesTheOthers() = runTest {
+        val r = Rig(this, says("Seven degrees."))
+        val gate = CompletableDeferred<Unit>().also { r.hold = it }
+        r.heard("search for flights"); r.call("c1"); runCurrent()
+        r.heard("whats the weather"); r.call("c2"); runCurrent()
+        r.heard("stop the flights"); r.breath(Triple("stop_work", "s1", "{\"thread\":1}")); runCurrent()
+        r.results() shouldBe listOf("c2" to "Seven degrees.", "c1" to com.misura.core.voice.VoiceDesk.STOPPED_BEFORE, "s1" to com.misura.core.voice.VoiceDesk.STOPPED)
+        r.store.s.values.count { it.dismissedAt != null } shouldBe 1
+        gate.complete(Unit); r.link.close(); advanceUntilIdle()
     }
     /** The voice's calls of one response (one breath): (call id, thread, words). */
     private fun Rig.calls(vararg cs: Triple<String, Int?, String?>) = link.message(buildJsonObject { put("type", "response.done"); putJsonObject("response") { put("status", "completed"); putJsonArray("output") {

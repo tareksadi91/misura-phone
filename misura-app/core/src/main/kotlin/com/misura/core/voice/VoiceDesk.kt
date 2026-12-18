@@ -36,6 +36,8 @@ sealed interface VoiceEvent {
     data class Failed(val code: String) : VoiceEvent
     /** The voice heard the owner answer and called its answer tool: [send] = yes. [words] = its part of the breath, only when split. */
     data class Answer(val callId: String, val send: Boolean, val words: String? = null) : VoiceEvent
+    /** The voice called stop_work: the owner explicitly asked to stop the work of thread [thread] (null = it could not tell which). */
+    data class Stop(val callId: String, val thread: Int?) : VoiceEvent
     /** Provider state for the timing log only (a response made, done and how, audio committed): never words. The desk ignores it. */
     data class Status(val what: String) : VoiceEvent
 }
@@ -108,6 +110,8 @@ class VoiceDesk(
     private val carriedFloor: List<FloorCarry> = emptyList(),
     /** Wall time, for the one absolute deadline of a waiting question (it survives a reconnect). */
     private val clock: () -> Long = System::currentTimeMillis,
+    /** Stops a session's running work and archives it, as Home's dismissal does ([com.misura.core.agent.Agent.dismiss]); drafts stay. */
+    private val stopWork: suspend (sessionId: String) -> Unit = {},
 ) {
     private val approves get() = sends != null && speaker.answers
     @Volatile private var closed = false
@@ -263,6 +267,7 @@ class VoiceDesk(
             }
             is VoiceEvent.HandOver -> calls(listOf(e), null)
             is VoiceEvent.Answer -> calls(listOf(e), null)
+            is VoiceEvent.Stop -> calls(listOf(e), null)
             is VoiceEvent.Calls -> if (e.calls.isNotEmpty()) calls(e.calls, e.itemId) else e.itemId?.let { answered(it) }
             is VoiceEvent.Said -> transcript.said(e.itemId, e.text)
             is VoiceEvent.Cancelled -> {
@@ -284,13 +289,15 @@ class VoiceDesk(
         return s
     }
 
-    private fun id(c: VoiceEvent) = when (c) { is VoiceEvent.HandOver -> c.callId; is VoiceEvent.Answer -> c.callId; else -> "" }
+    private fun id(c: VoiceEvent) = when (c) { is VoiceEvent.HandOver -> c.callId; is VoiceEvent.Answer -> c.callId; is VoiceEvent.Stop -> c.callId; else -> "" }
+    /** Every call that takes words has its own: the breath was split by the voice. A stop takes no words. */
+    private fun split(cs: List<VoiceEvent>) = cs.all { it is VoiceEvent.Stop || ownWords(it) != null }
     private fun ownWords(c: VoiceEvent) = when (c) { is VoiceEvent.HandOver -> c.words; is VoiceEvent.Answer -> c.words; else -> null }?.trim()?.takeIf { it.isNotEmpty() }
 
     /** One response's calls. They wait for the owner's words when one of them goes on with all of them (a lone call never has its own). */
     private suspend fun calls(list: List<VoiceEvent>, item: String?) {
         val cs = list.map { c -> when (c) { is VoiceEvent.HandOver -> c.copy(words = ownWords(c)); is VoiceEvent.Answer -> c.copy(words = ownWords(c)); else -> c } }
-        val split = cs.all { ownWords(it) != null }
+        val split = split(cs)
         val held = batch
         // Several requests in one breath, each with its own words: together. Otherwise a second response while the first still waits for its
         // words: the words go together with the newer one, and the older calls are merged into it.
@@ -298,7 +305,7 @@ class VoiceDesk(
         // owner's next turn, never part of a correction's words). Without that item (Gemini), every item heard so far, as before.
         val keys = heard.keys.toList()
         val mine = item?.let { keys.indexOf(it) }?.takeIf { it >= 0 }?.let { keys.subList(0, it + 1) } ?: keys
-        val b = if (held != null && !(split && held.calls.all { ownWords(it) != null })) {
+        val b = if (held != null && !(split && split(held.calls))) {
             held.calls.forEach { reply(id(it), MERGED) }; Batch(cs, held.said + mine, item ?: held.item)
         } else Batch((held?.calls.orEmpty()) + cs, held?.said.orEmpty() + mine, item ?: held?.item)
         batch = b; counts()
@@ -322,7 +329,7 @@ class VoiceDesk(
     private fun words(ids: Collection<String>) = heard.filterKeys { it in ids }.values.joinToString(" ") { it.toString().trim() }.trim()
     /** The turn's items. A response that names the item it answers has those; one that doesn't (Gemini, a lone call) also takes words
      *  that come while it waits, as the transcript may come after the call. */
-    private fun turn(b: Batch): Set<String> = if (b.item == null && !b.calls.all { ownWords(it) != null }) b.said + heard.keys else b.said
+    private fun turn(b: Batch): Set<String> = if (b.item == null && !split(b.calls)) b.said + heard.keys else b.said
     /** Every item of the turn is complete and holds words: it can be decided. */
     private fun complete(b: Batch) = turn(b).let { t -> t.none { it in open } && words(t).isNotEmpty() }
 
@@ -362,7 +369,7 @@ class VoiceDesk(
         val start = own?.let { startOf[it] } ?: b.said.mapNotNull { startOf[it] }.maxByOrNull { it.n }
         // Split by the voice: the parts are what was said, so the rest of those items is spoken for, even if their transcript comes later.
         // Only items said before the calls: words begun after them are the owner's next request (Codex re-check).
-        if (b.calls.all { ownWords(it) != null }) {
+        if (split(b.calls)) {
             val mine = heard.keys.filter { it in b.said }
             claimed += mine.filter { it in open }; open -= mine.toSet(); heard.keys.removeAll(mine.toSet())
             onStep("words used: ${mine.size} items, ${mine.count { it in claimed }} still to come")
@@ -377,13 +384,16 @@ class VoiceDesk(
         }
         b.said.forEach { startOf.remove(it) }
         counts()
+        // A stop goes first: "cancel that, play my playlist instead" ends the old work before the new one starts.
+        val stops = b.calls.filterIsInstance<VoiceEvent.Stop>(); stops.forEach { stop(it) }
+        val cs = b.calls - stops.toSet()
         val head = floor.firstOrNull()
-        val target = start?.front?.takeIf { it === head }
+        val target = start?.front?.takeIf { it === head && cs.isNotEmpty() }
         onStep("owner turn: " + (target?.let { "${it.kind.name.lowercase()} thread ${threadOf(it.session) ?: "?"}" } ?: "none") + ", ${b.calls.size} calls")
         when (target?.kind) {
-            FloorKind.READBACK -> toReadback(target, b.calls, start, text, lastWords)
-            FloorKind.QUESTION -> toQuestion(target, b.calls, text)
-            else -> for (c in b.calls) when (c) {
+            FloorKind.READBACK -> toReadback(target, cs, start, text, lastWords)
+            FloorKind.QUESTION -> toQuestion(target, cs, text)
+            else -> for (c in cs) when (c) {
                 // A yes the voice made up with nothing said since the readback was given: read it again (never a send).
                 is VoiceEvent.Answer -> if (start == null && head?.kind == FloorKind.READBACK && head.spoken) answerReadback(head, c.callId, c.send, first = false)
                     else { onStep("answer with nothing asked"); reply(c.callId, NOTHING_ASKED) }
@@ -453,6 +463,22 @@ class VoiceDesk(
             val line = if (!claimed) NOTHING_ASKED else runCatching { sends!!.outcome(item.msgs) }.getOrDefault(NOT_CONFIRMED)
             work.trySend { sending -= item.msgs.map { it.taskId }.toSet(); sendingIn -= item.session; if (send && line == SENT) continuing[item.session] = null; onStep("spoken outcome"); reply(call, line); look() }
         }
+    }
+
+    /**
+     * The owner asked to stop a thread's work: its waiting call and anything it still had to say are settled at once, and its session is
+     * stopped and archived the way Home's dismissal does it (drafts stay, history stays). Only on an explicit request (the voice's
+     * stop_work); an unclear one asks which. Never claims undoing: what already went out stays done.
+     */
+    private fun stop(c: VoiceEvent.Stop) {
+        val n = c.thread; val id = n?.let { threads[it]?.first }
+        if (id == null) { onStep("stop: which thread?"); reply(c.callId, WHICH + threads.entries.joinToString("; ") { (k, t) -> "$k: \"${t.second}\"" } + "."); return }
+        onStep("stop thread $n")
+        pending.remove(id)?.let { reply(it, STOPPED_BEFORE) }; calls = pending.size
+        owed -= id; continuing.remove(id)
+        floor.filter { it.session == id }.forEach { i -> floor.remove(i); i.call?.let { reply(it, STOPPED_BEFORE) } }
+        scope.launch { runCatching { stopWork(id) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; onStep("stop failed ${it.javaClass.simpleName}") } }
+        reply(c.callId, STOPPED)
     }
 
     private suspend fun handOver(call: String, thread: Int?, text: String) {
@@ -633,6 +659,12 @@ class VoiceDesk(
         const val MERGED = "Taken together with the newer request; say nothing about it."
         const val NO_WORDS = "Nothing was understood. Ask them to say it again."
         const val FAILED = "That could not be handed over. Say so."
+        /** The stop's own answer. Stopping keeps what was already done (a sent message, a started song): never say it was undone. */
+        const val STOPPED = "Stopped that work. Anything it had already done stays done. Say so in a few words."
+        /** The stopped thread's own waiting call. */
+        const val STOPPED_BEFORE = "The owner stopped this; say nothing about it."
+        /** A stop that names no thread this call knows: ask which, never guess. */
+        const val WHICH = "It is not clear which request to stop. Ask which one. The requests of this call: "
         const val TAKEN_OVER = "They went on with this on the phone; the answer is there."
         private const val SETTLE_MS = 5_000L
         private const val TALK_MAX_MS = 30_000L

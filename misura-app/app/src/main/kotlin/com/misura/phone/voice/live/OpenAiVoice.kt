@@ -58,6 +58,9 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
                 put("type", "function"); put("name", DO_WORK); put("description", DO_WORK_IS)
                 putJsonObject("parameters") { put("type", "object"); putJsonObject("properties") { putJsonObject(THREAD) { put("type", "integer"); put("description", THREAD_IS) }; putJsonObject(WORDS) { put("type", "string"); put("description", WORDS_IS) } } }
             }; addJsonObject {
+                put("type", "function"); put("name", STOP_WORK); put("description", STOP_WORK_IS)
+                putJsonObject("parameters") { put("type", "object"); putJsonObject("properties") { putJsonObject(THREAD) { put("type", "integer"); put("description", STOP_THREAD_IS) } } }
+            }; addJsonObject {
                 put("type", "function"); put("name", ANSWER); put("description", ANSWER_IS)
                 putJsonObject("parameters") { put("type", "object"); putJsonObject("properties") { putJsonObject("send") { put("type", "boolean") }; putJsonObject(WORDS) { put("type", "string"); put("description", ANSWER_WORDS_IS) } }
                     putJsonArray("required") { add("send") } }
@@ -116,8 +119,8 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
                 // A response cut short is not an answer to what the owner said last. All calls of one response are one breath: one event.
                 // A whole one with no call that answers the owner's item still goes out: the voice answered it by talking (18 Dec).
                 listOfNotNull(calls.mapNotNull { c -> val id = c.str("call_id") ?: return@mapNotNull null
-                    when (c.str("name")) { DO_WORK -> handOver(id, c.str("arguments")); ANSWER -> sendArg(c.str("arguments"))?.let { VoiceEvent.Answer(id, it, wordsArg(c.str("arguments"))) }; else -> null }
-                }.wordsOnlyWhenSplit().takeIf { it.isNotEmpty() || answering != null }?.let { VoiceEvent.Calls(it, answering) }).also { answering = null } + listOfNotNull(VoiceEvent.SpeechDone.takeIf { whole }) +
+                    when (c.str("name")) { DO_WORK -> handOver(id, c.str("arguments")); STOP_WORK -> VoiceEvent.Stop(id, threadArg(c.str("arguments"))); ANSWER -> sendArg(c.str("arguments"))?.let { VoiceEvent.Answer(id, it, wordsArg(c.str("arguments"))) }; else -> null }
+                }.wordsOnlyWhenSplit().takeIf { it.isNotEmpty() || whole && answering != null }?.let { VoiceEvent.Calls(it, answering) }).also { answering = null } + listOfNotNull(VoiceEvent.SpeechDone.takeIf { whole }) +
                     // Word-free: how the response ended (a cancelled one drops its tool calls), and what it held.
                     VoiceEvent.Status("response done ${r?.str("status")}" + (r?.obj("status_details")?.let { d -> " " + (d.str("reason") ?: d.obj("error")?.str("code")).orEmpty() }?.trimEnd().orEmpty()) +
                         " calls=${r?.arr("output").orEmpty().count { (it as? JsonObject)?.str("type") == "function_call" }}")
@@ -135,6 +138,7 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
         val o = runCatching { voiceJson.parseToJsonElement(args!!) as JsonObject }.getOrNull()
         return VoiceEvent.HandOver(id, (o?.get(THREAD) as? JsonPrimitive)?.content?.toDoubleOrNull()?.toInt(), o?.str(WORDS))
     }
+    private fun threadArg(args: String?): Int? = runCatching { ((voiceJson.parseToJsonElement(args!!) as JsonObject)[THREAD] as JsonPrimitive).content.toDoubleOrNull()?.toInt() }.getOrNull()
     /** {"send": true|false}; anything else is no answer. */
     private fun sendArg(args: String?): Boolean? = boolArg(args, "send")
     private fun wordsArg(args: String?): String? = runCatching { (voiceJson.parseToJsonElement(args!!) as JsonObject).str(WORDS) }.getOrNull()

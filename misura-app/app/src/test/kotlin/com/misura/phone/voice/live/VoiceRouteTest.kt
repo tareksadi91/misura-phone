@@ -284,6 +284,19 @@ class VoiceRouteTest {
         r.ownerWords(nav) shouldBe listOf("navigate to the station"); r.store.s.size shouldBe 3
         gate.complete(Unit); r.link.close(); advanceUntilIdle()
     }
+    /** Codex re-check: two calls held for their words, the first settled by a stop, the transcript failing: the other still gets its answer. */
+    @Test fun aHeldCallStillGetsItsAnswerWhenAStopTookTheFirstOfItsBreath() = runTest {
+        val r = Rig(this)
+        val gate = CompletableDeferred<Unit>().also { r.hold = it }
+        r.heard("search for flights"); r.call("c1"); runCurrent()
+        r.link.message("""{"type":"input_audio_buffer.committed","item_id":"w"}"""); r.link.message("""{"type":"response.created"}""")
+        r.breath(Triple("do_work", "c2", "{\"thread\":1}"), Triple("do_work", "c3", "{}")); runCurrent()
+        r.heard("stop the flights"); r.link.message("""{"type":"response.created"}"""); r.breath(Triple("stop_work", "s1", "{\"thread\":1}")); runCurrent()
+        r.link.message("""{"type":"conversation.item.input_audio_transcription.failed","item_id":"w"}"""); runCurrent()
+        advanceTimeBy(3_100); runCurrent()
+        r.results().toMap()["c3"] shouldBe com.misura.core.voice.VoiceDesk.NO_WORDS
+        gate.complete(Unit); r.link.close(); advanceUntilIdle()
+    }
     /** The voice's calls of one response (one breath): (call id, thread, words). */
     private fun Rig.calls(vararg cs: Triple<String, Int?, String?>) = link.message(buildJsonObject { put("type", "response.done"); putJsonObject("response") { put("status", "completed"); putJsonArray("output") {
         cs.forEach { (id, thread, words) -> addJsonObject { put("type", "function_call"); put("name", "do_work"); put("call_id", id)

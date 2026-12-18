@@ -315,7 +315,8 @@ class VoiceDesk(
         } else Batch((held?.calls.orEmpty()) + cs, held?.said.orEmpty() + mine, item ?: held?.item)
         batch = b; counts()
         if (split || complete(b)) release()
-        else { val first = id(cs.first()); scope.launch { delay(holdMs); work.trySend { if (batch?.calls?.any { id(it) == first } == true) release() } } }
+        // Any of these calls still held when the wait is up (a stop may have taken the first of them, Codex re-check).
+        else { val ids = cs.map { id(it) }.toSet(); scope.launch { delay(holdMs); work.trySend { if (batch?.calls?.any { id(it) in ids } == true) release() } } }
     }
 
     /**

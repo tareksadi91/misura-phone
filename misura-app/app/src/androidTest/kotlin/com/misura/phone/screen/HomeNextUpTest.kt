@@ -338,4 +338,89 @@ class HomeNextUpTest {
         count(tileTitle) shouldBe 0
         rule.onAllNodes(hasText("Next · train")).assertCountEquals(0)
     }
+
+    // ---- trip facts (16 Dec): their own full-width line under the title, both looks ----
+    private fun factsTile(look: com.misura.phone.cards.Look, onTheWay: Boolean) {
+        val begin0 = if (onTheWay) -20L else 60L
+        val id = addEvent("ICE 1234 to Hamburg Hbf", begin0, minutes = 240, location = "Berlin Hbf")
+        val ev = NextUpCalendar(ctx).events(System.currentTimeMillis()).single { it.id == id }
+        val begin = ev.begin
+        val facts = com.misura.phone.store.RoomTripFactStore(db)
+        kotlinx.coroutines.runBlocking {
+            facts.merge(com.misura.core.nextup.tripKey(id, begin), ev, mapOf(com.misura.core.nextup.TripField.PLATFORM to "8",
+                com.misura.core.nextup.TripField.SECTION to "B", com.misura.core.nextup.TripField.COACH to "12", com.misura.core.nextup.TripField.SEAT to "45",
+                com.misura.core.nextup.TripField.ARRIVAL_DELAY to "5"), 0)
+        }
+        com.misura.phone.cards.Looks.use(look)
+        try {
+            val o = Opens { true }
+            rule.setContent { HomeScreen(agent(), sessions, null, null, shortcutStore = store, openTarget = o.open, nextUpCalendar = NextUpCalendar(ctx),
+                installedApps = { setOf(db_pkg) }, openEvent = {}, nextUpHidden = NextUpHidden(ctx), tripFacts = facts) }
+            val line = if (onTheWay) "Coach 12 · Seat 45" else "Platform 8 · B · Coach 12 · Seat 45"
+            waitFor(hasText(line) and hasTestTag("tile-facts"))
+            val title = bounds(tileTitle); val f = bounds(hasTestTag("tile-facts")); val button = bounds(hasText("Open trip"))
+            check(f.top >= title.bottom && f.bottom <= button.top) { "facts $f not between title $title and button $button" }
+            // Full width: the line may run past where the button starts; it never sits beside the button.
+            check(f.left == title.left) { "facts $f not aligned with title $title" }
+            val detail = rule.onAllNodes(hasTestTag("tile-detail")).fetchSemanticsNodes().single().config[SemanticsProperties.Text].joinToString()
+            if (onTheWay) check(detail.contains("(+5)")) { "delay lost: $detail" } else check(detail.startsWith("+5 min")) { "delay lost: $detail" }
+        } finally { com.misura.phone.cards.Looks.use(com.misura.phone.cards.Look.MISURA) }
+    }
+
+    @Test fun tripFactsLineMisuraBefore() = factsTile(com.misura.phone.cards.Look.MISURA, onTheWay = false)
+    @Test fun tripFactsLineMisuraOnTheWay() = factsTile(com.misura.phone.cards.Look.MISURA, onTheWay = true)
+    @Test fun tripFactsLineNothingBefore() = factsTile(com.misura.phone.cards.Look.NOTHING, onTheWay = false)
+    @Test fun tripFactsLineNothingOnTheWay() = factsTile(com.misura.phone.cards.Look.NOTHING, onTheWay = true)
+
+    private fun trainWithFacts(inMinutes: Long = 60): Pair<com.misura.phone.store.RoomTripFactStore, com.misura.core.nextup.CalEvent> {
+        val id = addEvent("ICE 1234 to Hamburg Hbf", inMinutes, minutes = 240, location = "Berlin Hbf")
+        return com.misura.phone.store.RoomTripFactStore(db) to NextUpCalendar(ctx).events(System.currentTimeMillis()).single { it.id == id }
+    }
+    private val com.misura.core.nextup.CalEvent.key get() = com.misura.core.nextup.tripKey(id, begin)
+    private val fourFacts = mapOf(com.misura.core.nextup.TripField.PLATFORM to "8", com.misura.core.nextup.TripField.SECTION to "B",
+        com.misura.core.nextup.TripField.COACH to "12", com.misura.core.nextup.TripField.SEAT to "45")
+
+    /** Codex: a fact kept while Home is already on screen shows at once (the store's change signal), not at the next minute. */
+    @Test fun aFactKeptWhileHomeIsOpenShowsAtOnce() {
+        val (facts, trip) = trainWithFacts()
+        val o = Opens { true }
+        rule.setContent { HomeScreen(agent(), sessions, null, null, shortcutStore = store, openTarget = o.open, nextUpCalendar = NextUpCalendar(ctx),
+            installedApps = { setOf(db_pkg) }, openEvent = {}, nextUpHidden = NextUpHidden(ctx), tripFacts = facts) }
+        waitFor(tileTitle); settle()
+        count(hasTestTag("tile-facts")) shouldBe 0
+        kotlinx.coroutines.runBlocking { facts.merge(trip.key, trip, fourFacts, System.currentTimeMillis()) }
+        waitFor(hasText("Platform 8 · B · Coach 12 · Seat 45"), ms = 5_000)
+        kotlinx.coroutines.runBlocking { facts.merge(trip.key, trip, mapOf(com.misura.core.nextup.TripField.ARRIVAL_DELAY to "7"), System.currentTimeMillis()) }
+        waitFor(hasText("+7 min", substring = true), ms = 5_000)
+    }
+
+    /** Codex P3: the facts line gives way first. At every height the tile shows exactly where it shows without facts; the line only when it fits too. */
+    @Test fun factsNeverDecideWhetherTheTileShows() {
+        keep("One"); keep("Two"); keep("Three")
+        val (facts, trip) = trainWithFacts()
+        kotlinx.coroutines.runBlocking { facts.merge(trip.key, trip, fourFacts, 0) }
+        var h by mutableStateOf(800.dp)
+        var withFacts by mutableStateOf(false)
+        val o = Opens { true }
+        rule.setContent {
+            val d = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(d.density, 1.3f)) {
+                Box(Modifier.fillMaxWidth().height(h)) { HomeScreen(agent(), sessions, null, null, shortcutStore = store, openTarget = o.open,
+                    nextUpCalendar = NextUpCalendar(ctx), installedApps = { setOf(db_pkg) }, openEvent = {}, nextUpHidden = NextUpHidden(ctx),
+                    tripFacts = if (withFacts) facts else null) }
+            }
+        }
+        waitFor(tileTitle)
+        val heights = (800 downTo 300 step 10).map { it.dp }
+        val base = heights.associateWith { d -> withFacts = false; h = d; settle(); count(tileTitle) > 0 }
+        var lineShown = 0; var lineGaveWay = 0
+        for (d in heights) {
+            withFacts = true; h = d; settle()
+            val tile = count(tileTitle) > 0
+            check(tile == base.getValue(d)) { "at $d the tile is ${if (tile) "shown" else "gone"} with facts, ${if (base.getValue(d)) "shown" else "gone"} without" }
+            if (tile) { if (count(hasTestTag("tile-facts")) > 0) lineShown++ else lineGaveWay++ }
+        }
+        check(lineShown > 0 && lineGaveWay > 0) { "facts line shown at $lineShown heights, gave way at $lineGaveWay: the sweep proves nothing" }
+    }
 }
+

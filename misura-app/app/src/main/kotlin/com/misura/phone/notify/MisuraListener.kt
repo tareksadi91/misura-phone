@@ -13,15 +13,24 @@ class MisuraListener : NotificationListenerService() {
         runCatching { ProbeLog.clean(this) }
         // While the system holds this binding, a foreground service start is allowed; after boot it is the reliable moment.
         if (com.misura.phone.sleep.SleepMode.get(this) != com.misura.phone.sleep.Variant.OFF) com.misura.phone.work.WorkingService.ensure(this)
+        // What is already in the shade when the listener (re)connects, after an update or a restart mid-trip, goes through the same checks
+        // to [onShown] (trip facts), never to the inbox router: those were routed when they were posted.
+        onShown?.let { shown -> runCatching { activeNotifications.toList() }.getOrDefault(emptyList()).forEach { sbn -> capture(sbn)?.let { shown(sbn, it) } } }
     }
     override fun onListenerDisconnected() { if (instance === this) instance = null }
     override fun onDestroy() { if (instance === this) instance = null; super.onDestroy() }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        if (sbn.packageName == packageName || !access.allows(sbn.packageName) || !AppAccess.allows(sbn.packageName)) return
-        val c = runCatching { extract(sbn) }.getOrNull() ?: return
+        val c = capture(sbn) ?: return
         runCatching { ProbeLog.append(this, sbn.packageName, c) }
         onCaptured?.invoke(sbn, c)
+        onShown?.invoke(sbn, c)
+    }
+
+    /** The notification as read, or null when its package is Misura, blocked here or protected from the agent. */
+    private fun capture(sbn: StatusBarNotification): Captured? {
+        if (sbn.packageName == packageName || !access.allows(sbn.packageName) || !AppAccess.allows(sbn.packageName)) return null
+        return runCatching { extract(sbn) }.getOrNull()
     }
 
     fun chatsAll(): List<Chat> = liveChats().flatMap { (pkg, captures) ->
@@ -43,5 +52,7 @@ class MisuraListener : NotificationListenerService() {
         @Volatile var instance: MisuraListener? = null
         /** Set by the app graph (Task 7/10) to feed the router. */
         @Volatile var onCaptured: ((StatusBarNotification, Captured) -> Unit)? = null
+        /** Every notification that is in the shade: each new post, and on connect the ones already there (trip facts). */
+        @Volatile var onShown: ((StatusBarNotification, Captured) -> Unit)? = null
     }
 }

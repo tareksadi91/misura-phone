@@ -24,13 +24,15 @@ data class NextUp(
     val eventId: Long, val begin: Long, val kind: NextKind, val onTheWay: Boolean,
     val label: String, val title: String, val detail: String, val progress: Float?,
     val action: String, val open: NextOpen, val fallbackPkg: String?,
+    /** The trip facts line (platform · section · coach · seat, gate · seat); null = none, the tile is as without facts. */
+    val facts: String? = null,
 )
 
 const val LOOK_BACK_MS = 12 * 3_600_000L
 const val LOOK_AHEAD_MS = 24 * 3_600_000L
 
 private const val MIN = 60_000L
-private const val DB_PKG = "de.hafas.android.db"
+internal const val DB_PKG = "de.hafas.android.db"
 private const val BROKEN_END_MS = 30 * MIN
 
 private val TRAIN_PHRASES = listOf("train to ", "zug nach ")
@@ -41,22 +43,12 @@ private val TRAIN_BRAND = Regex("\\b(ICE|TGV|EST)\\s?\\d{1,5}\\b")
 private val FLIGHT_NUMBER = Regex("\\b([A-Z]{2}|[A-Z][0-9]|[0-9][A-Z])\\s?\\d{1,4}\\b")
 private val URL = Regex("https?://[^\\s<>\"]+")
 private val ARROW = Regex("→|->")
-// 13 Dec sample: "ICE 1603: arrival is delayed by 36 min." A German "+36 min" reads the same.
-private val DELAY = Regex("(?:delayed by|\\+)\\s?(\\d{1,3})\\s?min", RegexOption.IGNORE_CASE)
 
 private fun String.startsWithAny(phrases: List<String>) = phrases.firstOrNull { trimStart().startsWith(it, ignoreCase = true) }
 
-private fun trainNumber(e: CalEvent) = TRAIN_NUMBER.find(e.title)?.value ?: TRAIN_NUMBER.find(e.location)?.value
+internal fun trainNumber(e: CalEvent) = TRAIN_NUMBER.find(e.title)?.value ?: TRAIN_NUMBER.find(e.location)?.value
 private fun trainBrand(e: CalEvent) = TRAIN_BRAND.containsMatchIn(e.title) || TRAIN_BRAND.containsMatchIn(e.location)
-/** Minutes late from the rail app's own notes, only from a sentence that names this train's number (spaces ignored); else null: silent, never wrong. */
-internal fun delayMin(number: String?, notes: List<String>): Int? {
-    val n = number?.replace(" ", "") ?: return null
-    // The number and the delay in one sentence: a note may name a connection or another train too (Codex P2).
-    return notes.asSequence().flatMap { it.split('.', '!', '\n').asSequence() }
-        .filter { s -> TRAIN_NUMBER.findAll(s).any { it.value.replace(" ", "") == n } }
-        .firstNotNullOfOrNull { s -> DELAY.find(s)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 } }
-}
-private fun flightNumber(e: CalEvent) = FLIGHT_NUMBER.find(e.title)?.value
+internal fun flightNumber(e: CalEvent) = FLIGHT_NUMBER.find(e.title)?.value
 
 private fun callUrl(e: CalEvent): String? =
     listOf(e.location, e.description).asSequence()
@@ -109,7 +101,9 @@ private fun timeLeft(ms: Long): String {
     return when { h == 0L -> "$m min left"; r == 0L -> "$h h left"; else -> "$h h $r min left" }
 }
 
-private fun build(e: CalEvent, kind: NextKind, now: Long, installed: Set<String>, zone: ZoneId, late: Int?): NextUp {
+/** [raw] is the calendar's event (title, keys); [e] the same with the trip app's departure and arrival estimates (stage, window, times). */
+private fun build(raw: CalEvent, e: CalEvent, kind: NextKind, now: Long, installed: Set<String>, zone: ZoneId, f: TripFacts?): NextUp {
+    val arriveLate = f?.arrivalDelay.takeIf { raw.validEnd() }
     val onTheWay = kind.isTrip() && kind != NextKind.CAR && e.validEnd() && now >= e.begin && now < e.end
     val location = e.location.trim()
     val navigate = Target.Link(LinkTemplate.MAPS_NAV, location).takeIf { LinkTemplate.MAPS_NAV.uri(location) != null }
@@ -132,15 +126,16 @@ private fun build(e: CalEvent, kind: NextKind, now: Long, installed: Set<String>
     }
     val number = when (kind) { NextKind.TRAIN -> trainNumber(e); NextKind.FLIGHT -> flightNumber(e); else -> null }
     val title = if (kind.isTrip()) {
-        (if (number != null) "$number " else "") + fmt(e.begin, zone) + " → " + (if (kind == NextKind.CAR) e.title.trim() else destination(e, kind))
+        (if (number != null) "$number " else "") + fmt(raw.begin, zone) + " → " + (if (kind == NextKind.CAR) e.title.trim() else destination(e, kind))
     } else e.title
     // 9 Dec: the detail never repeats the number the title shows (only that token, never place words), and a place or car
     // shows the part before the first comma (venue or street); the rest of an address is what the button cut anyway.
     val where = if (number != null) location.replace(number, "").replace(Regex("\\s+"), " ").trim(' ', ',', '·', '-') else location
     val short = location.substringBefore(',').trim().ifEmpty { location }
     val detail = when {
-        onTheWay -> "arrives ${fmt(e.end, zone)}${late?.let { " (+$it)" }.orEmpty()} · ${timeLeft(e.end - now)}"
-        late != null -> "+$late min · " + (if (where.isEmpty()) inMin(e.begin, now) else "${inMin(e.begin, now)} · $where")
+        onTheWay -> "arrives ${fmt(e.end, zone)}${arriveLate?.let { " (+$it)" }.orEmpty()} · ${timeLeft(e.end - now)}"
+        // Before departure the departure's delay leads, else the arrival's (14 Dec); "in N min" counts to the estimated departure.
+        (f?.departureDelay ?: arriveLate) != null -> "+${f?.departureDelay ?: arriveLate} min · " + (if (where.isEmpty()) inMin(e.begin, now) else "${inMin(e.begin, now)} · $where")
         kind == NextKind.TRAIN || kind == NextKind.FLIGHT ->
             // Time first: the button narrows the line, so the location gets cut, never "in N min" (phone check 8 Dec).
             if (where.isEmpty()) inMin(e.begin, now) else "${inMin(e.begin, now)} · $where"
@@ -148,21 +143,22 @@ private fun build(e: CalEvent, kind: NextKind, now: Long, installed: Set<String>
         else -> short
     }
     val progress = if (onTheWay) ((now - e.begin).toDouble() / (e.end - e.begin)).toFloat() else null
-    return NextUp(e.id, e.begin, kind, onTheWay, label, title, detail, progress, action, open, fallback)
+    return NextUp(raw.id, raw.begin, kind, onTheWay, label, title, detail, progress, action, open, fallback, factsLine(kind, onTheWay, f))
 }
 
 /** The one event to show now, or null. Open windows only; the earliest upcoming wins (same minute: trip, then call, then place), else the latest-started ongoing one.
- *  [railNotes]: the texts of the rail app's current notifications; a delay for the train's own number moves its arrival (window, time left, strip). */
-fun nextUp(events: List<CalEvent>, now: Long, installed: Set<String>, zone: ZoneId, railNotes: List<String> = emptyList()): NextUp? {
-    val late = HashMap<Long, Int>()
+ *  [facts]: the kept trip facts by [tripKey]. A departure delay moves the departure (on the way starts then), an arrival delay the arrival
+ *  (window, time left, strip); neither moves the other. The facts make the tile's facts line. */
+fun nextUp(events: List<CalEvent>, now: Long, installed: Set<String>, zone: ZoneId, facts: Map<String, TripFacts> = emptyMap()): NextUp? {
+    class Open(val raw: CalEvent, val e: CalEvent, val kind: NextKind, val f: TripFacts?)
     val open = events.mapNotNull { raw ->
         val kind = classify(raw) ?: return@mapNotNull null
-        val d = if (kind == NextKind.TRAIN && raw.validEnd()) delayMin(trainNumber(raw), railNotes) else null
-        val e = if (d != null) raw.copy(end = raw.end + d * MIN).also { late[it.id] = d } else raw
-        if (now >= e.begin - kind.leadMs() && now < until(e, kind)) e to kind else null
+        val f = facts[tripKey(raw.id, raw.begin)]
+        val e = estimated(raw, f)
+        if (now >= e.begin - kind.leadMs() && now < until(e, kind)) Open(raw, e, kind, f) else null
     }
-    val upcoming = open.filter { it.first.begin > now }
-    val pick = if (upcoming.isNotEmpty()) upcoming.minWithOrNull(compareBy({ it.first.begin / MIN }, { it.second.rank() }, { it.first.begin }))
-    else open.maxByOrNull { it.first.begin }
-    return pick?.let { build(it.first, it.second, now, installed, zone, late[it.first.id]) }
+    val upcoming = open.filter { it.e.begin > now }
+    val pick = if (upcoming.isNotEmpty()) upcoming.minWithOrNull(compareBy({ it.e.begin / MIN }, { it.kind.rank() }, { it.e.begin }))
+    else open.maxByOrNull { it.e.begin }
+    return pick?.let { build(it.raw, it.e, it.kind, now, installed, zone, it.f) }
 }

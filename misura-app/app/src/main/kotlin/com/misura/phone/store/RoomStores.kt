@@ -1,5 +1,7 @@
 package com.misura.phone.store
 
+import kotlinx.coroutines.sync.withLock
+
 import androidx.room.withTransaction
 import com.misura.core.approval.Approval
 import com.misura.core.approval.covers
@@ -191,6 +193,31 @@ internal class RowMemo<T : Any>(private val maxEntries: Int, private val maxChar
     }
     internal fun size() = synchronized(map) { map.size }
     companion object { const val MAX_ROW = 256 * 1024; const val OVERHEAD = 256 }
+}
+
+/** The trip facts behind the next-up tile's facts line, one encrypted row per calendar trip. Merges run one at a time; [changes] ticks after each. */
+class RoomTripFactStore(private val db: MisuraDb, private val cipher: StorageCipher = StorageCipher.shared) : com.misura.core.nextup.TripFactStore {
+    private val dao = db.dao()
+    private val lock = kotlinx.coroutines.sync.Mutex()
+    private val tick = kotlinx.coroutines.flow.MutableStateFlow(0)
+    val changes: kotlinx.coroutines.flow.StateFlow<Int> = tick
+
+    override suspend fun read(now: Long) = withContext(Dispatchers.IO) {
+        dao.pruneTripFacts(now)
+        dao.tripFacts().mapNotNull { r -> cipher.unpack<com.misura.core.nextup.TripFacts>(r.json)?.let { r.key to it } }.toMap()
+    }
+
+    override suspend fun merge(key: String, trip: com.misura.core.nextup.CalEvent, update: Map<com.misura.core.nextup.TripField, String?>, at: Long): Unit = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val old = dao.tripFact(key)?.json
+            cipher.requireReadable(old)
+            val merged = (old?.let { cipher.unpack<com.misura.core.nextup.TripFacts>(it) } ?: com.misura.core.nextup.TripFacts()).merge(update, at)
+            // Fail closed (Codex P3): coach and seat are never written in plain text when the key is unavailable; the reader retries later.
+            val sealed = cipher.encryptStrict(codec.encodeToString(merged)) ?: throw StorageUnavailableException()
+            dao.upsertTripFact(TripFactRow(key, com.misura.core.nextup.keepUntil(trip, merged), sealed))
+        }
+        tick.value++
+    }
 }
 
 /** Inbox only: user notes and session/controller evidence have separate lifetimes. */

@@ -220,7 +220,9 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     changes: kotlinx.coroutines.flow.Flow<*>? = null,
     /** The next-up tile's calendar reader, the packages its rules care about that are installed, the calendar's event view, and the swiped-off events; null = the real ones. */
     nextUpCalendar: com.misura.phone.nextup.NextUpCalendar? = null, installedApps: (() -> Set<String>)? = null, openEvent: ((Long) -> Unit)? = null,
-    nextUpHidden: com.misura.phone.nextup.NextUpHidden? = null, openApp: (String) -> Unit = {}) {
+    nextUpHidden: com.misura.phone.nextup.NextUpHidden? = null,
+    /** The kept trip facts (platform, coach, seat, delay) for the tile; null = none, the tile as without facts. */
+    tripFacts: com.misura.phone.store.RoomTripFactStore? = null, openApp: (String) -> Unit = {}) {
     // Every shortcut mutation goes through the keeper; a Home built with only a store (tests, previews) gets one with no pin work.
     val keeper = shortcutKeeper ?: remember(shortcutStore) { shortcutStore?.let { com.misura.phone.shortcut.ShortcutKeeper(it, pins = null) } }
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -376,21 +378,15 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
         val stop = if (resumed) calendar.observe { calendarTick++ } else ({})
         onDispose(stop)
     }
-    val nextUp by produceState<com.misura.core.nextup.NextUp?>(null, now / 60_000, calendarTick, hiddenTick, resumed, calendar) {
+    val factsTick by remember(tripFacts) { tripFacts?.changes ?: kotlinx.coroutines.flow.MutableStateFlow(0) }.collectAsState()
+    val nextUp by produceState<com.misura.core.nextup.NextUp?>(null, now / 60_000, calendarTick, hiddenTick, factsTick, resumed, calendar) {
         if (!resumed) return@produceState
         value = withContext(Dispatchers.IO) {
             val hiddenKeys = hiddenStore.all()
             val events = calendar.events(now).filterNot { com.misura.phone.nextup.NextUpHidden.key(it.id, it.begin) in hiddenKeys }
-            // The rail app's current notifications (13 Dec: a delay came only there); read on the minute tick, nothing kept.
-            // ponytail: a new delay shows within a minute; push a tick from the listener if that's ever too slow.
-            // Read only when a train could show (Codex P2): no train in the calendar, no look at the rail app.
-            val railNotes = if (events.none { com.misura.core.nextup.classify(it) == com.misura.core.nextup.NextKind.TRAIN }) emptyList()
-            else com.misura.phone.notify.MisuraListener.instance?.liveFrom(NEXT_UP_DB).orEmpty().map { n ->
-                val x = n.notification.extras
-                listOf(android.app.Notification.EXTRA_TITLE, android.app.Notification.EXTRA_TEXT, android.app.Notification.EXTRA_BIG_TEXT)
-                    .mapNotNull { x.getCharSequence(it)?.toString() }.joinToString(" ")
-            }
-            com.misura.core.nextup.nextUp(events, now, installedNow(), java.time.ZoneId.systemDefault(), railNotes)
+            // Trip facts (16 Dec) are kept as the trip app's notifications arrive (TripFactReader); here they are only read.
+            val facts = tripFacts?.let { runCatching { it.read(now) }.getOrNull() }.orEmpty()
+            com.misura.core.nextup.nextUp(events, now, installedNow(), java.time.ZoneId.systemDefault(), facts)
         }
     }
     LaunchedEffect(openId, lifecycle) {
@@ -1169,14 +1165,17 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
     val headlineFits = open.isEmpty() && shortcuts.isEmpty() && maxHeight - header - earlierReserve >= heightOf("What should we do?", ST.home) + 24.u + cueHeight
     // The next-up tile gives way first: it shows only when what is left under the date still holds it plus 16 u, and it never moves the clock,
     // the date or a line (none of the fit above reads it).
-    fun tileFits(shortcutLines: Int) = nextUp != null && onEarlier != null && run {
-        val n = nextUp
+    // The facts line gives way first (Codex P3): whether the tile shows, and which shortcuts it trades, is decided by the tile without
+    // facts; the line is added only when the tile with it still fits. A seat update never takes the whole tile away.
+    fun tileFits(shortcutLines: Int, withFacts: Boolean = false) = nextUp != null && onEarlier != null && run {
+        val n = if (withFacts) nextUp else nextUp.copy(facts = null)
         val button = heightOf(n.action, com.misura.phone.cards.T.btn, 1) + com.misura.phone.screen.TILE_BUTTON_PAD
         val label = maxOf(16.u, heightOf(n.label, com.misura.phone.cards.T.src, 1))
         val title = heightOf(n.title, com.misura.phone.cards.T.who, 1)
         val detail = heightOf(n.detail, com.misura.phone.screen.detail(), 1)
+        val facts = n.facts?.let { heightOf(it, com.misura.phone.screen.factsStyle(), 1) + 4.u } ?: 0.dp
         val body = if (n.progress != null) detail + 6.u + button + 12.u else 6.u + maxOf(detail, button) + 8.u
-        val tile = 12.u + 24.u + label + title + body
+        val tile = 12.u + 24.u + label + title + facts + body
         val lines = rowHeight * (yours.size + failed.size + (if (showRunning) 1 else 0) + shortcutLines) + (if (noteShown) heightOf(note!!.second, ST.step) else 0.dp)
         val tail = earlierReserve + lines + (if (open.isEmpty() && shortcuts.isEmpty()) cueHeight else 0.dp) +
             (if (headlineFits) heightOf("What should we do?", ST.home) + 24.u else 0.dp)
@@ -1184,6 +1183,7 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
     }
     val shownShortcuts = shortcutsBesideTile(fitShortcuts, noted ?: renamed, ::tileFits)
     val tileShown = tileFits(shownShortcuts.size)
+    val tileFacts = tileShown && nextUp?.facts != null && tileFits(shownShortcuts.size, withFacts = true)
     // A menu or a rename belongs to a line that is on screen: when its line is gone (a task took its place) the state goes with it,
     // so nothing stays open that cannot be seen (the menu popup, the hidden question bar, the disabled sheet swipe).
     val shownIds = shownShortcuts.map { it.id }
@@ -1210,7 +1210,7 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
             // Keyed per event: a swiped-away tile's offset and zero height never carry over to the next event's tile.
             key(nextUp.eventId, nextUp.begin) {
                 com.misura.phone.screen.SwipeTaskLine("Hide", onHideNextUp) { m ->
-                    com.misura.phone.screen.NextUpTile(nextUp, markPkg?.let { p -> { NextUpMark(p) } }, onNextUp, m)
+                    com.misura.phone.screen.NextUpTile(if (tileFacts) nextUp else nextUp.copy(facts = null), markPkg?.let { p -> { NextUpMark(p) } }, onNextUp, m)
                 }
             }
         }

@@ -167,20 +167,40 @@ class NextUpRulesTest {
         nextUp(listOf(mk("Car rental pickup", "", "", 30.min, null, 60.min, 3)), now, none, zone)!!.action shouldBe "Open event"
     }
 
-    /** 13 Dec trip: the rail app said the train was late; the tile kept the calendar's time. Only a note naming the tile's own train counts. */
-    @Test fun theRailAppsDelayForThisTrainMovesTheArrival() {
+    private fun late(min: Int, id: Long = 1, begin: Long) = mapOf(tripKey(id, begin) to TripFacts().merge(mapOf(TripField.ARRIVAL_DELAY to "$min"), 0))
+
+    /** 13 Dec trip: the rail app said the train was late; the tile kept the calendar's time. Ported from the rail-notes path: the kept delay of this trip moves its arrival. */
+    @Test fun theKeptDelayForThisTripMovesTheArrival() {
         val t = train(startedAgo = 60.min, lasts = 240.min, title = "ICE 1234 to Hamburg Hbf")
-        val late = listOf("ICE 1234: arrival is delayed by 36 min.")
-        nextUp(listOf(t), now, db, zone, late)!!.detail shouldBe "arrives 13:36 (+36) · 3 h 36 min left"
-        // Another train's delay, or no number to match, changes nothing.
-        nextUp(listOf(t), now, db, zone, listOf("ICE 999: arrival is delayed by 36 min."))!!.detail shouldBe "arrives 13:00 · 3 h left"
-        nextUp(listOf(train(startedAgo = 60.min)), now, db, zone, late)!!.detail shouldBe "arrives 13:00 · 3 h left"
+        nextUp(listOf(t), now, db, zone, late(36, begin = t.begin))!!.detail shouldBe "arrives 13:36 (+36) · 3 h 36 min left"
+        // Another trip's facts, or none, change nothing.
+        nextUp(listOf(t), now, db, zone, late(36, id = 2, begin = t.begin))!!.detail shouldBe "arrives 13:00 · 3 h left"
+        nextUp(listOf(t), now, db, zone)!!.detail shouldBe "arrives 13:00 · 3 h left"
         // Before departure: the delay leads the line; the calendar's times stay as they are.
-        nextUp(listOf(train(startsIn = 20.min, title = "ICE1234 to Hamburg Hbf")), now, db, zone, late)!!.detail shouldBe "+36 min · in 20 min · Berlin Hbf"
-        // Codex P2/P3: the delay must be said of this train, in the same sentence; any note may hold it.
-        nextUp(listOf(t), now, db, zone, listOf("ICE 987: arrival is delayed by 36 min. Connection: ICE 1234."))!!.detail shouldBe "arrives 13:00 · 3 h left"
-        nextUp(listOf(t), now, db, zone, listOf("ICE 1234: now from platform 7.", "ICE 1234: arrival is delayed by 36 min."))!!.detail shouldBe "arrives 13:36 (+36) · 3 h 36 min left"
+        val soon = train(startsIn = 20.min, title = "ICE1234 to Hamburg Hbf")
+        nextUp(listOf(soon), now, db, zone, late(36, begin = soon.begin))!!.detail shouldBe "+36 min · in 20 min · Berlin Hbf"
+        // On time again (0) reads as no delay.
+        nextUp(listOf(t), now, db, zone, late(0, begin = t.begin))!!.detail shouldBe "arrives 13:00 · 3 h left"
         // Past the calendar's end but still late: the tile stays until the delayed arrival.
-        nextUp(listOf(train(startedAgo = 250.min, lasts = 240.min, title = "ICE 1234 to Hamburg Hbf")), now, db, zone, late)!!.detail shouldBe "arrives 10:26 (+36) · 26 min left"
+        val over = train(startedAgo = 250.min, lasts = 240.min, title = "ICE 1234 to Hamburg Hbf")
+        nextUp(listOf(over), now, db, zone, late(36, begin = over.begin))!!.detail shouldBe "arrives 10:26 (+36) · 26 min left"
+        nextUp(listOf(over), now, db, zone) shouldBe null
+    }
+
+    /** 16 Dec: the facts line. Platform · section · coach · seat before, coach · seat on the way; gate · seat for a flight; none = no line. */
+    @Test fun factsLineByKindAndStage() {
+        val f = TripFacts().merge(mapOf(TripField.PLATFORM to "8", TripField.SECTION to "B", TripField.COACH to "12", TripField.SEAT to "45"), 0)
+        val soon = train(startsIn = 20.min, title = "ICE 1234 to Hamburg Hbf")
+        nextUp(listOf(soon), now, db, zone, mapOf(tripKey(1, soon.begin) to f))!!.facts shouldBe "Platform 8 · B · Coach 12 · Seat 45"
+        val on = train(startedAgo = 20.min, title = "ICE 1234 to Hamburg Hbf")
+        nextUp(listOf(on), now, db, zone, mapOf(tripKey(1, on.begin) to f))!!.facts shouldBe "Coach 12 · Seat 45"
+        nextUp(listOf(soon), now, db, zone)!!.facts shouldBe null
+        nextUp(listOf(soon), now, db, zone, mapOf(tripKey(1, soon.begin) to TripFacts().merge(mapOf(TripField.SECTION to "B"), 0)))!!.facts shouldBe "Section B"
+        val fl = flight(startsIn = 60.min, title = "Flight to Lisbon (LH 1172)")
+        val g = TripFacts().merge(mapOf(TripField.GATE to "B44", TripField.SEAT to "23A", TripField.COACH to "3"), 0)
+        nextUp(listOf(fl), now, none, zone, mapOf(tripKey(1, fl.begin) to g))!!.facts shouldBe "Gate B44 · Seat 23A"
+        // A withdrawn seat leaves the rest.
+        val w = f.merge(mapOf(TripField.SEAT to null), 1)
+        nextUp(listOf(soon), now, db, zone, mapOf(tripKey(1, soon.begin) to w))!!.facts shouldBe "Platform 8 · B · Coach 12"
     }
 }

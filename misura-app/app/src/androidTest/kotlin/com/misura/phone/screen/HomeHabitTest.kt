@@ -25,6 +25,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.unit.dp
@@ -242,5 +243,23 @@ class HomeHabitTest {
         height = 1200.dp; settle()
         check(runCatching { waitFor(field) }.isSuccess) { "the rename field went when the room grew" }
         rule.onNode(field).assert(hasText("Morning sit"))
+    }
+
+    /** Re-check (Codex): Done saves even though leaving edit mode moves the habit from its line back to its tile. */
+    @Test fun renameDoneSavesWhenTheHabitGoesBackToItsTile() {
+        // A slow key (a phone under load) keeps the write running while the line leaves composition.
+        val key = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        widgets = Widgets(RoomWidgetStore(db, com.misura.phone.store.StorageCipher({ Thread.sleep(400); key }, { })), MediaTallies(ctx), CoverArt(ctx))
+        keep(); home()
+        waitFor(tile)
+        rule.onNode(tile).performTouchInput { longClick() }
+        waitFor(hasText("Rename")); rule.onNodeWithText("Rename").performClick()
+        val field = androidx.compose.ui.test.hasContentDescription("Widget name")
+        waitFor(field)
+        rule.onNode(field).performTextReplacement("Morning sit")
+        rule.onNode(field).performImeAction()
+        check(runCatching { rule.waitUntil(10_000) { runBlocking { widgets.store.all() }.single().spec.title == "Morning sit" } }.isSuccess) { "the new title was not saved" }
+        check(runCatching { waitFor(tile, 10_000) }.isSuccess) { "no tile after Done" }
+        check(runCatching { waitFor(hasText("Morning sit"), 10_000) }.isSuccess) { "the tile does not show the new title" }
     }
 }

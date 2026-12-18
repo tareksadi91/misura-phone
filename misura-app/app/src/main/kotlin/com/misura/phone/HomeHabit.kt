@@ -6,7 +6,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
@@ -42,9 +41,10 @@ internal fun HomeHabit(
     h: HabitNow, size: Size, now: Long, actions: HabitActions, menuOpen: Boolean, renaming: Boolean,
     onMenu: (String?) -> Unit, onEdit: (String?) -> Unit, onField: (Rect) -> Unit,
     cover: (String) -> android.graphics.Bitmap?, coverTick: Int,
+    /** Home's scope, not this widget's: a save must outlive the line or tile it was started from (leaving edit mode moves it). */
+    scope: kotlinx.coroutines.CoroutineScope,
 ) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     val spec = h.record.spec
     val key = widgetKey(h)
     val pkg = spec.app

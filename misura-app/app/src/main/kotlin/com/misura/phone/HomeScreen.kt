@@ -1229,6 +1229,7 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
             com.misura.phone.screen.WEEK_LABEL_GAP + com.misura.phone.screen.WEEK_DOT else 0.dp
         return 12.u + 24.u + label + title + week + 6.u + maxOf(line, button) + 8.u
     }
+    val habitScope = rememberCoroutineScope()
     val shownHabits = if (onEarlier == null || habitActions == null) emptyList() else habits.filter { it.today.shows }
     val candidates = listOfNotNull(nextUp?.takeIf { onEarlier != null }?.let {
         com.misura.core.widget.Candidate(NEXT_UP_ID, com.misura.core.widget.CandidateKind.NEXT_UP, it.urgency(now), done = false,
@@ -1284,7 +1285,7 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = androidx.compose.ui.Alignment.Center) { hint() }
         // A habit tile sits above the lines (the approved mockup); its 12 u gap is below it, toward the lines.
         if (habitActions != null) habitTiles.forEach { (h, size) -> key(widgetKey(h)) { Box(Modifier.padding(bottom = 12.u)) {
-            HomeHabit(h, size, now, habitActions, menuFor == widgetKey(h), renameId == widgetKey(h), onMenu, onEdit, { renameField.rect = it }, habitCover, coverTick)
+            HomeHabit(h, size, now, habitActions, menuFor == widgetKey(h), renameId == widgetKey(h), onMenu, onEdit, { renameField.rect = it }, habitCover, coverTick, habitScope)
         } } }
         if (headlineFits) Text("What should we do?", style = ST.home, modifier = Modifier.padding(bottom = 24.u))
         if (onEarlier == null) rows.forEach { r -> TaskLine(r.line, maxLines = 2) { onOpen(r.id) } }
@@ -1302,7 +1303,7 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
             } } }
             // Habit lines come after the shortcuts: unfinished first, then done ticks (the allocator's order).
             if (habitActions != null) habitLines.forEach { (h, size) -> key(widgetKey(h)) {
-                HomeHabit(h, size, now, habitActions, menuFor == widgetKey(h), renameId == widgetKey(h), onMenu, onEdit, { renameField.rect = it }, habitCover, coverTick)
+                HomeHabit(h, size, now, habitActions, menuFor == widgetKey(h), renameId == widgetKey(h), onMenu, onEdit, { renameField.rect = it }, habitCover, coverTick, habitScope)
             } }
             // Notes (debug builds) sits beside Earlier as the same small link: no new tile, nothing else on Home changes.
             if (rows.isNotEmpty() || onNotes != null) Row(Modifier.fillMaxWidth()) {

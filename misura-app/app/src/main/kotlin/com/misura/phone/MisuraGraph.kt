@@ -193,7 +193,10 @@ object MisuraGraph {
             // One read per capture, through the shell user (Shizuku): "<set at>\n<text>".
             copied = { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.misura.phone.hidden.ShizukuBridge.bind(app).readClip() }
                 ?.let { c -> c.substringBefore('\n').toLongOrNull()?.let { com.misura.phone.shortcut.ShortcutTool.Copied(c.substringAfter('\n'), it) } } })
-        val gates = cardGates(calendar, routineTool, shortcutTool, useApp)
+        // Home widgets phase 2 (18 Dec): make_widget offers a pick card; its Add tap keeps the habit in the widget store.
+        val widgetStore = com.misura.phone.widget.RoomWidgetStore(db)
+        val makeWidget = com.misura.phone.widget.MakeWidgetTool(widgetStore, installed = { p -> runCatching { app.packageManager.getPackageInfo(p, 0) }.isSuccess })
+        val gates = cardGates(calendar, routineTool, shortcutTool, useApp, makeWidget)
         // Debug builds only: the owner's notes and reference files, one shared notebook (its lock must be the only one).
         notebook = references?.let { com.misura.phone.brain.Notebook(brainPrefs, System::currentTimeMillis) }
         val memory = references?.let { refs -> notebook!! to refs }
@@ -208,7 +211,7 @@ object MisuraGraph {
         val agentSessions = lights?.let { sessions.watchedBy(it) } ?: sessions
         // read_listings: one word-free line per read and pick (host, shape, counts, why-codes; never page words), to logcat and the run trace.
         val shopLog: (String) -> Unit = { line -> if (BuildConfig.DEBUG || BuildConfig.DIAGNOSTICS) android.util.Log.i("MisuraAgent", line); trace?.record(com.misura.core.agent.TraceEvent.Hand(null, System.currentTimeMillis(), line)) }
-        agent = Agent(agentSessions, ConfiguredBrain, listOf(com.misura.phone.notify.ReadNotifications(app), places, lookup, com.misura.phone.brain.Remember(brainPrefs)) + (memory?.let { (notebook, refs) -> listOf(com.misura.phone.brain.NoteTool(notebook), com.misura.phone.brain.RecallTool(notebook, refs)) } ?: emptyList()) + listOf(useApp, com.misura.phone.hands.OpenApp(app, { apps }) { bringParked(it) }, calendar, com.misura.phone.hands.Clock(app, useApp::beforeHiddenOpen), com.misura.phone.hands.Contacts(app), com.misura.core.agent.Directions({ url -> openDirections(app, url) }, guide = com.misura.phone.nav.Guides, times = com.misura.phone.brain.routedTravelTimes(app)), routineTool, shortcutTool) + com.misura.phone.brain.shopTools(app.filesDir, log = shopLog), System::currentTimeMillis, scope, trace = trace ?: com.misura.core.agent.TraceSink.NONE, turnTimeoutMs = 720_000, /* 11 Dec: room for two full app runs (300 s each, while they keep finding things) and the model calls around them */ callTimeoutMs = 60_000, // the call after a long app run carries its items and was timing out at 30 s on a slow evening
+        agent = Agent(agentSessions, ConfiguredBrain, listOf(com.misura.phone.notify.ReadNotifications(app), places, lookup, com.misura.phone.brain.Remember(brainPrefs)) + (memory?.let { (notebook, refs) -> listOf(com.misura.phone.brain.NoteTool(notebook), com.misura.phone.brain.RecallTool(notebook, refs)) } ?: emptyList()) + listOf(useApp, com.misura.phone.hands.OpenApp(app, { apps }) { bringParked(it) }, calendar, com.misura.phone.hands.Clock(app, useApp::beforeHiddenOpen), com.misura.phone.hands.Contacts(app), com.misura.core.agent.Directions({ url -> openDirections(app, url) }, guide = com.misura.phone.nav.Guides, times = com.misura.phone.brain.routedTravelTimes(app)), routineTool, shortcutTool, makeWidget) + com.misura.phone.brain.shopTools(app.filesDir, log = shopLog), System::currentTimeMillis, scope, trace = trace ?: com.misura.core.agent.TraceSink.NONE, turnTimeoutMs = 720_000, /* 11 Dec: room for two full app runs (300 s each, while they keep finding things) and the model calls around them */ callTimeoutMs = 60_000, // the call after a long app run carries its items and was timing out at 30 s on a slow evening
             // Each turn also starts the phone's location read (11 Dec): by the time a near-me search asks, it has had the model call's seconds too.
             turnContext = { com.misura.phone.brain.PhoneLocation.warm(app, scope); routes.capture() },
             // Matching notes and reference excerpts, per model call; a refresh starts in the background when the last one is over 30 minutes old and the turn never waits for it.
@@ -239,7 +242,7 @@ object MisuraGraph {
             log = { if (BuildConfig.DEBUG || BuildConfig.DIAGNOSTICS) android.util.Log.i("MisuraAgent", it) }), scope)
         MisuraListener.onShown = tripFeed::posted
         // Habit widgets (18 Dec): listened time from media sessions, read through the listener's access; done is recorded as soon as it is seen.
-        widgets = com.misura.phone.widget.Widgets(com.misura.phone.widget.RoomWidgetStore(db), com.misura.phone.widget.MediaTallies(app), com.misura.phone.widget.CoverArt(app))
+        widgets = com.misura.phone.widget.Widgets(widgetStore, com.misura.phone.widget.MediaTallies(app), com.misura.phone.widget.CoverArt(app))
         val media = com.misura.phone.widget.MediaWatcher(app, widgets.tallies, widgets.art, widgets::wanted, onChange = {
             widgets.evidenceChanged(); scope.launch { runCatching { widgets.current(System.currentTimeMillis(), java.time.ZoneId.systemDefault()) } }
         })

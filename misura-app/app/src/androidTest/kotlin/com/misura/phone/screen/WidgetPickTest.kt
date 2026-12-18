@@ -1,0 +1,144 @@
+package com.misura.phone.screen
+
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.test.platform.app.InstrumentationRegistry
+import com.misura.core.agent.Agent
+import com.misura.core.agent.Brain
+import com.misura.core.agent.BrainReply
+import com.misura.core.agent.ToolCall
+import com.misura.core.agent.ToolSpec
+import com.misura.core.agent.Turn
+import com.misura.core.agent.TurnOrigin
+import com.misura.core.widget.Size
+import com.misura.phone.ASK_FIELD
+import com.misura.phone.CardGates
+import com.misura.phone.GateOwner
+import com.misura.phone.HomeScreen
+import com.misura.phone.OpenRequest
+import com.misura.phone.cards.Look
+import com.misura.phone.cards.Looks
+import com.misura.phone.nextup.NextUpHidden
+import com.misura.phone.shortcut.ShortcutStore
+import com.misura.phone.store.MisuraDb
+import com.misura.phone.store.RoomSessionStore
+import com.misura.phone.widget.CoverArt
+import com.misura.phone.widget.MakeWidgetTool
+import com.misura.phone.widget.MediaTallies
+import com.misura.phone.widget.RoomWidgetStore
+import com.misura.phone.widget.Widgets
+import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+
+/**
+ * The widget pick card on the real Home (Phase 2, frames 1–3 of the approved mockup): a scripted model calls the registered make_widget,
+ * the card shows the three sizes as real tiles, a swipe changes the size, Add keeps it through the app's card routing, and Home shows the
+ * tile. Change gives the owner the field; what they type makes the model call again and the card is replaced. The app is Misura itself.
+ */
+class WidgetPickTest {
+    @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+    private val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+    private val dbName = "widget-pick-test.db"
+    private lateinit var db: MisuraDb
+    private lateinit var sessions: RoomSessionStore
+    private lateinit var widgets: Widgets
+    private lateinit var agent: Agent
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val replies = ArrayDeque<BrainReply>()
+    private val brain = object : Brain {
+        override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply = replies.removeFirstOrNull() ?: text("Done.")
+    }
+    private fun description(title: String) =
+        """{"title":"$title","target":{"type":"app","pkg":"${ctx.packageName}"},"window":{"from":"04:00","until":"04:00"},"done":{"media":{"minutes":10}},"whenDone":"tick","size":"medium"}"""
+    private fun call(desc: String) = BrainReply.Calls(buildJsonObject {
+        put("role", "model")
+        put("parts", buildJsonArray { add(buildJsonObject { putJsonObject("functionCall") { put("name", "make_widget"); putJsonObject("args") { put("description", desc) } } }) })
+    }, listOf(ToolCall(null, "make_widget", buildJsonObject { put("description", desc) })))
+    private fun text(t: String) = BrainReply.Text(buildJsonObject { put("role", "model"); put("parts", buildJsonArray { add(buildJsonObject { put("text", t) }) }) }, t)
+
+    @Before fun open() {
+        ctx.deleteDatabase(dbName); db = MisuraDb.open(ctx, dbName); sessions = RoomSessionStore(db)
+        ctx.getSharedPreferences("first-use", 0).edit().putBoolean("apps-opened", true).commit()
+        val store = RoomWidgetStore(db)
+        widgets = Widgets(store, MediaTallies(ctx), CoverArt(ctx))
+        val tool = MakeWidgetTool(store, installed = { it == ctx.packageName })
+        val none = GateOwner({ _, _ -> }, {})
+        val gates = CardGates(none, none, none, none, tool)
+        agent = Agent(sessions, brain, listOf(tool), System::currentTimeMillis, scope, onChoose = gates.onChoose, chooseNote = gates.chooseNote)
+    }
+    @After fun close() {
+        Looks.use(Look.MISURA); ctx.getSharedPreferences("first-use", 0).edit().clear().commit()
+        runBlocking { scope.coroutineContext[kotlinx.coroutines.Job]!!.children.forEach { it.cancelAndJoin() } } // the agent's turn ends before its database closes
+        db.close()
+    }
+
+    private fun show(open: String?) = rule.runOnUiThread { rule.activity.setContent {
+        HomeScreen(agent, sessions, null, open?.let { OpenRequest(it, 1) }, shortcutStore = ShortcutStore(ctx), openTarget = { true }, installedApps = { emptySet() },
+            openEvent = {}, nextUpHidden = NextUpHidden(ctx), widgets = widgets)
+    } }
+    private fun count(m: SemanticsMatcher) = rule.onAllNodes(m).fetchSemanticsNodes().size
+    private fun waitFor(m: SemanticsMatcher, ms: Long = 10_000) = rule.waitUntil(ms) { count(m) > 0 }
+    private fun start(): String { replies += call(description("Daily meditation")); return runBlocking { agent.start("make me a widget for my daily meditation", TurnOrigin.OWNER) } }
+
+    @Test fun swipeToLargeAddAndHomeShowsTheTile() {
+        val id = start(); show(id)
+        waitFor(hasText("Pick a size"))
+        waitFor(hasText("Medium · cover, title and Play"))
+        rule.onNode(hasTestTag("widget-pick")).performTouchInput { swipeLeft() }
+        waitFor(hasText("Large · plus this week"))
+        rule.onNodeWithText("Add to Home").performClick()
+        rule.waitUntil(10_000) { runBlocking { widgets.store.all() }.size == 1 }
+        runBlocking { widgets.store.all() }.single().spec.size shouldBe Size.LARGE
+        // Back to Home (the nav line's ‹ Home): the tile is there by the phase 1 rules.
+        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        waitFor(hasTestTag("habit-tile"))
+        waitFor(hasText("Daily meditation"))
+    }
+
+    @Test fun changeGivesTheFieldAndTheNewCardReplacesTheOld() {
+        val id = start(); show(id)
+        waitFor(hasText("Pick a size"))
+        rule.onNodeWithText("Change").performClick()
+        rule.onNode(hasContentDescription(ASK_FIELD)).assertIsFocused()
+        // What the owner then types goes to this conversation (Home's field → followUp, covered by HomeFlowTest); here it is sent directly.
+        replies += call(description("Morning sit"))
+        runBlocking { agent.followUp(id, "call it Morning sit").join() }
+        rule.waitUntil(10_000) { runBlocking { (sessions.load(id)!!.say as? com.misura.core.agent.Say.Question)?.widget?.contains("Morning sit") == true } }
+        waitFor(hasContentDescription("Morning sit, medium widget")) // the previews redrew
+        rule.onNodeWithText("Add to Home").performClick()
+        rule.waitUntil(10_000) { runBlocking { widgets.store.all() }.size == 1 }
+        runBlocking { widgets.store.all() }.single().spec.title shouldBe "Morning sit"
+    }
+
+    @Test fun nothingLookShowsTheSameCard() {
+        Looks.use(Look.NOTHING)
+        val id = start(); show(id)
+        waitFor(hasText("Pick a size"))
+        waitFor(hasTestTag("pick-medium"))
+        rule.onNodeWithText("Add to Home").assertExists()
+    }
+}

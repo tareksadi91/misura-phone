@@ -113,7 +113,7 @@ fun HabitTile(face: HabitFace, large: Boolean, onPlay: () -> Unit, onMenu: () ->
 private fun WeekRow(week: Week, labels: List<String>, onImage: Boolean) {
     Row(Modifier.fillMaxWidth().padding(top = WEEK_GAP), horizontalArrangement = Arrangement.SpaceBetween) {
         week.dots.forEachIndexed { i, d ->
-            Column(Modifier.width(30.u), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(WEEK_LABEL_GAP)) {
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(WEEK_LABEL_GAP)) {
                 Text(labels.getOrElse(i) { "" }.let { if (Looks.nothing) it.uppercase() else it }, style = (if (Looks.nothing) T.src else T.src.copy(fontFamily = Hanken)).copy(shadow = if (onImage) textShadow else null),
                     color = if (onImage) onCover else M.text2, maxLines = 1)
                 val dot = Modifier.size(WEEK_DOT)

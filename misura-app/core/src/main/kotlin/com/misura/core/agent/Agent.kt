@@ -1107,7 +1107,9 @@ fun toolQuestion(result: JsonObject): Say.Question? {
     val a = result["askUser"] as? JsonObject ?: return null
     val line = a.text("line") ?: a.text("title") ?: return null
     val choices = (a["choices"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.takeIf { c -> c.isNotEmpty() } }
-    return Say.Question(line, choices.take(2).ifEmpty { listOf("Go ahead", "Don't") }, gate = a.text("id") ?: "?", label = a.text("label"), title = a.text("title"))
+    // A pick card (make_widget) carries its description and one choice per size; every other card has a yes and a no.
+    val widget = a.text("widget")
+    return Say.Question(line, choices.take(if (widget != null) 3 else 2).ifEmpty { listOf("Go ahead", "Don't") }, gate = a.text("id") ?: "?", label = a.text("label"), title = a.text("title"), widget = widget)
 }
 
 private fun JsonObject.text(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }

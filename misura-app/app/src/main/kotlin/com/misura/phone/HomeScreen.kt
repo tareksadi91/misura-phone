@@ -766,6 +766,12 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                 if (!thinking) { when (say) {
                     is Say.Question -> {
                         val choose = { i: Int -> scope.launch { agent.choose(o.s.id, i, o.s.revision).await() }; Unit }
+                        // A pick card (make_widget): the sizes as real tiles; Add taps the size in front, Change hands the field to the owner.
+                        val pick = say.widget?.let { runCatching { com.misura.core.widget.parseHabit(it) }.getOrNull() }
+                        if (pick != null) key(o.s.id, o.s.revision) {
+                            com.misura.phone.screen.WidgetPickCard(pick, { p -> widgets?.art?.load(p) }, onAdd = { size -> choose(size.ordinal) },
+                                onChange = { runCatching { fieldFocus.requestFocus() }; keyboard?.show() })
+                        } else {
                         // A message typed in an app (the card names the chat and shows the exact words) is a message card like any
                         // other: a spoken "go" sends it, with the same Undo window. Every other stopped commit (pay, delete…) takes a tap.
                         // A titled card (a routine to save, remove or run) is not a message: it takes a tap (Codex P1, 22 Nov).
@@ -775,6 +781,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                         // Undo clears [armed] at once but this effect only stops at the next frame: check again before the yes (Codex P1).
                         if (isArmed) LaunchedEffect(gateKey) { delay(UNDO_MS); if (armed == gateKey) { armed = null; choose(0) } }
                         key(o.s.id, o.s.revision) { QuestionCard(say, armed = isArmed, onUndo = { armed = null }, onChoice = choose) }
+                        }
                     }
                     is Say.Problem -> ProblemCard(say) { agent.retry(o.s.id) }
                     else -> {}

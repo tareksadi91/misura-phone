@@ -80,7 +80,7 @@ class WidgetPickTest {
         }
     }
     private fun description(title: String) =
-        """{"title":"$title","target":{"type":"app","pkg":"${ctx.packageName}"},"window":{"from":"04:00","until":"04:00"},"done":{"media":{"minutes":10}},"whenDone":"tick","size":"medium"}"""
+        """{"title":"$title","target":{"type":"app","pkg":"${ctx.packageName}"},"window":{"from":"04:00","until":"04:00"},"done":{"finish":true},"whenDone":"tick","size":"medium"}"""
     private fun call(desc: String) = BrainReply.Calls(buildJsonObject {
         put("role", "model")
         put("parts", buildJsonArray { add(buildJsonObject { putJsonObject("functionCall") { put("name", "make_widget"); putJsonObject("args") { put("description", kotlinx.serialization.json.Json.parseToJsonElement(desc)) } } }) })

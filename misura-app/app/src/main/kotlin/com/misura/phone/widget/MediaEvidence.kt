@@ -33,13 +33,15 @@ private val tallyJson = Json { ignoreUnknownKeys = true }
  */
 class MediaTallies(ctx: Context, private val cipher: StorageCipher = StorageCipher.shared) {
     private val prefs = ctx.applicationContext.getSharedPreferences("media-tally", Context.MODE_PRIVATE)
-    private val live = HashMap<String, Pair<String, Long>>()
+    /** The open interval per app, whole (item, since, length so far): it never depends on what the store holds. */
+    private val live = HashMap<String, Triple<String, Long, Long?>>()
     private val codec = kotlinx.serialization.builtins.MapSerializer(kotlinx.serialization.serializer<String>(), ItemTally.serializer())
 
     private fun stored(): Map<String, ItemTally> =
         prefs.privateString(KEY, cipher)?.let { runCatching { tallyJson.decodeFromString(codec, it) }.getOrNull() }.orEmpty()
 
-    private fun withLive(pkg: String, t: ItemTally) = live[pkg]?.let { (item, since) -> t.copy(current = item, since = since) } ?: t.copy(current = null, since = null)
+    private fun withLive(pkg: String, t: ItemTally) =
+        live[pkg]?.let { (item, since, ms) -> t.copy(current = item, since = since, currentMs = ms) } ?: t.copy(current = null, since = null, currentMs = null)
 
     fun get(pkg: String): ItemTally = synchronized(prefs) { withLive(pkg, stored()[pkg] ?: ItemTally()) }
 
@@ -49,9 +51,10 @@ class MediaTallies(ctx: Context, private val cipher: StorageCipher = StorageCiph
         val old = withLive(pkg, all[pkg] ?: ItemTally()); val next = f(old)
         if (next == old) return@synchronized false
         val c = next.current; val s = next.since
-        if (c != null && s != null) live[pkg] = c to s else live.remove(pkg)
-        val closed = next.copy(current = null, since = null)
-        if (closed != old.copy(current = null, since = null)) prefs.putSecret(KEY, tallyJson.encodeToString(codec, all + (pkg to closed)), cipher)
+        if (c != null && s != null) live[pkg] = Triple(c, s, next.currentMs) else live.remove(pkg)
+        // Only closed time is stored; a failed sealed write loses that closed time, never the open interval's own facts.
+        val closed = next.copy(current = null, since = null, currentMs = null)
+        if (closed != old.copy(current = null, since = null, currentMs = null)) prefs.putSecret(KEY, tallyJson.encodeToString(codec, all + (pkg to closed)), cipher)
         true
     }
 
@@ -71,15 +74,15 @@ class MediaTallies(ctx: Context, private val cipher: StorageCipher = StorageCiph
 }
 
 /**
- * The item a session is playing, as a key that never holds a title: a hash of its media id, else of (title, length); null without
- * metadata. With its length in ms when the session gives one.
+ * The item a session is playing, as a key that never holds a title: a hash of its media id, else of its title (never the length, so an
+ * item whose length arrives late keeps one key); null without metadata. With its length in ms when the session gives one.
  */
 internal fun itemOf(c: MediaController): Pair<String, Long?>? {
     val m = c.metadata ?: return null
     val duration = m.getLong(MediaMetadata.METADATA_KEY_DURATION).takeIf { it > 0 }
     val id = m.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)?.takeIf { it.isNotEmpty() }
     val title = m.getString(MediaMetadata.METADATA_KEY_TITLE) ?: m.description?.title?.toString()
-    val basis = id?.let { "id:$it" } ?: title?.let { "t:$it|${duration ?: 0}" } ?: return null
+    val basis = id?.let { "id:$it" } ?: title?.let { "t:$it" } ?: return null
     return MessageDigest.getInstance("SHA-256").digest(basis.toByteArray()).joinToString("") { "%02x".format(it) }.take(16) to duration
 }
 
@@ -161,7 +164,9 @@ class MediaWatcher(
     private val main = Handler(Looper.getMainLooper())
     private val watched = HashMap<MediaController, MediaController.Callback>()
     private var manager: MediaSessionManager? = null
-    private val sessions = MediaSessionManager.OnActiveSessionsChangedListener { list -> main.post { track(list.orEmpty()) } }
+    // Delivered on [main] (the handler it is registered with): handled right there, never posted again, and only while connected, so a
+    // session list that arrives as the listener goes can't reopen playback after the disconnect (Codex P2).
+    private val sessions = MediaSessionManager.OnActiveSessionsChangedListener { list -> if (manager != null) track(list.orEmpty()) }
 
     /** On the listener's connect: reads what already plays, then follows changes. */
     fun connect(listener: ComponentName) = main.post {
@@ -190,10 +195,12 @@ class MediaWatcher(
         watched.keys.filter { it.sessionToken !in tokens }.forEach { watched.remove(it)?.let(it::unregisterCallback) }
         list.filter { c -> watched.keys.none { it.sessionToken == c.sessionToken } }.forEach { c ->
             val cb = object : MediaController.Callback() {
-                override fun onPlaybackStateChanged(state: PlaybackState?) = evaluate(setOf(c.packageName))
+                // A callback already queued when its registration was retired (a disconnect, the session gone) does nothing.
+                private fun live() = watched[c] === this
+                override fun onPlaybackStateChanged(state: PlaybackState?) { if (live()) evaluate(setOf(c.packageName)) }
                 // Another item while playing: the old item's interval closes and the new one's opens (time is split between them).
-                override fun onMetadataChanged(metadata: MediaMetadata?) { keepArt(c); evaluate(setOf(c.packageName)) }
-                override fun onSessionDestroyed() { watched.remove(c)?.let(c::unregisterCallback); evaluate(setOf(c.packageName)) }
+                override fun onMetadataChanged(metadata: MediaMetadata?) { if (live()) { keepArt(c); evaluate(setOf(c.packageName)) } }
+                override fun onSessionDestroyed() { if (live()) { watched.remove(c)?.let(c::unregisterCallback); evaluate(setOf(c.packageName)) } }
             }
             c.registerCallback(cb, main); watched[c] = cb
             keepArt(c)

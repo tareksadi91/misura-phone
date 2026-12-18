@@ -91,8 +91,9 @@ class HabitTest {
     @Test fun aMinutesDescriptionMigratesToFinish() {
         val old = parseHabit("""{ "kind": "habit", "title": "Daily practice", "target": {"type": "app", "pkg": "$app"},
             "window": { "from": "04:00", "until": "12:00" }, "done": { "media": { "minutes": 10 } }, "whenDone": "tick", "size": "medium" }""")
-        old.refusal(installed) shouldBe null
-        old.migrated().done shouldBe DoneRule(finish = true)
+        old.refusal(installed)!! shouldContain "minutes" // a new description with minutes is refused (tool, loader)
+        old.migrated().done shouldBe DoneRule(finish = true) // a stored one is read as finish (the store's row decoder)
+        old.migrated().refusal(installed) shouldBe null
         parseHabit(old.migrated().encode()).migrated() shouldBe old.migrated()
     }
 

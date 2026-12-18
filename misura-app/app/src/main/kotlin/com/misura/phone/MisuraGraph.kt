@@ -243,9 +243,7 @@ object MisuraGraph {
         MisuraListener.onShown = tripFeed::posted
         // Habit widgets (18 Dec): listened time from media sessions, read through the listener's access; done is recorded as soon as it is seen.
         widgets = com.misura.phone.widget.Widgets(widgetStore, com.misura.phone.widget.MediaTallies(app), com.misura.phone.widget.CoverArt(app, keepAlways = { widgets.keptApps }))
-        val media = com.misura.phone.widget.MediaWatcher(app, widgets.tallies, widgets.art, widgets::wanted, onChange = {
-            widgets.evidenceChanged(); scope.launch { runCatching { widgets.current(System.currentTimeMillis(), java.time.ZoneId.systemDefault()) } }
-        })
+        val media = com.misura.phone.widget.MediaWatcher(app, widgets.tallies, widgets.art, widgets::wanted, onChange = { widgets.recordEvidence(scope) })
         widgets.watcher = media
         val listener = android.content.ComponentName(app, MisuraListener::class.java)
         MisuraListener.onConnection = { up -> if (up) media.connect(listener) else media.disconnect() }

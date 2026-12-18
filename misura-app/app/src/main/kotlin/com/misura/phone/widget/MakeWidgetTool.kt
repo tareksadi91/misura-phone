@@ -9,7 +9,6 @@ import com.misura.core.widget.Size
 import com.misura.core.widget.WidgetGate
 import com.misura.core.widget.app
 import com.misura.core.widget.encode
-import com.misura.core.widget.migrated
 import com.misura.core.widget.parseHabit
 import com.misura.core.widget.refusal
 import kotlinx.serialization.json.JsonArray
@@ -77,12 +76,12 @@ class MakeWidgetTool(
             ?: return err("description required (a JSON object)")
         val spec = runCatching { parseHabit(text) }.getOrElse { return err("not a widget description (${it.message?.lineSequence()?.firstOrNull()?.take(160)})") }
         spec.refusal(installed)?.let { return err(it) }
-        val r = gate.offer(spec.migrated(), coroutineContext[RunningFor]?.session) { chosen -> keep(chosen) }
+        val r = gate.offer(spec, coroutineContext[RunningFor]?.session) { chosen -> keep(chosen) }
         return when (r) {
             is WidgetGate.Result.Done -> buildJsonObject { put("summary", r.summary) }
             is WidgetGate.Result.Ask -> buildJsonObject {
                 put("askUser", buildJsonObject {
-                    put("id", r.id); put("title", "Pick a size"); put("widget", spec.migrated().encode())
+                    put("id", r.id); put("title", "Pick a size"); put("widget", spec.encode())
                     put("choices", JsonArray(PICK_CHOICES.map { JsonPrimitive(it) }))
                 })
             }

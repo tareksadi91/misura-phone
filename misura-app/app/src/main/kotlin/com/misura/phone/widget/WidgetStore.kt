@@ -27,10 +27,7 @@ class RoomWidgetStore(db: MisuraDb, private val cipher: StorageCipher = StorageC
     @Volatile var committed: (suspend () -> Unit)? = null
 
     suspend fun all(): List<HabitRecord> = withContext(Dispatchers.IO) {
-        // A description from before the finish rule reads as today's (migrated: minutes → finish); it is written so on its next change.
-        dao.widgets().mapNotNull { r -> cipher.decrypt(r.json)?.let { runCatching { codec.decodeFromString(HabitRecord.serializer(), it) }.getOrNull() } }
-            .map { it.copy(spec = it.spec.migrated()) }
-            .sortedBy { it.createdAt }
+        dao.widgets().mapNotNull { r -> cipher.decrypt(r.json)?.let { runCatching { decode(it) }.getOrNull() } }.sortedBy { it.createdAt }
     }
 
     /** Adds or replaces [r] by its id. */
@@ -40,13 +37,16 @@ class RoomWidgetStore(db: MisuraDb, private val cipher: StorageCipher = StorageC
     suspend fun update(id: String, f: (HabitRecord) -> HabitRecord) = write {
         val old = dao.widget(id)?.json ?: return@write false
         val plain = cipher.decrypt(old) ?: throw StorageUnavailableException()
-        val r = codec.decodeFromString(HabitRecord.serializer(), plain).let { it.copy(spec = it.spec.migrated()) }
+        val r = decode(plain)
         val next = f(r)
         if (next != r) dao.upsertWidget(WidgetRow(id, seal(next)))
         next != r
     }
 
     suspend fun remove(id: String) = write { dao.deleteWidget(id); true }
+
+    /** The one row decoder. A description from before the finish rule reads as today's (minutes → finish); written so on its next change. */
+    private fun decode(json: String): HabitRecord = codec.decodeFromString(HabitRecord.serializer(), json).let { it.copy(spec = it.spec.migrated()) }
 
     private fun seal(r: HabitRecord) = cipher.encryptStrict(codec.encodeToString(HabitRecord.serializer(), r)) ?: throw StorageUnavailableException()
 

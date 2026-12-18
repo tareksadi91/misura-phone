@@ -69,4 +69,23 @@ class ItemTallyTest {
         val t = ItemTally(items = mapOf("old" to ItemTally.Item(10.min, mapOf("2026-12-01" to 5.min)), "new" to ItemTally.Item(10.min, mapOf("2026-12-17" to 3.min)))).pruned(today)
         t.items.keys shouldBe setOf("new")
     }
+
+    // Review (Codex P2): a length that arrives during play, or after the time was played, still counts.
+    @Test fun aLengthLearnedDuringPlayStillTicks() {
+        val t = ItemTally().playing("a", null, at(18, 7), zone).playing("a", 10.min, at(18, 7, 2), zone).stopped(at(18, 7, 10), zone)
+        t.items.getValue("a").days["2026-12-18"] shouldBe 10.min
+        t.today(today, at(18, 8), zone).finished shouldBe true
+    }
+
+    @Test fun aLengthLearnedAfterThePlayStillTicks() {
+        val t = ItemTally().playing("a", null, at(18, 7), zone).stopped(at(18, 7, 9) + 30_000, zone)
+            .playing("a", 10.min, at(18, 8), zone).stopped(at(18, 8) + 1_000, zone)
+        t.today(today, at(18, 9), zone).finished shouldBe true
+    }
+
+    // Review (Codex P1): the open interval needs no stored entry for its item.
+    @Test fun anOpenIntervalWithoutAStoredItemDoesNotBreak() {
+        val open = ItemTally(current = "a", since = at(18, 7), currentMs = null)
+        open.playing("a", 10.min, at(18, 7, 5), zone).stopped(at(18, 7, 10), zone).today(today, at(18, 8), zone).finished shouldBe true
+    }
 }

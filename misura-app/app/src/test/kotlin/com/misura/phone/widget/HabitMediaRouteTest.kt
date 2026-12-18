@@ -242,4 +242,74 @@ class HabitMediaRouteTest {
             assertEquals(null, widgets.art.load("com.example.other"))
         } finally { com.misura.phone.notify.NotificationAccess(ctx).setBlocked("com.example.other", false) }
     }
+
+    private fun meta(title: String, minutes: Int?, id: String? = null) = MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, title)
+        .apply { id?.let { putString(MediaMetadata.METADATA_KEY_MEDIA_ID, it) }; minutes?.let { putLong(MediaMetadata.METADATA_KEY_DURATION, it * min) } }.build()
+    private fun metaChange(m: MediaMetadata, at: Long) { clock = at; shadow().setMetadata(m); shadow().executeOnMetadataChanged(m); idle() }
+
+    // Finish rule review (Codex P1): a sealed write that fails never leaves the open interval pointing at nothing (it crashed on the next callback).
+    @Test fun aFailedWriteNeverBreaksTheOpenInterval() {
+        val broken = StorageCipher({ throw IllegalStateException("no key") }, { })
+        val w = Widgets(RoomWidgetStore(db, cipher), MediaTallies(ctx, broken), CoverArt(ctx, cipher))
+        runBlocking { w.current(t0, zone) }
+        val m = MediaWatcher(ctx, w.tallies, w.art, w::wanted, { clock }, { zone }, io = { it() })
+        MisuraListener.onConnection = { up -> if (up) m.connect(ComponentName(ctx, MisuraListener::class.java)) else m.disconnect() }
+        connect(playing = true)
+        change(PlaybackState.STATE_PAUSED, t0 + 1 * min) // closes: the sealed write fails
+        change(PlaybackState.STATE_PLAYING, t0 + 2 * min)
+        metaChange(meta("Session A", 10), t0 + 3 * min) // the same item again while open: no crash
+        assertFalse(runBlocking { w.current(t0 + 4 * min, zone) }.single().today.done)
+    }
+
+    // Finish rule review (Codex P2): without a media id, a length that arrives during play keeps one item (the title is the key).
+    @Test fun aLengthArrivingDuringPlayKeepsOneItemAndTicks() {
+        item("Session A", null)
+        connect(playing = true)
+        metaChange(meta("Session A", 10), t0 + 2 * min)
+        change(PlaybackState.STATE_PAUSED, t0 + 10 * min)
+        assertTrue(now(t0 + 11 * min).today.done)
+    }
+
+    // Finish rule review (Codex P2): with a media id, a length that arrives after the time was played still ticks it.
+    @Test fun aLengthArrivingAfterThePlayStillTicks() {
+        shadow().setMetadata(meta("Session A", null, id = "rec-1"))
+        connect(playing = true)
+        change(PlaybackState.STATE_PAUSED, t0 + 9 * min + 30_000)
+        metaChange(meta("Session A", 10, id = "rec-1"), t0 + 10 * min)
+        change(PlaybackState.STATE_PLAYING, t0 + 11 * min)
+        change(PlaybackState.STATE_PAUSED, t0 + 11 * min + 1_000)
+        assertTrue(now(t0 + 12 * min).today.done)
+    }
+
+    // Finish rule review (test gap): the player appears after the listener connected.
+    @Test fun aPlayerThatAppearsAfterTheConnectIsCounted() {
+        Robolectric.buildService(MisuraListener::class.java).create().get().onListenerConnected(); idle()
+        shadow().setPlaybackState(state(PlaybackState.STATE_PLAYING))
+        shadowOf(ctx.getSystemService(MediaSessionManager::class.java)).addController(controller); idle()
+        assertTrue(now(t0 + 9 * min).today.done)
+    }
+
+    // Finish rule review (Codex P2): a session list that arrives as the listener goes can't reopen playback after the disconnect.
+    @Test fun aSessionListAtTheDisconnectCannotReopenPlayback() {
+        Robolectric.buildService(MisuraListener::class.java).create().get().onListenerConnected(); idle()
+        shadow().setPlaybackState(state(PlaybackState.STATE_PLAYING))
+        val main = android.os.Handler(Looper.getMainLooper())
+        main.post { shadowOf(ctx.getSystemService(MediaSessionManager::class.java)).addController(controller) } // the list arrives first…
+        MisuraListener.instance!!.onListenerDisconnected() // …and the disconnect is queued right behind it
+        idle()
+        assertEquals(emptySet<String>(), widgets.tallies.open())
+        assertEquals(0L, now(t0 + 30 * min).evidence.playedMs)
+    }
+
+    // Finish rule review (test gap): a finish is saved with Home closed, through the graph's own wiring (no Widgets.current() here).
+    @Test fun aFinishIsSavedWithHomeClosed() {
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        val m = MediaWatcher(ctx, widgets.tallies, widgets.art, widgets::wanted, { clock }, { zone }, onChange = { widgets.recordEvidence(scope, { clock }, { zone }) }, io = { it() })
+        MisuraListener.onConnection = { up -> if (up) m.connect(ComponentName(ctx, MisuraListener::class.java)) else m.disconnect() }
+        connect(playing = true)
+        change(PlaybackState.STATE_PAUSED, t0 + 10 * min)
+        val until = System.currentTimeMillis() + 5_000
+        while (runBlocking { widgets.store.all() }.single().done.isEmpty() && System.currentTimeMillis() < until) Thread.sleep(20)
+        assertEquals(t0 + 9 * min, runBlocking { widgets.store.all() }.single().done.single().at)
+    }
 }

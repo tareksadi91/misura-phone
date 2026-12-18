@@ -4,12 +4,12 @@ import com.misura.core.widget.HabitRecord
 import com.misura.core.widget.HabitToday
 import com.misura.core.widget.app
 import com.misura.core.widget.refusal
-import com.misura.core.widget.migrated
 import com.misura.core.widget.today
 import com.misura.core.widget.withEvidence
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.time.ZoneId
+import kotlinx.coroutines.launch
 
 /** A habit as Home shows it now: the kept record, how it stands today, and what today's playback says. */
 data class HabitNow(val record: HabitRecord, val today: HabitToday, val evidence: com.misura.core.widget.Evidence)
@@ -43,13 +43,21 @@ class Widgets(val store: RoomWidgetStore, val tallies: MediaTallies, val art: Co
     fun evidenceChanged() { tick.value++ }
 
     /**
+     * What the media watcher calls on new evidence (the app graph wires exactly this): Home hears of it, and a finish is recorded in the
+     * store at once, whether Home is open or not.
+     */
+    fun recordEvidence(scope: kotlinx.coroutines.CoroutineScope, clock: () -> Long = System::currentTimeMillis, zone: () -> ZoneId = ZoneId::systemDefault) {
+        evidenceChanged()
+        scope.launch { runCatching { current(clock(), zone()) } }
+    }
+
+    /**
      * Keeps [spec] as habit [id] (new, or replacing that habit's description while its state stays), or returns why not ([refusal]).
      * Phase 1: only the debug loader calls this; Phase 2's make_widget will.
      */
     suspend fun keep(spec: com.misura.core.widget.HabitSpec, id: String, now: Long, installed: (String) -> Boolean): String? {
         spec.refusal(installed)?.let { return it }
-        val kept = spec.migrated()
-        if (store.all().any { it.id == id }) store.update(id) { it.copy(spec = kept) } else store.put(HabitRecord(id, kept, createdAt = now))
+        if (store.all().any { it.id == id }) store.update(id) { it.copy(spec = spec) } else store.put(HabitRecord(id, spec, createdAt = now))
         return null
     }
 

@@ -65,8 +65,8 @@ class MakeWidgetRouteTest {
         override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply { synchronized(seen) { seen += turns }; return replies.removeFirst() }
     }
 
-    private fun description(title: String = "Daily meditation", pkg: String = app, minutes: Int = 10) =
-        """{"title":"$title","target":{"type":"app","pkg":"$pkg"},"window":{"from":"04:00","until":"04:00"},"done":{"media":{"minutes":$minutes}},"whenDone":"tick","size":"medium"}"""
+    private fun description(title: String = "Daily meditation", pkg: String = app, until: String = "04:00", done: String = """{"finish":true}""") =
+        """{"title":"$title","target":{"type":"app","pkg":"$pkg"},"window":{"from":"04:00","until":"$until"},"done":$done,"whenDone":"tick","size":"medium"}"""
     private fun call(desc: String) = BrainReply.Calls(buildJsonObject {
         put("role", "model")
         put("parts", buildJsonArray { add(buildJsonObject { putJsonObject("functionCall") { put("name", "make_widget"); putJsonObject("args") { put("description", desc) } } }) })
@@ -119,7 +119,7 @@ class MakeWidgetRouteTest {
     }
 
     @Test fun aChangeReplacesTheCardAndTheOldTapAddsNothing() {
-        replies += call(description()); replies += call(description(title = "Morning sit", minutes = 20)); replies += text("Added.")
+        replies += call(description()); replies += call(description(title = "Morning sit", until = "12:00")); replies += text("Added.")
         val id = runBlocking { agent.start("make me a widget for my daily meditation", TurnOrigin.OWNER) }; settle(id)
         val first = card(id); val firstRevision = runBlocking { sessions.load(id)!!.revision }
         runBlocking { agent.followUp(id, "call it Morning sit, 20 minutes").join() }; settle(id)
@@ -138,7 +138,7 @@ class MakeWidgetRouteTest {
         replies += call(description()); replies += text("Not added.")
         val id = runBlocking { agent.start("make me a widget for my daily meditation", TurnOrigin.OWNER) }; settle(id)
         val q = card(id)
-        tool.answered(q.gate!!, Size.MEDIUM.ordinal, description(minutes = 1))
+        tool.answered(q.gate!!, Size.MEDIUM.ordinal, description(until = "11:00"))
         assertEquals(emptyList<Any>(), runBlocking { store.all() })
     }
 
@@ -156,5 +156,13 @@ class MakeWidgetRouteTest {
         assertTrue(parseHabit(q.widget!!).done.tap)
         assertTrue(runBlocking { agent.choose(id, Size.SMALL.ordinal, sessions.load(id)!!.revision).await() }); settle(id)
         assertEquals("Stretch", runBlocking { store.all() }.single().spec.title)
+    }
+
+    // Finish rule review: the tool takes no minutes rule (not even an empty one); only stored old rows are read as finish.
+    @Test fun aMinutesDescriptionFromTheModelIsRefused() {
+        replies += call(description(done = """{"media":{}}""")); replies += text("Let me ask again.")
+        val id = runBlocking { agent.start("make me a widget for my daily meditation", TurnOrigin.OWNER) }; settle(id)
+        assertFalse(runBlocking { sessions.load(id)!!.say } is Say.Question)
+        assertTrue(seen.last().toString().contains("minutes are no longer a rule"))
     }
 }

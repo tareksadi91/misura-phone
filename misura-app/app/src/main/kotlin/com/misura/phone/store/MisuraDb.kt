@@ -30,6 +30,8 @@ import java.security.MessageDigest
 @Entity(tableName = "turns") data class TurnRow(@PrimaryKey(autoGenerate = true) val rowId: Long = 0, val sessionId: String, val json: String)
 /** Trip facts per calendar trip (`"$eventId:$begin"`), encrypted; [endsAt] = the estimated arrival plus the late-news window (`keepUntil`), after which the row goes. */
 @Entity(tableName = "trip_facts") data class TripFactRow(@PrimaryKey val key: String, val endsAt: Long, val json: String)
+/** Home widgets (18 Dec): one encrypted row per habit (its description plus the owner's state, `HabitRecord`). */
+@Entity(tableName = "widgets") data class WidgetRow(@PrimaryKey val id: String, val json: String)
 @Entity(tableName = "answers") data class AnswerRow(@PrimaryKey(autoGenerate = true) val rowId: Long = 0, val requestId: String, val json: String, @ColumnInfo(defaultValue = "0") val sentAt: Long = 0)
 
 @Dao
@@ -67,10 +69,14 @@ interface MisuraDao {
     @Upsert suspend fun upsertTripFact(r: TripFactRow)
     @Query("SELECT * FROM trip_facts") suspend fun tripFacts(): List<TripFactRow>
     @Query("DELETE FROM trip_facts WHERE endsAt <= :now") suspend fun pruneTripFacts(now: Long)
+    @Query("SELECT * FROM widgets") suspend fun widgets(): List<WidgetRow>
+    @Query("SELECT * FROM widgets WHERE id = :id") suspend fun widget(id: String): WidgetRow?
+    @Upsert suspend fun upsertWidget(r: WidgetRow)
+    @Query("DELETE FROM widgets WHERE id = :id") suspend fun deleteWidget(id: String)
     @Query("SELECT * FROM turns WHERE sessionId = :sessionId AND rowId > :after ORDER BY rowId LIMIT :limit") suspend fun turnsAfter(sessionId: String, after: Long, limit: Int): List<TurnRow>
 }
 
-@Database(entities = [TaskRow::class, ApprovalRow::class, AttemptRow::class, ExpectationRow::class, SeenRow::class, AnswerRow::class, SessionRow::class, TurnRow::class, TripFactRow::class], version = 4, exportSchema = true)
+@Database(entities = [TaskRow::class, ApprovalRow::class, AttemptRow::class, ExpectationRow::class, SeenRow::class, AnswerRow::class, SessionRow::class, TurnRow::class, TripFactRow::class, WidgetRow::class], version = 5, exportSchema = true)
 abstract class MisuraDb : RoomDatabase() {
     abstract fun dao(): MisuraDao
     companion object {
@@ -102,9 +108,14 @@ abstract class MisuraDb : RoomDatabase() {
                 db.execSQL("CREATE TABLE IF NOT EXISTS `trip_facts` (`key` TEXT NOT NULL, `endsAt` INTEGER NOT NULL, `json` TEXT NOT NULL, PRIMARY KEY(`key`))")
             }
         }
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `widgets` (`id` TEXT NOT NULL, `json` TEXT NOT NULL, PRIMARY KEY(`id`))")
+            }
+        }
         // ponytail: v1 never left the emulator, so it's rebuilt instead of migrated. From v2 on, schemas are exported and migrations get tests.
         fun open(ctx: Context, name: String = "misura.db"): MisuraDb =
-            Room.databaseBuilder(ctx, MisuraDb::class.java, name).addMigrations(MIGRATION_2_3, MIGRATION_3_4).fallbackToDestructiveMigrationFrom(true, 1).build()
+            Room.databaseBuilder(ctx, MisuraDb::class.java, name).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).fallbackToDestructiveMigrationFrom(true, 1).build()
     }
 }
 

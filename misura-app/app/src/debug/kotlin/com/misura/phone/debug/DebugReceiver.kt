@@ -32,6 +32,8 @@ import kotlinx.coroutines.launch
  * `shot` + `app` [+ `w`, `h`, `dpi`, `scrolls`, `link` = a URL opened inside the app, `hold` = seconds to keep the display open afterwards]: opens the app on a hidden display of that size, writes shot-<pkg>-<w>.jpg and tree-<pkg>-<w>.txt (full node tree) to the app's files dir. Measurement spike.
  * `nav` + `action` (start + `place`/`label`/`lat`/`lng`/`mode` | stop | sim + `speed` | anything else = ready?): pocket navigation checks.
  * `trace` [+ `session`, `clear`=yes]: writes the run trace (metadata only) to files/trace-export.jsonl, or deletes that copy.
+ * `widget` + `json` (a habit description, spec §6) [+ `id`, default `habit1`]: adds or replaces that habit (state kept); `widget` + `remove` = id
+ *   removes one; `widget` alone lists ids. Phase 1 of Home widgets (18 Dec): how the first habits are made; release builds have no receiver.
  * `reset`: closes every open expectation and cancels every unfinished task that can be cancelled (manual testing).
  */
 class DebugReceiver : BroadcastReceiver() {
@@ -42,6 +44,21 @@ class DebugReceiver : BroadcastReceiver() {
         MisuraGraph.scope.launch {
             try {
                 when (i.getStringExtra("cmd")) {
+                    "widget" -> {
+                        val w = MisuraGraph.widgets
+                        val json = i.getStringExtra("json"); val remove = i.getStringExtra("remove")
+                        val said = when {
+                            remove != null -> { w.store.remove(remove); "removed $remove" }
+                            json != null -> runCatching { com.misura.core.widget.parseHabit(json) }.fold({ spec ->
+                                val id = i.getStringExtra("id") ?: "habit1"
+                                w.keep(spec, id, System.currentTimeMillis()) { p -> runCatching { ctx.packageManager.getPackageInfo(p, 0) }.isSuccess }
+                                    ?.let { "refused: $it" } ?: "kept $id"
+                            }, { "refused: not a habit description (${it.javaClass.simpleName})" })
+                            else -> "widgets: " + w.store.all().joinToString { "${it.id}${if (it.enabled) "" else " (off)"}" }
+                        }
+                        android.util.Log.i("MisuraWidget", said); pending.resultData = said
+                        w.watcher?.refresh()
+                    }
                     "notifications" -> i.getStringExtra("app")?.let { pkg ->
                         com.misura.phone.notify.NotificationAccess(ctx).setBlocked(pkg, i.getBooleanExtra("blocked", false))
                     }

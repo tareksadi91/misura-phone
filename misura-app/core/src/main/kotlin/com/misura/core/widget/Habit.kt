@@ -148,18 +148,17 @@ fun HabitSpec.line(size: Size, done: DoneLine?, week: Week?): String = when {
         (since?.let { add(days, it, now, zone) } ?: days)[day.toString()] ?: 0L
     /** Keeps the last seven accounting days (the large tile's week needs no more). */
     fun pruned(today: LocalDate): MediaTally = copy(days = days.filterKeys { runCatching { LocalDate.parse(it) }.getOrNull()?.let { d -> d > today.minusDays(7) } == true })
+}
 
-    private companion object {
-        fun add(days: Map<String, Long>, from: Long, to: Long, zone: ZoneId): Map<String, Long> {
-            val out = days.toMutableMap()
-            var t = from
-            while (t < to) {
-                val day = accountingDay(t, zone)
-                val end = minOf(to, startOf(day.plusDays(1), zone))
-                out[day.toString()] = (out[day.toString()] ?: 0L) + (end - t)
-                t = end
-            }
-            return out
-        }
+/** Adds the playing interval [from, to) to [days], split at each 04:00. */
+private fun add(days: Map<String, Long>, from: Long, to: Long, zone: ZoneId): Map<String, Long> {
+    val out = days.toMutableMap()
+    var t = from
+    while (t < to) {
+        val day = accountingDay(t, zone)
+        val end = minOf(to, startOf(day.plusDays(1), zone))
+        out[day.toString()] = (out[day.toString()] ?: 0L) + (end - t)
+        t = end
     }
+    return out
 }

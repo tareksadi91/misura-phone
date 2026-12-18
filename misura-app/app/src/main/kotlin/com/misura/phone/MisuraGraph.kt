@@ -37,6 +37,8 @@ object MisuraGraph {
     lateinit var inbox: RoomInboxStore; private set
     lateinit var sessions: RoomSessionStore; private set
     lateinit var tripFacts: com.misura.phone.store.RoomTripFactStore; private set
+    /** Home's habit widgets (18 Dec): store, listened time, covers. */
+    lateinit var widgets: com.misura.phone.widget.Widgets; private set
     /** The run trace, debug builds only (read by DebugReceiver `cmd trace`). */
     var traceStore: com.misura.phone.store.TraceStore? = null; private set
     lateinit var controller: Controller; private set
@@ -236,6 +238,15 @@ object MisuraGraph {
         val tripFeed = com.misura.phone.nextup.TripFactFeed(com.misura.core.nextup.TripFactReader(tripBrain, tripCalendar::events, tripFacts, System::currentTimeMillis,
             log = { if (BuildConfig.DEBUG || BuildConfig.DIAGNOSTICS) android.util.Log.i("MisuraAgent", it) }), scope)
         MisuraListener.onShown = tripFeed::posted
+        // Habit widgets (18 Dec): listened time from media sessions, read through the listener's access; done is recorded as soon as it is seen.
+        widgets = com.misura.phone.widget.Widgets(com.misura.phone.widget.RoomWidgetStore(db), com.misura.phone.widget.MediaTallies(app), com.misura.phone.widget.CoverArt(app))
+        val media = com.misura.phone.widget.MediaWatcher(app, widgets.tallies, widgets.art, widgets::wanted, onChange = {
+            widgets.evidenceChanged(); scope.launch { runCatching { widgets.current(System.currentTimeMillis(), java.time.ZoneId.systemDefault()) } }
+        })
+        widgets.watcher = media
+        val listener = android.content.ComponentName(app, MisuraListener::class.java)
+        MisuraListener.onConnection = { up -> if (up) media.connect(listener) else media.disconnect() }
+        scope.launch { runCatching { widgets.current(System.currentTimeMillis(), java.time.ZoneId.systemDefault()) }; if (MisuraListener.instance != null) media.connect(listener) }
         MisuraListener.onCaptured = { _, c ->
             scope.launch { c.msgs.forEach { m -> runCatching { router.route(m, System.currentTimeMillis()) } } }
         }

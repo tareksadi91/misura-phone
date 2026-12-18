@@ -15,6 +15,9 @@ import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.platform.app.InstrumentationRegistry
 import com.misura.core.agent.Agent
 import com.misura.core.agent.Brain
@@ -124,6 +127,18 @@ class WidgetPickTest {
         rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
         waitFor(hasTestTag("habit-tile"))
         waitFor(hasText("Daily meditation"))
+    }
+
+    @Test fun theHeadlineStaysStillWhileSwipingSizes() {
+        val id = start(); show(id)
+        waitFor(hasText("Pick a size"))
+        fun top() = rule.onNodeWithText("Pick a size").getUnclippedBoundsInRoot().top
+        fun dots() = rule.onNodeWithTag("pick-size").getUnclippedBoundsInRoot().top
+        while (count(hasText("Small · a line, like a shortcut")) == 0) { rule.onNode(hasTestTag("widget-pick")).performTouchInput { swipeRight() }; rule.waitForIdle() }
+        val smallTop = top(); val smallName = dots()
+        while (count(hasText("Large · plus this week")) == 0) { rule.onNode(hasTestTag("widget-pick")).performTouchInput { swipeLeft() }; rule.waitForIdle() }
+        top() shouldBe smallTop
+        dots() shouldBe smallName
     }
 
     @Test fun changeGivesTheFieldAndTheNewCardReplacesTheOld() {

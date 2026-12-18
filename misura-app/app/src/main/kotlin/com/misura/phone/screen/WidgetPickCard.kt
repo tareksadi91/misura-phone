@@ -91,9 +91,16 @@ fun WidgetPickCard(spec: HabitSpec, cover: (String) -> android.graphics.Bitmap?,
     Column(Modifier.fillMaxWidth().testTag("widget-pick"), verticalArrangement = Arrangement.spacedBy(M.p)) {
       Column(Modifier.weight(1f, fill = false).verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(M.p)) {
         Text("Pick a size", style = T.who, modifier = Modifier.padding(horizontal = M.gutter - M.m).padding(bottom = 8.u).semantics { heading() })
-        HorizontalPager(pager, Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 28.u), verticalAlignment = Alignment.CenterVertically) { page ->
+        // One height for all three sizes: the Large tile, laid out but never drawn, sets the room; the pager fills it and centres each
+        // preview in it, so nothing below or above moves while the owner swipes.
+        Box(Modifier.fillMaxWidth()) {
+        fun face(s: Size) = HabitFace(spec.title, appName, spec.line(s, null, wk), false, wk, labels, coverImage, mark)
+        Box(Modifier.fillMaxWidth().padding(horizontal = 28.u).graphicsLayer { alpha = 0f }.clearAndSetSemantics { }) {
+            HabitTile(face(Size.LARGE), true, {}, {}, emptyList())
+        }
+        HorizontalPager(pager, Modifier.matchParentSize(), contentPadding = PaddingValues(horizontal = 28.u), verticalAlignment = Alignment.CenterVertically) { page ->
             val s = Size.entries[page]
-            val face = HabitFace(spec.title, appName, spec.line(s, null, wk), false, wk, labels, coverImage, mark)
+            val face = face(s)
             // Seen, not used: the previews are pictures of the tile (no taps, one description for TalkBack).
             Box(Modifier.testTag("pick-" + s.name.lowercase()).fillMaxWidth().graphicsLayer { scaleX = PREVIEW_SCALE; scaleY = PREVIEW_SCALE }
                 .clearAndSetSemantics { contentDescription = "${spec.title}, ${s.name.lowercase()} widget" }) {
@@ -101,6 +108,7 @@ fun WidgetPickCard(spec: HabitSpec, cover: (String) -> android.graphics.Bitmap?,
                     HabitLine(face, {}, {}, emptyList())
                 } else HabitTile(face, s == Size.LARGE, {}, {}, emptyList())
             }
+        }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
             Size.entries.forEach { s -> Box(Modifier.padding(horizontal = 3.5.u).size(7.u).background(if (s == size) M.text else M.barOff, CircleShape)) }

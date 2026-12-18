@@ -93,7 +93,7 @@ class HabitMediaRouteTest {
         val h = now(t0 + 20 * min)
         assertTrue(h.today.done)
         assertEquals(11 * min, h.playedMs)
-        assertTrue(ctx.getSharedPreferences("media-tally", Context.MODE_PRIVATE).getString(app, null)!!.startsWith(StorageCipher.PREFIX))
+        assertTrue(ctx.getSharedPreferences("media-tally", Context.MODE_PRIVATE).all.values.all { (it as String).startsWith(StorageCipher.PREFIX) })
         assertEquals(t0 + 20 * min, h.today.mark!!.at)
         // Kept: the store has today's mark (encrypted), so it stays done after the tally is gone.
         assertTrue(runBlocking { db.dao().widgets() }.single().json.startsWith(StorageCipher.PREFIX))
@@ -133,5 +133,39 @@ class HabitMediaRouteTest {
         shadow().setMetadata(meta); shadow().executeOnMetadataChanged(meta); idle()
         assertTrue(widgets.art.file(app).readBytes().decodeToString(0, StorageCipher.PREFIX.length) == StorageCipher.PREFIX) // sealed on disk
         assertEquals(40, widgets.art.load(app)!!.width)
+    }
+
+    // Review round 1 (Codex P2): an open interval lives in memory only. A process death mid-playback loses it, never invents time.
+    @Test fun aProcessDeathMidPlaybackInventsNoTime() {
+        connect(playing = true)
+        clock = t0 + 2 * min
+        // The process dies (no state change, no disconnect): a new process has a new tally object over the same storage.
+        val reborn = Widgets(RoomWidgetStore(db, cipher), MediaTallies(ctx, cipher), CoverArt(ctx, cipher))
+        val h = runBlocking { reborn.current(t0 + 30 * min, zone).single() }
+        assertEquals(0L, h.playedMs)
+        assertFalse(h.today.done)
+    }
+
+    // Review round 1 (Codex P2): which apps were listened to is not readable from the preference file's keys.
+    @Test fun noPackageNameInPlainPreferenceKeys() {
+        connect(playing = true)
+        change(PlaybackState.STATE_PAUSED, t0 + 4 * min)
+        val prefs = ctx.getSharedPreferences("media-tally", Context.MODE_PRIVATE).all
+        assertTrue(prefs.isNotEmpty())
+        assertTrue(prefs.keys.none { app in it })
+        assertTrue(prefs.values.all { (it as String).startsWith(StorageCipher.PREFIX) && app !in it })
+        assertEquals(4 * min, now(t0 + 5 * min).playedMs)
+    }
+
+    // Review round 1 (Codex P2): switching a habit on (Settings writes the store) starts watching its app at once, without Home.
+    @Test fun aHabitSwitchedOnIsWatchedWithoutHome() {
+        runBlocking { widgets.store.update("habit1") { it.copy(enabled = false) }; widgets.current(t0, zone) }
+        connect(playing = true)
+        clock = t0 + 1 * min
+        runBlocking { widgets.store.update("habit1") { it.copy(enabled = true) } } // what the Settings switch does
+        val until = System.currentTimeMillis() + 5_000
+        while (app !in widgets.wanted() && System.currentTimeMillis() < until) Thread.sleep(10)
+        idle()
+        assertEquals(10 * min, now(t0 + 11 * min).playedMs)
     }
 }

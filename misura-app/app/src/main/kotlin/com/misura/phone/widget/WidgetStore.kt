@@ -22,6 +22,8 @@ class RoomWidgetStore(db: MisuraDb, private val cipher: StorageCipher = StorageC
     private val lock = Mutex()
     private val tick = MutableStateFlow(0)
     val changes: StateFlow<Int> = tick
+    /** Runs after every committed change, on the writer's IO context (one owner: [Widgets], to keep the watched apps in step). */
+    @Volatile var committed: (suspend () -> Unit)? = null
 
     suspend fun all(): List<HabitRecord> = withContext(Dispatchers.IO) {
         dao.widgets().mapNotNull { r -> cipher.decrypt(r.json)?.let { runCatching { codec.decodeFromString(HabitRecord.serializer(), it) }.getOrNull() } }
@@ -46,6 +48,6 @@ class RoomWidgetStore(db: MisuraDb, private val cipher: StorageCipher = StorageC
     private fun seal(r: HabitRecord) = cipher.encryptStrict(codec.encodeToString(HabitRecord.serializer(), r)) ?: throw StorageUnavailableException()
 
     private suspend fun write(block: suspend () -> Boolean) {
-        if (withContext(Dispatchers.IO) { lock.withLock { block() } }) tick.value++
+        if (withContext(Dispatchers.IO) { lock.withLock { block() } }) { tick.value++; withContext(Dispatchers.IO) { committed?.invoke() } }
     }
 }

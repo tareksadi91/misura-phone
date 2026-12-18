@@ -24,6 +24,8 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
@@ -224,5 +226,21 @@ class HomeHabitTest {
         waitFor(tile)
         val label = rule.onNode(hasTestTag("habit-label")).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].joinToString { it.text }
         check(label == label.uppercase() && label.isNotBlank()) { "label \"$label\"" }
+    }
+
+    /** Review round 1 (Codex P2): a placement change while a habit is renamed (the keyboard moving the room) never recreates its field or drops the draft. */
+    @Test fun renamingKeepsTheDraftWhenTheRoomChanges() {
+        keep(); home()
+        waitFor(tile)
+        // Start where this habit fits only as a line, rename it, then give Home room for its tile.
+        (900 downTo 200 step 20).map { it.dp }.first { d -> height = d; settle(); count(tile) == 0 && count(row) > 0 }
+        rule.onNode(row).performTouchInput { longClick() }
+        waitFor(hasText("Rename")); rule.onNodeWithText("Rename").performClick()
+        val field = androidx.compose.ui.test.hasContentDescription("Widget name")
+        check(runCatching { waitFor(field) }.isSuccess) { "no rename field on the line" }
+        rule.onNode(field).performTextReplacement("Morning sit")
+        height = 1200.dp; settle()
+        check(runCatching { waitFor(field) }.isSuccess) { "the rename field went when the room grew" }
+        rule.onNode(field).assert(hasText("Morning sit"))
     }
 }

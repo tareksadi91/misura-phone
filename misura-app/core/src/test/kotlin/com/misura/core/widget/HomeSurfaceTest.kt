@@ -113,6 +113,19 @@ class HomeSurfaceTest {
         homeSurface(room(10f, shortcuts = 6, margin = 0.5f), listOf(nextUp())).spare shouldBe 2.5f
     }
 
+    // Review round 1 (Codex P2): a line freed by growing one widget goes to a widget skipped earlier before shortcuts 4–6 take it.
+    @Test fun aWidgetSkippedForWantOfALineIsRefitBeforeShortcutsFourToSix() {
+        val s = homeSurface(room(30f, tasks = 2, shortcuts = 6), listOf(habit("a", 5), habit("b", 6, medium = null)))
+        s.widgets shouldBe listOf(Placed("a", MEDIUM), Placed("b", SMALL)); s.shortcuts shouldBe 3
+    }
+
+    // Review round 1 (Codex P2): the widget being renamed is reserved as its line, whatever the room, like a renamed shortcut.
+    @Test fun theWidgetBeingEditedKeepsItsLineWhateverTheRoom() {
+        val editing = habit("e", 9).copy(editing = true)
+        for (space in listOf(30f, 6f, 3f, 0f)) homeSurface(room(space, tasks = 3), listOf(editing, nextUp())).widgets.first { it.id == "e" } shouldBe Placed("e", SMALL)
+        homeSurface(room(30f, tasks = 6, shortcuts = 0), listOf(editing)).widgets shouldBe listOf(Placed("e", SMALL))
+    }
+
     @Test fun ordersBySoonerFirstIdBreaksTies() {
         homeSurface(room(30f, shortcuts = 3), listOf(habit("b", 5), habit("a", 5))).widgets shouldBe listOf(Placed("a", MEDIUM), Placed("b", SMALL))
     }

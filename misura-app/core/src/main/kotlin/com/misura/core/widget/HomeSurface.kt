@@ -10,7 +10,9 @@ enum class CandidateKind { NEXT_UP, HABIT }
  * more urgent), [tiles] the tile sizes it may take with their measured heights (the tile's top gap included), [line] whether it can
  * shrink to a Home line.
  */
-data class Candidate(val id: String, val kind: CandidateKind, val urgency: Long, val done: Boolean, val tiles: Map<Size, Float>, val line: Boolean)
+data class Candidate(val id: String, val kind: CandidateKind, val urgency: Long, val done: Boolean, val tiles: Map<Size, Float>, val line: Boolean,
+    /** Being edited (renamed) right now: reserved as its line whatever the room, so nothing (the keyboard taking room) moves or recreates its field. */
+    val editing: Boolean = false)
 
 /** Next-up's urgency: its estimated start, or its estimated end once under way. */
 fun NextUp.urgency(now: Long): Long = if (now < estimatedBegin) estimatedBegin else estimatedEnd
@@ -33,9 +35,10 @@ private const val NOISE = 1e-3f
 
 /**
  * The one order for Home's space (spec §3), replacing the old tile-beside-shortcuts trade:
- * 1. reserve the tasks and the first [HomeRoom.floor] shortcuts;
+ * 1. reserve the tasks, the first [HomeRoom.floor] shortcuts (which include a noted or renamed one) and a widget being edited (as its
+ *    line): every placement reservation lives here;
  * 2. unfinished widgets by urgency, first each at its smallest size that fits (both jobs before one bigger), then each grown to the
- *    largest that still fits; at most one habit tile;
+ *    largest that still fits, then any skipped for want of room refit into what growing left; at most one habit tile;
  * 3. shortcuts after the floor while lines and height last; 4. done widgets the same way. Lines count against the six-line budget,
  *    tiles only against the height. With only next-up this is exactly the old trade (pinned in tests).
  */
@@ -62,7 +65,8 @@ fun homeSurface(room: HomeRoom, candidates: List<Candidate>): Surface {
     }
     fun place(group: List<Candidate>) {
         val ordered = group.sortedWith(compareBy({ it.urgency }, { it.id }))
-        for (c in ordered) sizes(c).firstOrNull { s -> allowed(c, s) && cost(c, s).let { (l, h, t) -> fits(l, h, t) } }?.let { take(c, it) }
+        fun fit() { for (c in ordered) if (c !in placed) sizes(c).firstOrNull { s -> allowed(c, s) && cost(c, s).let { (l, h, t) -> fits(l, h, t) } }?.let { take(c, it) } }
+        fit()
         for (c in ordered) {
             val now = placed[c] ?: continue
             val (l0, h0, t0) = cost(c, now)
@@ -70,11 +74,13 @@ fun homeSurface(room: HomeRoom, candidates: List<Candidate>): Surface {
                 (now != Size.SMALL || allowed(c, s)) && cost(c, s).let { (l, h, t) -> fits(l - l0, h - h0, t - t0) }
             }?.let { take(c, it) }
         }
+        fit() // a line freed by growing goes to a widget skipped before, never to shortcuts 4–6 first (review round 1)
     }
 
-    place(candidates.filter { !it.done })
+    candidates.filter { it.editing && it.line }.forEach { take(it, Size.SMALL) }
+    place(candidates.filter { !it.done && it !in placed })
     while (shortcuts < room.shortcuts && fits(1, 0f, 0)) { shortcuts++; lines++ }
-    place(candidates.filter { it.done })
+    place(candidates.filter { it.done && it !in placed })
     val spare = room.space - lines * room.row - tilesH - (if (tiles > 0) room.margin else 0f)
     val order = candidates.sortedWith(compareBy({ it.done }, { it.urgency }, { it.id }))
     return Surface(order.mapNotNull { c -> placed[c]?.let { Placed(c.id, it) } }, shortcuts, spare)

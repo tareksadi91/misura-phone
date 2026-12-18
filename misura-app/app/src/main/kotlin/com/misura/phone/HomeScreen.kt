@@ -1239,7 +1239,7 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
             tiles = buildMap {
                 if (chosen >= com.misura.core.widget.Size.MEDIUM) put(com.misura.core.widget.Size.MEDIUM, habitHeight(h, false).value)
                 if (chosen >= com.misura.core.widget.Size.LARGE) put(com.misura.core.widget.Size.LARGE, habitHeight(h, true).value)
-            }, line = true)
+            }, line = true, editing = renameId == widgetKey(h)) // the allocator reserves the one being renamed (as a renamed shortcut's floor)
     }
     val besideFloor = noted ?: renamed
     val surface = com.misura.core.widget.homeSurface(com.misura.core.widget.HomeRoom(space = (maxHeight - header - tail).value, row = rowHeight.value,

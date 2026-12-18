@@ -24,25 +24,43 @@ import java.time.ZoneId
 
 private val tallyJson = Json { ignoreUnknownKeys = true }
 
-/** Listened time per app (spec §4), in app-private preferences, sealed (fail closed: nothing is written without the key); never a title or anything else about what played. */
+/**
+ * Listened time per app (spec §4). Only closed time is kept: every app's days in one sealed preference value (fail closed; no package name
+ * in a plain key, never a title). An open playing interval lives in this object's memory only, so a process death mid-playback loses that
+ * interval instead of counting up to whenever Misura runs again (review round 1); the watcher starts a new one when it sees playback.
+ */
 class MediaTallies(ctx: Context, private val cipher: StorageCipher = StorageCipher.shared) {
     private val prefs = ctx.applicationContext.getSharedPreferences("media-tally", Context.MODE_PRIVATE)
+    private val live = HashMap<String, Long>()
+    private val codec = kotlinx.serialization.builtins.MapSerializer(kotlinx.serialization.serializer<String>(), MediaTally.serializer())
 
-    fun get(pkg: String): MediaTally = synchronized(prefs) {
-        prefs.privateString(pkg, cipher)?.let { runCatching { tallyJson.decodeFromString(MediaTally.serializer(), it) }.getOrNull() } ?: MediaTally()
-    }
+    private fun stored(): Map<String, MediaTally> =
+        prefs.privateString(KEY, cipher)?.let { runCatching { tallyJson.decodeFromString(codec, it) }.getOrNull() }.orEmpty()
 
-    /** True when the tally changed. */
+    fun get(pkg: String): MediaTally = synchronized(prefs) { (stored()[pkg] ?: MediaTally()).copy(since = live[pkg]) }
+
+    /** True when the tally changed. Closed time is written only when it changed; a failed sealed write keeps the old value. */
     fun update(pkg: String, f: (MediaTally) -> MediaTally): Boolean = synchronized(prefs) {
-        val old = get(pkg); val next = f(old)
-        next != old && prefs.putSecret(pkg, tallyJson.encodeToString(MediaTally.serializer(), next), cipher)
+        val all = stored()
+        val old = (all[pkg] ?: MediaTally()).copy(since = live[pkg]); val next = f(old)
+        if (next == old) return@synchronized false
+        if (next.since != null) live[pkg] = next.since!! else live.remove(pkg)
+        if (next.days != old.days) prefs.putSecret(KEY, tallyJson.encodeToString(codec, all + (pkg to next.copy(since = null))), cipher)
+        true
     }
 
-    fun forget(pkg: String) = synchronized(prefs) { prefs.edit().remove(pkg).commit(); Unit }
+    fun forget(pkg: String) = synchronized(prefs) {
+        live.remove(pkg)
+        val all = stored()
+        if (pkg in all) prefs.putSecret(KEY, tallyJson.encodeToString(codec, all - pkg), cipher)
+        Unit
+    }
 
-    fun open(): Set<String> = synchronized(prefs) { prefs.all.keys.filter { get(it).since != null }.toSet() }
+    fun open(): Set<String> = synchronized(prefs) { live.keys.toSet() }
 
     fun playedToday(pkg: String, now: Long, zone: ZoneId): Long = get(pkg).playedOn(accountingDay(now, zone), now, zone)
+
+    private companion object { const val KEY = "tallies" }
 }
 
 /**

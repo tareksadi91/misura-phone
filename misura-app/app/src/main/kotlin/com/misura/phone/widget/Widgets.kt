@@ -24,6 +24,14 @@ class Widgets(val store: RoomWidgetStore, val tallies: MediaTallies, val art: Co
     val evidence: StateFlow<Int> = tick
     var watcher: MediaWatcher? = null
 
+    // The watched apps follow committed widget changes (a Settings switch, the loader, a removal), not Home's refreshes (review round 1).
+    init { store.committed = { rewatch(store.all()) } }
+
+    private fun rewatch(all: List<HabitRecord>) {
+        val apps = all.filter { it.enabled && it.spec.done.media != null }.mapNotNull { it.spec.app }.toSet()
+        if (apps != watching) { watching = apps; watcher?.refresh() }
+    }
+
     /** The apps whose media sessions count: the targets of enabled media habits. */
     fun wanted(): Set<String> = watching
 
@@ -49,8 +57,7 @@ class Widgets(val store: RoomWidgetStore, val tallies: MediaTallies, val art: Co
 
     suspend fun current(now: Long, zone: ZoneId): List<HabitNow> {
         val all = store.all()
-        val apps = all.filter { it.enabled && it.spec.done.media != null }.mapNotNull { it.spec.app }.toSet()
-        if (apps != watching) { watching = apps; watcher?.refresh() }
+        rewatch(all) // the first read after start; later changes arrive through the store
         return all.map { r ->
             val played = r.spec.app?.takeIf { r.spec.done.media != null }?.let { tallies.playedToday(it, now, zone) } ?: 0L
             val kept = r.withEvidence(played, now, zone)

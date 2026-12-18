@@ -38,5 +38,9 @@ fun HabitRecord.withEvidence(playedMs: Long, now: Long, zone: ZoneId): HabitReco
 /** Swiped away: hidden until its next window. */
 fun HabitRecord.hide(now: Long, zone: ZoneId): HabitRecord = copy(hiddenUntil = spec.nextWindowStart(now, zone))
 
+/** This week since the widget was made (days before it existed don't count against it). */
 fun HabitRecord.week(now: Long, zone: ZoneId, firstDay: DayOfWeek): Week =
-    week(done.mapNotNull { runCatching { LocalDate.parse(it.day) }.getOrNull() }.toSet(), accountingDay(now, zone), firstDay)
+    week(done.mapNotNull { runCatching { LocalDate.parse(it.day) }.getOrNull() }.toSet(), accountingDay(now, zone), firstDay, accountingDay(createdAt, zone))
+
+/** The tile's line at its chosen size, today. */
+fun HabitRecord.line(now: Long, zone: ZoneId, firstDay: DayOfWeek, done: DoneLine?): String = spec.line(spec.size, done, week(now, zone, firstDay))

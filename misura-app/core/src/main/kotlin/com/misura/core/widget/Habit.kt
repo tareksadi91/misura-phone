@@ -116,11 +116,12 @@ enum class Dot { DONE, TODAY, EMPTY }
 /** This week as seven dots, [done] days done out of [of] (the days before today, plus today once done). */
 data class Week(val dots: List<Dot>, val done: Int, val of: Int)
 
-fun week(doneDays: Set<LocalDate>, today: LocalDate, firstDay: DayOfWeek): Week {
+/** [since] = the first day that counts (the widget's own first day): days before it are never "not done". */
+fun week(doneDays: Set<LocalDate>, today: LocalDate, firstDay: DayOfWeek, since: LocalDate? = null): Week {
     val start = today.minusDays(Math.floorMod(today.dayOfWeek.value - firstDay.value, 7).toLong())
     val days = (0L until 7L).map { start.plusDays(it) }
     val dots = days.map { d -> when { d in doneDays -> Dot.DONE; d == today -> Dot.TODAY; else -> Dot.EMPTY } }
-    val past = days.filter { it < today }
+    val past = days.filter { it < today && (since == null || it >= since) }
     return Week(dots, past.count { it in doneDays } + (if (today in doneDays) 1 else 0), past.size + (if (today in doneDays) 1 else 0))
 }
 
@@ -131,7 +132,8 @@ data class DoneLine(val time: String, val minutes: Int?)
 fun HabitSpec.line(size: Size, done: DoneLine?, week: Week?): String = when {
     done != null -> "Done today at ${done.time}" + (done.minutes?.let { " · $it min" } ?: "")
     // Short enough to sit beside Play on a narrow tile at large text (phone round, 18 Dec).
-    size == Size.LARGE && week != null -> "${week.done} of ${week.of} days"
+    // No day to count yet (its first day): the day's own line, never "0 of 0".
+    size == Size.LARGE && week != null && week.of > 0 -> "${week.done} of ${week.of} days"
     this.done.media != null -> "${this.done.media.minutes} min today"
     else -> "Today"
 }

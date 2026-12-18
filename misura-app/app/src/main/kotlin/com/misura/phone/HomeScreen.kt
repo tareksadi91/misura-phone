@@ -892,11 +892,12 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                 val id = openId
                 navEpoch.incrementAndGet()
                 scope.launch {
-                    // After Change on a pick card, the words go to the model as a change to that card (Looking at: widget card), not a new request.
-                    val card = changing?.takeIf { it.first == id }?.let { com.misura.core.agent.Looking(it.second, "widget", "widget card") }
+                    // After Change on a pick card, the next words go to the model as a change to that card, not a new request; only while that
+                    // very card is still the one in front (its gate), and only once (Codex P2, 18 Dec).
+                    val card = changing?.takeIf { (sid, gate) -> sid == id && (open?.takeIf { it.s.id == id }?.s?.say as? Say.Question)?.gate == gate }
                     changing = null
                     if (id == null || cleared || finished) startTask(t, com.misura.core.agent.TurnOrigin.OWNER)
-                    else agent.followUp(id, t, card ?: note)
+                    else agent.followUp(id, t, note, change = card?.let { "widget card" })
                 }
             }
             // Nothing typed: the button is hold-to-talk (stands in for the side key, like the field).

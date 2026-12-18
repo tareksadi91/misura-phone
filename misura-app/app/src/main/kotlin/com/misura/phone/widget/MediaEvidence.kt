@@ -64,14 +64,18 @@ class MediaTallies(ctx: Context, private val cipher: StorageCipher = StorageCiph
 }
 
 /**
- * The last cover each app gave its media session (the image the system player shows), kept in app-private files so the tile has it
- * before today's first play. One sealed file per app (fail closed), named by a hash of the package; scaled down.
+ * The last cover each app gave its media session (the image the system player shows), kept in app-private files so a widget's tile and
+ * pick card have it before today's first play. One sealed file per app (fail closed), named by a hash of the package, scaled down, trimmed
+ * to the picture's opaque bounds (a cut-out cover then fills the tile) and kept with its transparency (lossy WebP with alpha, so the tile's
+ * surface shows through, never black). A bounded cache: the [MAX_COVERS] most recently written, plus every app in [keepAlways] (the apps
+ * of kept widgets), whatever its age.
  */
-class CoverArt(ctx: Context, private val cipher: StorageCipher = StorageCipher.shared) {
+class CoverArt(ctx: Context, private val cipher: StorageCipher = StorageCipher.shared, private val keepAlways: () -> Set<String> = { emptySet() }) {
     private val dir = File(ctx.applicationContext.filesDir, "widget-art")
     private val last = HashMap<String, Bitmap>()
 
-    fun file(pkg: String): File = File(dir, MessageDigest.getInstance("SHA-256").digest(pkg.toByteArray()).joinToString("") { "%02x".format(it) }.take(24) + ".jpg")
+    private fun name(pkg: String) = MessageDigest.getInstance("SHA-256").digest(pkg.toByteArray()).joinToString("") { "%02x".format(it) }.take(24)
+    fun file(pkg: String): File = File(dir, name(pkg) + ".img")
 
     fun load(pkg: String): Bitmap? = file(pkg).takeIf { it.exists() }?.let { f ->
         runCatching { cipher.decrypt(f.readBytes())?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } }.getOrNull()
@@ -80,21 +84,45 @@ class CoverArt(ctx: Context, private val cipher: StorageCipher = StorageCipher.s
     /** Keeps [art] for [pkg] unless it is the same picture as last time; true when a new one was written. Call off the main thread. */
     fun keep(pkg: String, art: Bitmap): Boolean {
         synchronized(last) { if (last[pkg]?.let { it.sameAs(art) } == true) return false; last[pkg] = art }
-        val scale = minOf(1f, MAX_SIDE.toFloat() / maxOf(art.width, art.height))
-        val small = if (scale < 1f) Bitmap.createScaledBitmap(art, (art.width * scale).toInt().coerceAtLeast(1), (art.height * scale).toInt().coerceAtLeast(1), true) else art
-        val jpeg = java.io.ByteArrayOutputStream().also { small.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
-        val sealed = cipher.encryptStrict(jpeg) ?: return false
+        val trimmed = opaqueBounds(art)?.let { r -> if (r.width() == art.width && r.height() == art.height) art else Bitmap.createBitmap(art, r.left, r.top, r.width(), r.height()) } ?: return false
+        val scale = minOf(1f, MAX_SIDE.toFloat() / maxOf(trimmed.width, trimmed.height))
+        val small = if (scale < 1f) Bitmap.createScaledBitmap(trimmed, (trimmed.width * scale).toInt().coerceAtLeast(1), (trimmed.height * scale).toInt().coerceAtLeast(1), true) else trimmed
+        val bytes = java.io.ByteArrayOutputStream().also { small.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, it) }.toByteArray()
+        val sealed = cipher.encryptStrict(bytes) ?: return false
         return runCatching {
             dir.mkdirs()
+            File(dir, name(pkg) + ".jpg").delete() // the earlier format (no transparency)
             val tmp = File(dir, file(pkg).name + ".tmp")
             tmp.writeBytes(sealed)
             check(tmp.renameTo(file(pkg)))
+            prune()
         }.isSuccess
     }
 
     fun forget(pkg: String) { synchronized(last) { last.remove(pkg) }; file(pkg).delete() }
 
-    private companion object { const val MAX_SIDE = 720 }
+    /** The oldest covers beyond [MAX_COVERS] go, except those of kept widgets' apps. */
+    private fun prune() {
+        val kept = keepAlways().map { file(it).name }.toSet()
+        dir.listFiles { f -> f.name.endsWith(".img") }.orEmpty().filter { it.name !in kept }
+            .sortedByDescending { it.lastModified() }.drop(MAX_COVERS).forEach { it.delete() }
+    }
+
+    companion object {
+        private const val MAX_SIDE = 720
+        const val MAX_COVERS = 20
+
+        /** The smallest rectangle holding every pixel that is not (nearly) transparent; null for a fully transparent picture. */
+        fun opaqueBounds(b: Bitmap): android.graphics.Rect? {
+            if (!b.hasAlpha()) return android.graphics.Rect(0, 0, b.width, b.height)
+            val px = IntArray(b.width * b.height).also { b.getPixels(it, 0, b.width, 0, 0, b.width, b.height) }
+            var l = b.width; var t = b.height; var r = -1; var bottom = -1
+            for (y in 0 until b.height) for (x in 0 until b.width) if ((px[y * b.width + x] ushr 24) > 8) {
+                if (x < l) l = x; if (x > r) r = x; if (y < t) t = y; if (y > bottom) bottom = y
+            }
+            return if (r < 0) null else android.graphics.Rect(l, t, r + 1, bottom + 1)
+        }
+    }
 }
 
 /**
@@ -107,6 +135,8 @@ class MediaWatcher(
     private val ctx: Context, private val tallies: MediaTallies, private val art: CoverArt, private val wanted: () -> Set<String>,
     private val clock: () -> Long = System::currentTimeMillis, private val zone: () -> ZoneId = ZoneId::systemDefault,
     private val onChange: () -> Unit = {}, private val io: (() -> Unit) -> Unit = { Thread(it).start() },
+    /** Misura's own blocks (notification access and protected apps): a blocked app's session is never read, cover or time. */
+    private val allowed: (String) -> Boolean = { p -> com.misura.phone.notify.NotificationAccess(ctx).allows(p) && com.misura.phone.access.AppAccess.allows(p) },
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val watched = HashMap<MediaController, MediaController.Callback>()
@@ -153,7 +183,7 @@ class MediaWatcher(
     private fun evaluate(pkgs: Set<String>) {
         val want = wanted(); val now = clock(); val z = zone()
         val changed = pkgs.filter { it in want || it in tallies.open() }.fold(false) { any, pkg ->
-            val playing = watched.keys.any { it.packageName == pkg && it.playbackState?.state == PlaybackState.STATE_PLAYING } && pkg in want
+            val playing = watched.keys.any { it.packageName == pkg && it.playbackState?.state == PlaybackState.STATE_PLAYING } && pkg in want && allowed(pkg)
             tallies.update(pkg) { t -> (if (playing) t.playing(now) else t.stopped(now, z)).pruned(accountingDay(now, z)) } || any
         }
         if (changed) onChange()
@@ -161,6 +191,7 @@ class MediaWatcher(
 
     private fun keepArt(c: MediaController) {
         val pkg = c.packageName
+        if (!allowed(pkg)) return
         val m = c.metadata
         val bmp = m?.getBitmap(MediaMetadata.METADATA_KEY_ART) ?: m?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) ?: notificationArt(pkg)
         if (bmp != null) io { if (art.keep(pkg, bmp)) main.post(onChange) }

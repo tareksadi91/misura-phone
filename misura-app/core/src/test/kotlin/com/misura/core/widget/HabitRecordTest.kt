@@ -47,4 +47,13 @@ class HabitRecordTest {
     @Test fun weekReadsTheHistory() {
         rec.markDone(at(14, 9), zone).markDone(at(16, 9), zone).week(at(18, 9), zone, java.time.DayOfWeek.MONDAY).let { it.done shouldBe 2; it.of shouldBe 4 }
     }
+
+    // Round 3: the week counts only days since the widget was made; on its first day the line is the day's minutes.
+    @Test fun aWidgetMadeTodayCountsNoEarlierDays() {
+        val made = HabitRecord("w2", spec.copy(size = Size.LARGE), createdAt = at(18, 8))
+        made.week(at(18, 9), zone, java.time.DayOfWeek.MONDAY).let { it.done shouldBe 0; it.of shouldBe 0 }
+        made.line(at(18, 9), zone, java.time.DayOfWeek.MONDAY, null) shouldBe "10 min today"
+        made.week(at(20, 9), zone, java.time.DayOfWeek.MONDAY).of shouldBe 2
+        made.line(at(20, 9), zone, java.time.DayOfWeek.MONDAY, null) shouldBe "0 of 2 days"
+    }
 }

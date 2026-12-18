@@ -179,4 +179,17 @@ class HabitMediaRouteTest {
         assertEquals(40, widgets.art.load("com.example.other")!!.width)
         assertEquals(0L, now(t0 + 30 * min).playedMs) // its listened time is still not counted
     }
+
+    // Round 3 (Codex P1): an app the owner blocked in Misura is never read, its cover included.
+    @Test fun aBlockedAppsCoverIsNeverKept() {
+        shadow().setPackageName("com.example.other")
+        com.misura.phone.notify.NotificationAccess(ctx).setBlocked("com.example.other", true)
+        try {
+            connect(playing = true)
+            val art = Bitmap.createBitmap(40, 40, Bitmap.Config.ARGB_8888).apply { eraseColor(0xff993366.toInt()) }
+            val meta = MediaMetadata.Builder().putBitmap(MediaMetadata.METADATA_KEY_ART, art).build()
+            shadow().setMetadata(meta); shadow().executeOnMetadataChanged(meta); idle()
+            assertEquals(null, widgets.art.load("com.example.other"))
+        } finally { com.misura.phone.notify.NotificationAccess(ctx).setBlocked("com.example.other", false) }
+    }
 }

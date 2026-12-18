@@ -28,12 +28,16 @@ class Widgets(val store: RoomWidgetStore, val tallies: MediaTallies, val art: Co
     init { store.committed = { rewatch(store.all()) } }
 
     private fun rewatch(all: List<HabitRecord>) {
+        keptApps = all.mapNotNull { it.spec.app }.toSet()
         val apps = all.filter { it.enabled && it.spec.done.media != null }.mapNotNull { it.spec.app }.toSet()
         if (apps != watching) { watching = apps; watcher?.refresh() }
     }
 
     /** The apps whose media sessions count: the targets of enabled media habits. */
     fun wanted(): Set<String> = watching
+
+    /** Every kept widget's app: their covers stay in the cover cache whatever its age. */
+    @Volatile var keptApps: Set<String> = emptySet(); private set
 
     fun evidenceChanged() { tick.value++ }
 

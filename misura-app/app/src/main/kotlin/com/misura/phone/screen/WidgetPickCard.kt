@@ -81,7 +81,8 @@ fun WidgetPickCard(spec: HabitSpec, cover: (String) -> android.graphics.Bitmap?,
     val zone = ZoneId.systemDefault()
     val locale = java.util.Locale.getDefault()
     val firstDay = WeekFields.of(locale).firstDayOfWeek
-    val wk = week(emptySet(), accountingDay(System.currentTimeMillis(), zone), firstDay)
+    val today = accountingDay(System.currentTimeMillis(), zone)
+    val wk = week(emptySet(), today, firstDay, since = today) // a new widget: no earlier day counts
     val labels = (0L until 7L).map { firstDay.plus(it).getDisplayName(TextStyle.NARROW, locale) }
     val pager = rememberPagerState(initialPage = spec.size.ordinal) { Size.entries.size }
     val size = Size.entries[pager.currentPage]

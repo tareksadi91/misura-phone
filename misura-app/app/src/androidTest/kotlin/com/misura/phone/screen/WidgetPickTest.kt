@@ -71,9 +71,11 @@ class WidgetPickTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val replies = ArrayDeque<BrainReply>()
     private val seen = java.util.concurrent.CopyOnWriteArrayList<String>()
+    /** Every model call's whole history, as one string each (what the model reads on that call). */
+    private val histories = java.util.concurrent.CopyOnWriteArrayList<String>()
     private val brain = object : Brain {
         override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
-            seen += turns.last().content.toString()
+            seen += turns.last().content.toString(); histories += turns.joinToString("\n") { it.content.toString() }
             return replies.removeFirstOrNull() ?: text("Done.")
         }
     }
@@ -151,9 +153,18 @@ class WidgetPickTest {
     @Test fun changeTypedThroughTheFieldReplacesTheCard() {
         val id = start(); show(id)
         waitFor(hasText("Pick a size"))
+        val before = rule.onNodeWithText("Add to Home").fetchSemanticsNode().boundsInRoot
         rule.onNodeWithText("Change").performClick()
         replies += call(description("Morning sit"))
         rule.onNode(hasContentDescription(ASK_FIELD)).performTextInput("call it Morning sit")
+        // Measured only once the keyboard is really up (its insets visible): the buttons stay whole above the field.
+        rule.waitUntil(10_000) { androidx.core.view.ViewCompat.getRootWindowInsets(rule.activity.window.decorView)?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true }
+        rule.waitForIdle(); Thread.sleep(500); rule.waitForIdle()
+        val add = rule.onNodeWithText("Add to Home").fetchSemanticsNode().boundsInRoot
+        val change = rule.onNodeWithText("Change").fetchSemanticsNode().boundsInRoot
+        val field = rule.onNode(hasContentDescription(ASK_FIELD)).fetchSemanticsNode().boundsInRoot
+        check(kotlin.math.abs(add.height - before.height) < 1.5f && kotlin.math.abs(change.height - before.height) < 1.5f) { "buttons cut: $before → $add, $change" }
+        check(add.bottom <= field.top) { "Add $add overlaps the field $field" }
         rule.onNodeWithText("Ask").assertIsDisplayed().performClick()
         rule.waitUntil(10_000) { runBlocking { (sessions.load(id)!!.say as? com.misura.core.agent.Say.Question)?.widget?.contains("Morning sit") == true } }
         runBlocking { sessions.recent(5) }.size shouldBe 1 // the same conversation, no new one
@@ -174,18 +185,34 @@ class WidgetPickTest {
         waitFor(hasText("Pick a size"))
     }
 
-    /** Phone round (task 71): with the keyboard up, Add to Home and Change stay whole; the previews give way first. */
-    @Test fun buttonsStayWholeWithTheKeyboardUp() {
+
+    /** Round 3 (Codex P2): a Change lives as long as its card: after Add, the next unrelated words carry no change note. */
+    @Test fun aChangeEndsWithItsCard() {
         val id = start(); show(id)
         waitFor(hasText("Pick a size"))
-        val before = rule.onNodeWithText("Add to Home").fetchSemanticsNode().boundsInRoot
         rule.onNodeWithText("Change").performClick()
-        rule.onNode(hasContentDescription(ASK_FIELD)).performTextInput("x")
-        Thread.sleep(1500); rule.waitForIdle() // the keyboard is up
-        val add = rule.onNodeWithText("Add to Home").fetchSemanticsNode().boundsInRoot
-        val change = rule.onNodeWithText("Change").fetchSemanticsNode().boundsInRoot
-        val field = rule.onNode(hasContentDescription(ASK_FIELD)).fetchSemanticsNode().boundsInRoot
-        check(kotlin.math.abs(add.height - before.height) < 1.5f && kotlin.math.abs(change.height - before.height) < 1.5f) { "buttons cut: $before → $add, $change" }
-        check(add.bottom <= field.top) { "Add $add overlaps the field $field" }
+        rule.onNodeWithText("Add to Home").performClick()
+        rule.waitUntil(10_000) { runBlocking { widgets.store.all() }.size == 1 }
+        rule.waitUntil(10_000) { count(hasText("Pick a size")) == 0 }
+        rule.onNode(hasContentDescription(ASK_FIELD)).performTextInput("what time is it")
+        rule.onNodeWithText("Ask").performClick()
+        rule.waitUntil(10_000) { seen.any { "what time is it" in it } }
+        check("widget card" !in seen.first { "what time is it" in it }) { "an old Change tagged a new request" }
+    }
+
+    /** Round 3 (Codex P2): a change note belongs to its own turn; later requests in the conversation don't resend it to the model. */
+    @Test fun aChangeNoteIsNotResentOnLaterTurns() {
+        val id = start(); show(id)
+        waitFor(hasText("Pick a size"))
+        rule.onNodeWithText("Change").performClick()
+        replies += call(description("Morning sit"))
+        rule.onNode(hasContentDescription(ASK_FIELD)).performTextInput("call it Morning sit")
+        rule.onNodeWithText("Ask").performClick()
+        waitFor(hasContentDescription("Morning sit, medium widget"))
+        rule.onNode(hasContentDescription(ASK_FIELD)).performTextInput("thanks")
+        rule.onNodeWithText("Ask").performClick()
+        rule.waitUntil(10_000) { seen.any { "thanks" in it } }
+        val later = histories.last { "thanks" in it }
+        check("widget card" !in later) { "the old change note went to the model again" }
     }
 }

@@ -59,7 +59,7 @@ class MakeWidgetTool(
             "\"window\": {\"from\":\"HH:mm\",\"until\":\"HH:mm\"} (the day runs 04:00 to 04:00; all day = 04:00 to 04:00), " +
             "\"done\": {\"media\":{\"minutes\":N}} ($MIN_MINUTES-$MAX_MINUTES) or {\"tap\":true}, \"whenDone\": \"tick\" or \"hide\", \"size\": \"small\", \"medium\" or \"large\"}. " +
             "This shows the user the sizes on a card; their tap adds it, and the app tells you what the tap did: say only that, in two or three words. " +
-            "Words sent while looking at the widget card are a change to it: call again with the whole changed description, and the card is replaced.",
+            "Words that come with a note that they change the widget card are a change to it: call again with the whole changed description, and the card is replaced.",
         DESCRIPTION_SCHEMA)
 
     override fun label(args: JsonObject) = "Making a widget"

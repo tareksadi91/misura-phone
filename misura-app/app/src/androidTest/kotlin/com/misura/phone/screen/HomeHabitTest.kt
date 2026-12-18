@@ -17,6 +17,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -261,5 +263,20 @@ class HomeHabitTest {
         check(runCatching { rule.waitUntil(10_000) { runBlocking { widgets.store.all() }.single().spec.title == "Morning sit" } }.isSuccess) { "the new title was not saved" }
         check(runCatching { waitFor(tile, 10_000) }.isSuccess) { "no tile after Done" }
         check(runCatching { waitFor(hasText("Morning sit"), 10_000) }.isSuccess) { "the tile does not show the new title" }
+    }
+
+    /** Round 3 (owner, mockup): a cut-out cover (a shape on a transparent picture) is trimmed and fills the whole tile, under the fade. */
+    @Test fun aCutOutCoverFillsTheTile() {
+        val art = android.graphics.Bitmap.createBitmap(400, 400, android.graphics.Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.TRANSPARENT)
+            android.graphics.Canvas(this).drawCircle(200f, 200f, 100f, android.graphics.Paint().apply { color = android.graphics.Color.rgb(230, 40, 40); isAntiAlias = true })
+        }
+        widgets.art.keep(pkg, art)
+        keep(); home()
+        waitFor(tile); settle()
+        val img = rule.onNode(tile).captureToImage().asAndroidBitmap()
+        // A tenth in from the left, half way down: inside the trimmed shape once it fills the tile (an untrimmed cover left black there).
+        val px = img.getPixel(img.width / 10, img.height / 2)
+        check(android.graphics.Color.red(px) > android.graphics.Color.green(px) + 30) { "the cover does not fill the tile: ${Integer.toHexString(px)}" }
     }
 }

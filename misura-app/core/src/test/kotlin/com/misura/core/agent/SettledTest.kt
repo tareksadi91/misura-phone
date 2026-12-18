@@ -42,7 +42,7 @@ class SettledTest {
     @Test fun aWaitingDraftSettlesAsAnApprovalAndIsNotAllSent() = runTest {
         val r = run(ScriptedBrain(Calls(listOf(draft("NeighborB")))))
         r.agent.start("say hi to NeighborB", TurnOrigin.OWNER); advanceUntilIdle()
-        r.settled.single().say.shouldBeInstanceOf<Say.Approve>()
+        (r.settled.single().message != null) shouldBe true
         r.allSent shouldBe emptyList()
     }
 
@@ -62,7 +62,7 @@ class SettledTest {
         val id = r.agent.start("say hi to NeighborB, then Guest", TurnOrigin.OWNER); advanceUntilIdle()
         r.agent.taskSent("task-1"); advanceUntilIdle()
         r.allSent shouldBe emptyList()
-        r.store.load(id)!!.say shouldBe Say.Approve("task-2", "Guest", "Testchat", more = true)
+        r.store.load(id)!!.message shouldBe MessageCard("task-2", "Guest", "Testchat")
     }
 
     /** Phone, 11 Dec: "look for cafés and message Instinct" drafted the message without more=true; once it went out the cafés were never shown. */
@@ -80,7 +80,7 @@ class SettledTest {
         val r = run(brain)
         val id = r.agent.start("say hi to NeighborB", TurnOrigin.OWNER); advanceUntilIdle()
         r.agent.taskSent("task-1"); advanceUntilIdle()
-        r.store.load(id)!!.say shouldBe Say.Approve("task-1", "NeighborB", "Testchat", more = false)
+        r.store.load(id)!!.message shouldBe MessageCard("task-1", "NeighborB", "Testchat", told = true)
         r.store.load(id)!!.status shouldBe SessionStatus.IDLE
         r.allSent.single().id shouldBe id
     }
@@ -100,7 +100,7 @@ class SettledTest {
         val id = r.agent.start("say hi to NeighborB, then Guest", TurnOrigin.OWNER); advanceUntilIdle()
         repeat(60) { r.store.save(Session("newer-$it", SessionStatus.IDLE, 0, 1_000L + it, say = Say.Answer("done"))) }
         r.agent.taskSent("task-1"); advanceUntilIdle()
-        r.store.load(id)!!.say shouldBe Say.Approve("task-2", "Guest", "Testchat", more = true)
+        r.store.load(id)!!.message shouldBe MessageCard("task-2", "Guest", "Testchat")
     }
 
     @Test fun anUnknownTaskIsNeverAllSent() = runTest {

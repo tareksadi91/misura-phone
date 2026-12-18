@@ -113,6 +113,7 @@ import com.misura.core.agent.PlaceFact
 import com.misura.core.agent.itemFacts
 import com.misura.core.agent.looking
 import com.misura.core.agent.Say
+import com.misura.core.agent.MessageCard
 import com.misura.core.agent.Screen
 import com.misura.core.agent.Session
 import com.misura.core.agent.SessionStatus
@@ -185,7 +186,7 @@ private fun HomeRaw.row(now: Long) = Row(s.id, homeLine(s, asked, stale = now - 
 private data class OpenRaw(val s: Session, val asked: String, val echo: String, val facts: Map<String, PlaceFact>, val turn: Int, val items: Map<String, ItemFact>,
     val tasks: Map<String, Task>, val thread: List<com.misura.core.agent.Exchange>, val ids: Set<String>)
 private fun OpenRaw.present(stale: Boolean, checking: Set<String>) = Open(s, asked, echo, com.misura.core.agent.reasonedFacts(facts, s.places).let { r -> if (stale) r.mapValues { it.value.stale() } else r }, stale, turn, items,
-    shownSteps(s.steps, s.say, { tasks[it] }, { it in checking }), tasks, checking,
+    shownSteps(s.steps, s.message, { tasks[it] }, { it in checking }), tasks, checking,
     // Old answers can carry old hours (Places terms): past 30 days the thread keeps your words only.
     if (stale) thread.map { it.copy(answer = null) } else thread)
 /** At least this long between two of Home's store reads, so a busy agent's stream of writes costs at most ~2 reads a second. */
@@ -264,7 +265,9 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     // What a spoken "go" does right now: set while a card of routine messages is in front and waits; null otherwise.
     // [key] = exactly which card that is (its tasks and the digest of each message). A go counts only for the card that was
     // in front when the talk button went down AND is still in front, unchanged, when the words arrive (Codex P1).
-    val go = remember { object { var now: (() -> Unit)? = null; var key: Any? = null; var heldOn: Any? = null } }
+    val go = remember { object { var now: (() -> Unit)? = null; var key: Any? = null } }
+    // What was said with a go that was armed: if the go can't send after Undo (the session moved on), the words go to Misura instead.
+    var armedWords by remember { mutableStateOf("") }; var armedIn by remember { mutableStateOf<String?>(null) }
     var listening by remember { mutableStateOf(false) }
     // The list of all tasks, finished ones included: one tap away from home, never on it.
     var earlier by rememberSaveable { mutableStateOf(false) }
@@ -391,10 +394,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
         }
     }
     LaunchedEffect(openId, lifecycle) {
-        openId?.let { id -> launch { runCatching { agent.restoreDraft(id).await() } } }
         var lastPlaces: List<String>? = null
-        val continued = mutableSetOf<String>()
-        val continuedFromHome = mutableSetOf<String>()
         val id = openId
         if (id == null) openRaw = null
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -442,12 +442,10 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                     val recentList = sessions.recent(com.misura.core.agent.CONFIRM_LOOKBACK)
                     val recentMs = if (timed) android.os.SystemClock.uptimeMillis() - readStart else 0L
                     val read = recentList.mapIndexedNotNull { i, s ->
-                        val draft = (s.say as? Say.Approve)?.let { a -> com.misura.core.agent.cardState(a.all.map { sends?.tasks?.load(it)?.state }) }
+                        val draft = s.message?.let { a -> com.misura.core.agent.cardState(a.all.map { sends?.tasks?.load(it)?.state }) }
                         val kind = com.misura.core.agent.homeKind(s, draft)
                         if (i >= EARLIER_ROWS && kind == com.misura.core.agent.HomeKind.DONE && s.dismissedAt == null) return@mapIndexedNotNull null
-                        // A list whose message went out but whose next step never started (the process died in between): start it from here too.
-                        (s.say as? Say.Approve)?.let { a -> if (a.more && s.dismissedAt == null && s.status != SessionStatus.THINKING && draft in SENT && continuedFromHome.add(a.taskId)) agent.sent(s.id, a.taskId) }
-                        val sent = (s.steps.mapNotNull { it.taskId } + listOfNotNull((s.say as? Say.Approve)?.taskId)).toSet().filter { sends?.tasks?.load(it)?.state in SENT }.toSet()
+                        val sent = (s.steps.mapNotNull { it.taskId } + s.message?.all.orEmpty()).toSet().filter { sends?.tasks?.load(it)?.state in SENT }.toSet()
                         turnReads++
                         val t0 = if (timed) android.os.SystemClock.uptimeMillis() else 0L
                         val asked = sessions.firstText(s.id) ?: "Earlier task"
@@ -468,7 +466,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                     val s = sessions.load(id)
                     if (s != null) {
                         val turns = sessions.turns(id)
-                        val ids = (s.steps.mapNotNull { it.taskId } + (s.say as? Say.Approve)?.all.orEmpty()).toSet()
+                        val ids = (s.steps.mapNotNull { it.taskId } + s.message?.all.orEmpty()).toSet()
                         val tasks = sends?.let { x -> ids.mapNotNull { x.tasks.load(it) }.associateBy { it.id } }.orEmpty()
                         val raw = OpenRaw(s, firstText(turns) ?: "Earlier task", lastText(turns) ?: "", placeFacts(turns), com.misura.core.agent.turnNumber(turns),
                             itemFacts(turns), tasks, com.misura.core.agent.thread(turns), ids)
@@ -482,9 +480,6 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                         if (shown != lastPlaces && lastPlaces != null) nav = nav.reset()
                         lastPlaces = shown
                         checking = ids.filter { sends?.controller?.isChecking(it) == true }.toSet()
-                        // More on Misura's list and the message on the card went out (also when a re-check confirmed it later): it hears so, once, and carries on.
-                        // The controller tells the agent itself when a send is confirmed; this covers a confirm the process died after.
-                        (s.say as? Say.Approve)?.let { a -> if (a.more && s.status != SessionStatus.THINKING && a.all.all { tasks[it]?.state in SENT } && continued.add(a.taskId)) agent.sent(id, a.taskId) }
                         openRaw = raw
                     }
                 }
@@ -551,7 +546,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     val homeHasLines = rows.any { it.visibleOnHome } || shortcuts.isNotEmpty()
     LaunchedEffect(homeTap) { if (homeTap != 0L) goHome() }
     // A task whose message went out is finished: nothing on it needs you (design-system §8 "done, then folds into home").
-    val finished = open?.takeIf { it.s.id == openId }?.let { o -> com.misura.core.agent.cardDone(o.s.say) { o.tasks[it]?.state in SENT } } == true
+    val finished = open?.takeIf { it.s.id == openId }?.let { o -> com.misura.core.agent.taskDone(o.s) { o.tasks[it]?.state in SENT } } == true
     // It folds when you leave (screen off, another app), never on a timer that could pull it away while you read.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (finished) goHome() }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
@@ -592,8 +587,9 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             // A target only counts inside its own task (a notification can switch tasks while you type).
             val target: Looking? = targetId?.takeIf { targetSession == openId }?.let { o?.facts?.get(it)?.looking() ?: o?.items?.get(it)?.looking() }
             val say = o?.s?.say?.let { if (o.stale && it is Say.Answer && it.citations.isEmpty()) Say.Answer("Older answer. Ask again for current details.") else it }
-            // What Misura last answered: the answer itself, or, while a card waits, the answer it gave beside the card (Codex review).
-            val answer = (say as? Say.Answer) ?: o?.s?.approvalAnswer?.takeIf { say is Say.Approve }
+            // What Misura last answered, also while a message card waits beside it.
+            val answer = say as? Say.Answer
+            val card = o?.s?.message
             // The latest view wins (owner 14 Dec, option B), by turn, never by text: once a turn has ended (not running) with an answer, and that
             // turn is newer than the one that showed the places, the answer is its own screen and back returns to the cards (under "‹ N places").
             // A running turn shows its working state where it is. The pick card keeps the reason saved at show_places.
@@ -655,7 +651,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             else if (o != null) {
                 val openHistory = { if (nav.top != Screen.History) nav = nav.open(Screen.History) }
                 // At the root, your words already show as the echo while Misura works or asks: the nav line doesn't repeat them.
-                val echoed = thinking || (places.isEmpty() && items.isEmpty() && (say !is Say.Approve || !finished))
+                val echoed = thinking || (places.isEmpty() && items.isEmpty() && (card == null || !finished))
                 NavLine(backLabel(o.s, o.facts, nav), when (val t = nav.top) { is Screen.Detail -> o.facts[t.placeId]?.label ?: ""; Screen.FullMap -> "Map"; Screen.History -> "Steps"; Screen.Notes -> "Notes"; is Screen.Note -> "Note"; Screen.NewNote -> "New note"; Screen.Root, Screen.Answer -> if (echoed) "" else o.asked },
                     o.steps.size, onBack = { nav = nav.back() ?: run { keyboard?.hide(); focus.clearFocus(); goHome(); nav } }, onSteps = openHistory,
                     Modifier.padding(horizontal = M.gutter - M.m))
@@ -665,9 +661,8 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                     // What the task found (places, things) stays in front while a card docks under it; a card's own screen (your words,
                     // the steps with their will line) shows only when nothing was found (11 Dec). One rule with the atmosphere ([foundInFront]).
                     val found = foundInFront(thinking, places.isNotEmpty() || items.isNotEmpty(), cited) && nav.top != Screen.Answer
-                    val drafting = say is Say.Approve && !finished && !found
                     // A done card leaves the dock; what it did is said above what was found.
-                    val done = (say as? Say.Approve)?.takeIf { finished }?.let { "✓ " + com.misura.core.agent.sentLine(it) + "." }
+                    val done = card?.takeIf { finished }?.let { "✓ " + com.misura.core.agent.sentLine(it) + "." }
                     when (val t = nav.top) {
                         Screen.History -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = M.gutter - M.m), verticalArrangement = Arrangement.spacedBy(16.u)) {
                             // The whole task, oldest first: what you said, what Misura did, what it said.
@@ -677,7 +672,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                         // Notes sit on Home, never inside a task (nav is reset when one opens): nothing to draw here.
                         Screen.Notes, is Screen.Note, Screen.NewNote -> {}
                         is Screen.Detail -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(M.p)) {
-                            if (say is Say.Approve && !finished && front == null && !thinking) Drafted(o, say, turnSteps, now, openHistory)
+                            if (card != null && !finished && front == null && !thinking) Drafted(o, card, turnSteps, now, openHistory)
                             else if (thinking) Working(o, turnSteps, now, openHistory, thinking = true)
                             else answer?.takeIf { o.s.revision > detailRevision }?.let { AnswerText(it.line, Modifier.padding(horizontal = M.gutter - M.m), it) }
                             // While Misura works on it, the place steps aside: the "Working on" chip names it, and the steps no longer push
@@ -709,8 +704,8 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                                         past.forEach { x -> Past(x.asked, o.steps.filter { it.turn in x.turn..x.last }, x.answer, now, Modifier.padding(horizontal = M.gutter - M.m).padding(bottom = 28.u), cited = x.citedAnswer) }
                                     }
                                     Column(Modifier.heightIn(min = full)) {
-                                        if (say is Say.Approve && !thinking) Drafted(o, say, turnSteps, now, openHistory) else Working(o, turnSteps, now, openHistory, thinking)
-                                        if (!thinking) (say as? Say.Answer)?.let {
+                                        if (card != null && !thinking) Drafted(o, card, turnSteps, now, openHistory) else Working(o, turnSteps, now, openHistory, thinking)
+                                        if (!thinking && card == null) (say as? Say.Answer)?.let {
                                             if (o.stale && it.citations.isNotEmpty()) Text("Older answer", style = ST.nav, modifier = Modifier.padding(horizontal = M.gutter - M.m))
                                             AnswerText(it.line, Modifier.padding(horizontal = M.gutter - M.m, vertical = 12.u), it)
                                         }
@@ -732,7 +727,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                 // One slot for the bottom card, always there: its size animates when a card comes or goes, so what sits above
                 // (the map, then the photos) gives way and comes back smoothly, with the same timing (11 Dec).
                 Column(Modifier.fillMaxWidth().animateContentSize(tween(DOCK_MS, easing = M.ease), alignment = Alignment.BottomCenter), verticalArrangement = Arrangement.spacedBy(M.p)) {
-                if (!thinking) when (say) {
+                if (!thinking) { when (say) {
                     is Say.Question -> {
                         val choose = { i: Int -> scope.launch { agent.choose(o.s.id, i, o.s.revision).await() }; Unit }
                         // A message typed in an app (the card names the chat and shows the exact words) is a message card like any
@@ -746,12 +741,11 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                         key(o.s.id, o.s.revision) { QuestionCard(say, armed = isArmed, onUndo = { armed = null }, onChoice = choose) }
                     }
                     is Say.Problem -> ProblemCard(say) { agent.retry(o.s.id) }
-                    is Say.Approve -> {
-                        when (val aside = o.s.approvalAside) {
-                            is Say.Question -> QuestionCard(aside, onChoice = { i -> scope.launch { agent.choose(o.s.id, i, o.s.revision).await() }; Unit })
-                            is Say.Problem -> ProblemCard(aside) { agent.retry(o.s.id) }
-                            else -> {}
-                        }
+                    else -> {}
+                } }
+                // The message card stands beside the reply above, never in its place, and stays while Misura works on another request in the
+                // same conversation: its Send goes out at once (owner, 16 Dec; hand task 56). A spoken go never sends it mid-run, only a tap.
+                o.s.message?.let { say ->
                         // Every message on the card, each its own send task. The card shows nothing until all of them are loaded.
                         val ts = say.all.mapNotNull { o.tasks[it] }.takeIf { it.size == say.all.size && it.all { t -> t.payload != null } }.orEmpty()
                         val cardApps = ts.map { it.payload!!["app"] ?: say.app }.distinct()
@@ -781,12 +775,18 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                         val approvalScroll = key(cardKey) { rememberScrollState() }
                         // Don't (and the swipe): the agent declines exactly this card, as a spoken no or discard_draft would.
                         val dont = suspend { agent.declineDraft(o.s.id, cardKey).await(); Unit }
-                        if (ts.isNotEmpty() && ts.all { it.state == TaskState.NEEDS_APPROVAL } && tapped != say.taskId) { go.key = cardKey; if (armed == null) go.now = { armed = cardKey } }
+                        // A spoken go has one meaning: beside a step's own stopped tap, it is that tap's, never this card's.
+                        // The go is bound to this card AND the session as it was when the talk button went down (its revision): the agent sends
+                        // only if both are still exactly so, in the session's own order (Codex P1, round 3).
+                        val goKey = cardKey to o.s.revision
+                        if (!thinking && ts.isNotEmpty() && ts.all { it.state == TaskState.NEEDS_APPROVAL } && tapped != say.taskId && (o.s.say as? Say.Question)?.gate == null) { go.key = goKey; if (armed == null) go.now = { armed = goKey } }
                         when {
                             ts.isEmpty() -> {}
                             // Said "go": a few seconds to take it back before anything leaves.
-                            armed == cardKey && ts.all { it.state == TaskState.NEEDS_APPROVAL } -> {
-                                LaunchedEffect(cardKey) { delay(UNDO_MS); if (armed == cardKey) { armed = null; sendAll() } }
+                            armed == goKey && ts.all { it.state == TaskState.NEEDS_APPROVAL } -> {
+                                LaunchedEffect(goKey) { delay(UNDO_MS); if (armed == goKey) { armed = null; tapped = say.taskId; val words = armedWords; val sid = o.s.id
+                                    // A go sends only through the agent's check; one it refuses is the owner's words like any other (never lost).
+                                    sends?.scope?.launch { if (!agent.approveSpoken(sid, cardKey, goKey.second)) { tapped = null; agent.followUp(sid, words) } } } }
                                 ApproveCard(cardApp, msgs, sending = true, onSend = {}, onDont = {}, onUndo = { armed = null }, scroll = approvalScroll)
                             }
                             // Keyed by tasks + digests: if a draft changes under a finger, the pending press (or swipe) dies with the old card.
@@ -798,9 +798,11 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                             ts.all { it.state == TaskState.CANCELLED } -> {}
                             ts.any { it.state in SENDING || it.state == TaskState.OUTCOME_UNKNOWN && it.id in o.checking } || tapped == say.taskId && ts.any { it.state == TaskState.NEEDS_APPROVAL } ->
                                 ApproveCard(cardApp, msgs, sending = true, onSend = {}, onDont = {}, scroll = approvalScroll)
-                            // Never a blind resend: Try again asks Misura again, which drafts a new card you tap yourself.
-                            ts.size == 1 -> ProblemCard(Say.Problem(sendProblem(ts[0], ts[0].id in o.checking)),
-                                if (ts[0].state == TaskState.OUTCOME_UNKNOWN || ts[0].state == TaskState.PARTIAL) "Prepare new draft" else "Try again") { tapped = null; agent.retry(o.s.id) }
+                            // Never a blind resend: Try again has Misura draft this card's message again, which you tap yourself; never the latest request.
+                            // The card stays until then, until Don't, or until it is swiped away (owner, 16 Dec).
+                            ts.size == 1 -> com.misura.phone.screen.SwipeTaskLine("Dismiss", { agent.dismissCard(o.s.id, say.all).await() }) { m -> Box(m) {
+                                ProblemCard(Say.Problem(sendProblem(ts[0], ts[0].id in o.checking)),
+                                    if (ts[0].state == TaskState.OUTCOME_UNKNOWN || ts[0].state == TaskState.PARTIAL) "Prepare new draft" else "Try again") { tapped = null; agent.retrySend(o.s.id, say.all, emptyList(), listOf(0)) } } }
                             else -> {
                                 val went = ts.indices.filter { ts[it].state in SENT }
                                 // Unsure is not "not sent": a message that may have gone out is never drafted again behind your back (Codex P1).
@@ -811,12 +813,11 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                                     names(unsure).takeIf { unsure.isNotEmpty() }?.let { "Not confirmed: $it. Check the chat before sending again." }).joinToString(" ")
                                 // Only what surely did not go out is drafted again. With nothing but unsure ones left, Try again drafts those,
                                 // and the card has already said to check first: the new card still needs your own tap.
-                                ProblemCard(Say.Problem(line), if (not.isEmpty()) "Prepare new draft" else "Retry ${not.size} unsent") { tapped = null; agent.retryRest(o.s.id, went + if (not.isEmpty()) emptyList() else unsure, not.ifEmpty { unsure }) }
+                                com.misura.phone.screen.SwipeTaskLine("Dismiss", { agent.dismissCard(o.s.id, say.all).await() }) { m -> Box(m) {
+                                    ProblemCard(Say.Problem(line), if (not.isEmpty()) "Prepare new draft" else "Retry ${not.size} unsent") { tapped = null; agent.retrySend(o.s.id, say.all, went + if (not.isEmpty()) emptyList() else unsure, not.ifEmpty { unsure }) } } }
                             }
                         }
                     }
-                    else -> {}
-                }
                 }
                 // The card you're talking about docks while you type, and stays docked while Misura works on it.
                 val docked = target?.takeIf { focused || thinking }
@@ -828,7 +829,9 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             } else Spacer(Modifier.weight(1f))
             // An armed go belongs to one exact card. If that card is not what is on screen now (redrafted, another task, home,
             // Misura working), the go is void: it never waits around to fire later (Codex P2).
-            androidx.compose.runtime.SideEffect { if (armed != null && armed != go.key) armed = null }
+            // The words of a go that died this way are still the owner's: they go to Misura as words (Codex P2: words never vanish). Undo is not this.
+            androidx.compose.runtime.SideEffect { if (armed != null && armed != go.key) { armed = null; val sid = armedIn; val w = armedWords
+                if (sid != null && w.isNotEmpty()) scope.launch { agent.followUp(sid, w) } } }
 
             // Typed or spoken, words go the same way. Words on a finished task start a new one: there's no card in front to talk to.
             fun submit(t: String, note: Looking?) {
@@ -842,14 +845,19 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             // Nothing typed: the button is hold-to-talk (stands in for the side key, like the field).
             // Spoken only: "go" (and nothing but go) on a waiting card of messages sends what the card shows. The app matches the
             // words itself; the model never decides that you meant go. Anything else you say goes to Misura as before.
-            val currentSubmit by rememberUpdatedState<(String) -> Unit> { said ->
+            // Each press is bound to what was in front when it went down (session and card with its revision). A "go" arms only that
+            // card, still exactly in front; anything else, a go included (no card, another card, mid-run), goes to Misura as words (Codex P2).
+            val currentSubmit by rememberUpdatedState<(String, Any?) -> Unit> { said, bound ->
                 val g = go.now
-                // "go" for a card that is no longer the one you were looking at when you started talking goes nowhere: not sent, not passed on.
-                if (com.misura.core.agent.isGo(said) && go.heldOn != null) { if (g != null && go.key == go.heldOn) g() } else submit(said, target)
+                val held = bound as? Pair<*, *>
+                if (com.misura.core.agent.isGo(said) && held != null && held.first == openId && held.second != null && held.second == go.key && g != null) { armedWords = said; armedIn = openId; g() }
+                // The words belong to the conversation the press went down in, even if another one is open by the time they arrive (Codex P2).
+                else if (held == null || held.first == openId) submit(said, target)
+                else (held.first as? String).let { pressedIn -> scope.launch { if (pressedIn != null) agent.followUp(pressedIn, said) else startTask(said, com.misura.core.agent.TurnOrigin.OWNER) } }
             }
-            val talk = remember(voice) { voice?.let { v -> com.misura.phone.voice.HoldToTalk(v, { /* words are not shown while you talk: the Listening sign is; they show as the echo after */ }, { listening = it }) { currentSubmit(it) } } }
+            val talk = remember(voice) { voice?.let { v -> com.misura.phone.voice.HoldToTalk(v, { /* words are not shown while you talk: the Listening sign is; they show as the echo after */ }, { listening = it }) { said, bound -> currentSubmit(said, bound) } } }
             // Like focusing the field: what you say is about the card in front right now.
-            val talkDown by rememberUpdatedState { targetId = lookingFront?.id; targetSession = openId; cleared = false; go.heldOn = go.key; talk?.down(); Unit }
+            val talkDown by rememberUpdatedState { targetId = lookingFront?.id; targetSession = openId; cleared = false; talk?.down(openId to go.key); Unit }
             // The side key does what the button does. Pressed in another app it brings this screen up; if it is still down by then, listen.
             androidx.lifecycle.compose.LifecycleResumeEffect(talk) {
                 val key = com.misura.phone.hidden.SideKey
@@ -907,12 +915,9 @@ private fun atmosphereOf(plainHome: Boolean, earlier: Boolean, requestKeyboard: 
     val say = o.s.say
     val places = o.s.places?.placeIds?.mapNotNull { o.facts[it] }.orEmpty()
     val items = o.s.items?.itemIds?.mapNotNull { o.items[it] }.orEmpty()
-    val cited = ((say as? Say.Answer) ?: o.s.approvalAnswer.takeIf { say is Say.Approve })?.citations?.isNotEmpty() == true && o.s.places?.turn == null
-    val bottomCard = !thinking && when (say) {
-        is Say.Question, is Say.Problem -> true
-        is Say.Approve -> say.all.mapNotNull { o.tasks[it] }.let { ts -> ts.size == say.all.size && ts.all { it.payload != null } && !ts.all { it.state in SENT } }
-        else -> false
-    }
+    val cited = (say as? Say.Answer)?.citations?.isNotEmpty() == true && o.s.places?.turn == null
+    val bottomCard = !thinking && (say is Say.Question || say is Say.Problem ||
+        o.s.message?.let { m -> m.all.mapNotNull { o.tasks[it] }.let { ts -> ts.size == m.all.size && ts.all { it.payload != null } && !ts.all { it.state in SENT } } } == true)
     val cardInFront = when (val t = nav.top) {
         Screen.FullMap -> true
         is Screen.Detail -> !thinking && o.facts[t.placeId] != null
@@ -1039,17 +1044,16 @@ private fun sendProblem(t: Task, checking: Boolean): String = when (val c = card
  * Done (design-system §6, mockup frame 9): the outcome first, its ✓ steps under it, no echo, no card.
  */
 @Composable
-private fun Drafted(o: Open, say: Say.Approve, steps: List<Step>, now: Long, onOpen: () -> Unit) {
-    val t = o.tasks[say.taskId]
-    // With more on the list, a sent message is a ✓ line on the way, not the outcome.
-    if (!say.more && say.all.all { o.tasks[it]?.state in SENT })
-        Column(Modifier.padding(horizontal = M.gutter - M.m), verticalArrangement = Arrangement.spacedBy(16.u)) {
-            AnswerText("Sent.")
-            Steps(steps, now, onOpen = onOpen)
-        }
-    else Column(verticalArrangement = Arrangement.spacedBy(16.u)) {
-        Working(o, steps, now, onOpen)
-        o.s.approvalAnswer?.let { AnswerText(it.line, Modifier.padding(horizontal = M.gutter - M.m), it) }
+private fun Drafted(o: Open, card: MessageCard, steps: List<Step>, now: Long, onOpen: () -> Unit) {
+    // With more on the list, a sent message is a ✓ line on the way, not the outcome. The reply beside the card shows under it.
+    Column(verticalArrangement = Arrangement.spacedBy(16.u)) {
+        if (com.misura.core.agent.cardDone(card) { o.tasks[it]?.state in SENT })
+            Column(Modifier.padding(horizontal = M.gutter - M.m), verticalArrangement = Arrangement.spacedBy(16.u)) {
+                AnswerText("Sent.")
+                Steps(steps, now, onOpen = onOpen)
+            }
+        else Working(o, steps, now, onOpen)
+        (o.s.say as? Say.Answer)?.let { AnswerText(it.line, Modifier.padding(horizontal = M.gutter - M.m), it) }
     }
 }
 

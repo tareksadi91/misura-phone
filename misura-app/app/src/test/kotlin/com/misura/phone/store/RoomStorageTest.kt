@@ -1,5 +1,6 @@
 package com.misura.phone.store
 
+import com.misura.core.agent.MessageCard
 import android.app.Application
 import android.content.Context
 import androidx.room.Room
@@ -215,14 +216,31 @@ class RoomStorageTest {
             db.dao().upsertSession(SessionRow("z-malformed", now, "not JSON"))
             assertEquals(target, sessions.sessionForTask(t.id))
             val multi = Session("zz-newer", SessionStatus.IDLE, 0, now,
-                say = Say.Approve("first", "Friend", "Testchat", also = listOf(Say.Also(t.id, "Guest"))))
+                message = MessageCard("first", "Friend", "Testchat", also = listOf(MessageCard.Also(t.id, "Guest"))))
             sessions.save(multi)
             assertEquals(multi, sessions.sessionForTask(t.id))
             assertNull(sessions.sessionForTask("first")) // A matching approval alone cannot revive a missing task.
-            sessions.save(multi.copy(say = Say.Approve(t.id, "Friend", "Testchat")))
-            assertEquals(multi.copy(say = Say.Approve(t.id, "Friend", "Testchat")), sessions.sessionForTask(t.id))
+            sessions.save(multi.copy(message = MessageCard(t.id, "Friend", "Testchat")))
+            assertEquals(multi.copy(message = MessageCard(t.id, "Friend", "Testchat")), sessions.sessionForTask(t.id))
             tasks.save(t.copy(id = "unmatched"))
             assertNull(sessions.sessionForTask("unmatched"))
+        } finally { db.close() }
+    }
+
+    /** Rows written before 16 Dec kept the card in "say" and the reply beside it in approvalAnswer (stored without its type) or approvalAside. */
+    @Test fun rowsFromBeforeTheMessageCardSplitReadAsACardWithItsReplyBesideIt() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(ctx, MisuraDb::class.java).build()
+        try {
+            val sessions = RoomSessionStore(db, cipher = cipher)
+            val card = """"say":{"type":"approve","taskId":"t1","name":"Friend","app":"Testchat","more":true,"also":[{"taskId":"t2","name":"Guest"}]}"""
+            db.dao().upsertSession(SessionRow("a", now, """{"id":"a","status":"IDLE","revision":3,"createdAt":1,$card,"approvalAnswer":{"line":"Found two.","citations":[]}}"""))
+            db.dao().upsertSession(SessionRow("q", now, """{"id":"q","status":"IDLE","revision":3,"createdAt":1,$card,"approvalAside":{"type":"question","line":"Which time?","choices":["8","9"]},"approvalAnswer":{"line":"Older."}}"""))
+            db.dao().upsertSession(SessionRow("done", now, """{"id":"done","status":"IDLE","revision":3,"createdAt":1,"say":{"type":"approve","taskId":"t3","name":"Friend","app":"Testchat","more":false}}"""))
+            val both = MessageCard("t1", "Friend", "Testchat", listOf(MessageCard.Also("t2", "Guest")))
+            assertEquals(Session("a", SessionStatus.IDLE, 3, 1, say = Say.Answer("Found two."), message = both), sessions.load("a"))
+            assertEquals(Session("q", SessionStatus.IDLE, 3, 1, say = Say.Question("Which time?", listOf("8", "9")), message = both), sessions.load("q"))
+            // more = false read as told for now; startup recovery un-tells it while a message still waits (ChatDrafterTest).
+            assertEquals(Session("done", SessionStatus.IDLE, 3, 1, message = MessageCard("t3", "Friend", "Testchat", told = true)), sessions.load("done"))
         } finally { db.close() }
     }
 

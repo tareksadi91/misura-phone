@@ -41,14 +41,18 @@ sealed interface Say {
         /** A tool's own card that says in a few words what the tap does ("I'll check if your train is late"); [line] is the exact thing it acts on, or the title itself when the card shows only the title (a routine card, 15 Dec). Such a card is never a message card: no spoken "go". */
         val title: String? = null) : Say
     @Serializable @SerialName("problem") data class Problem(val line: String) : Say
-    /** A drafted message waiting for your tap. The card draws the task's own payload, so the tap approves what it shows. */
-    @Serializable @SerialName("approve") data class Approve(val taskId: String, val name: String, val app: String,
-        /** The model has more to do once this is sent: the task isn't finished by this send, and the agent is told when it went out. */
-        val more: Boolean = false,
-        /** More messages on the same card (one per person): one go sends them all, each as its own tracked task. */
-        val also: List<Also> = emptyList()) : Say {
-        /** Every send task on this card, in the order drafted. */
-        val all: List<String> get() = listOf(taskId) + also.map { it.taskId }
-    }
+}
+
+/**
+ * The message card: drafted messages waiting for your tap, kept apart from [Session.say] (the current reply), so an answer, a question
+ * or a problem shows beside it without hiding it (16 Dec). The card draws each task's own payload, so the tap approves what it shows.
+ */
+@Serializable data class MessageCard(val taskId: String, val name: String, val app: String,
+    /** More messages on the same card (one per person): one go sends them all, each as its own tracked task. */
+    val also: List<Also> = emptyList(),
+    /** Nothing carries on after this card any more: its messages went out and Misura finished with them (a quiet end). Replaces `more` (its opposite). */
+    val told: Boolean = false) {
+    /** Every send task on this card, in the order drafted. */
+    val all: List<String> get() = listOf(taskId) + also.map { it.taskId }
     @Serializable data class Also(val taskId: String, val name: String)
 }

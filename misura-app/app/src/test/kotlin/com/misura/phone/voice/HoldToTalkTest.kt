@@ -10,7 +10,8 @@ class HoldToTalkTest {
         override fun stop() { stops++ }
     }
     private val v = FakeVoice(); private val asked = mutableListOf<String>(); private var field = ""; private var listening = false
-    private val talk = HoldToTalk(v, { field = it }, { listening = it }) { asked += it }
+    private val bound = mutableListOf<Any?>()
+    private val talk = HoldToTalk(v, { field = it }, { listening = it }) { t, b -> asked += t; bound += b }
 
     @Test fun asksOnReleaseNotWhenTheRecogniserStopsAtAPause() {
         talk.down(); v.partial!!("set an"); assertEquals("set an", field)
@@ -71,11 +72,12 @@ class HoldToTalkTest {
         assertEquals(emptyList<String>(), asked)
         talk.up(); v.final!!("timer"); assertEquals(listOf("timer"), asked)
     }
-    @Test fun aLateGoFromAnEarlierPressNeverFires() {
-        talk.down(); talk.up(); val first = v.final!!   // "go" said on one card, still being transcribed
-        talk.down()                                      // a new hold, maybe on another card
+    /** Codex P2 on 0ae34ac: a late "go" from an earlier press is never dropped; it arrives with that press's own binding, never the new one's. */
+    @Test fun aLateGoFromAnEarlierPressArrivesWithItsOwnPress() {
+        talk.down("card A"); talk.up(); val first = v.final!!   // "go" said on one card, still being transcribed
+        talk.down("card B")                                      // a new hold, maybe on another card
         first("go")
-        assertEquals(emptyList<String>(), asked)
+        assertEquals(listOf("go"), asked); assertEquals(listOf<Any?>("card A"), bound)
     }
 
     @Test fun twoCancelledPressesBothAskNothing() {

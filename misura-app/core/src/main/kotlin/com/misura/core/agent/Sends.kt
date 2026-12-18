@@ -20,6 +20,12 @@ interface Drafter {
     suspend fun restore(taskIds: List<String>): List<Draft.Ready> = taskIds.mapNotNull { pending(it) }
     /** What became of these messages by now, as one line for the model; null = none. Read from the controller, never from history. */
     suspend fun status(taskIds: List<String>): String? = null
+    /** Approves exactly this payload ([digest]) for one send: true = claimed, it goes out on [execute]. Single-use, as a tap's approval. */
+    suspend fun claim(taskId: String, digest: String): Boolean = false
+    /** Sends a claimed message. */
+    suspend fun execute(taskId: String) {}
+    /** Each message as saved (to whom, in which app, the exact words), for drafting it again; outside data, said as the app's note. */
+    suspend fun saved(taskIds: List<String>): List<String> = emptyList()
 }
 
 sealed interface Draft {
@@ -40,24 +46,16 @@ fun Task.pendingDraft(): Draft.Ready? {
     return Draft.Ready(id, p["name"] ?: return null, p["app"] ?: return null, p["pkg"], p.digest())
 }
 
-/** Latest draft-producing turn only. New steps also distinguish successive groups within a list's single turn. */
-fun Session.latestDraftIds(): List<String> {
+/**
+ * For a stored session with no [Session.message] (a card an answer or a step's question hid before 16 Dec): the latest draft group in
+ * its steps, rebuilt from the tasks when any member still needs attention. Steps carry their group's first task id; older ones only their turn.
+ */
+suspend fun Session.draftGroup(load: suspend (List<String>) -> List<Draft.Ready>): MessageCard? {
     val drafts = steps.filter { it.taskId != null }
-    val last = drafts.lastOrNull() ?: return (say as? Say.Approve)?.all.orEmpty()
-    val group = drafts.filter { if (last.draftGroup != null) it.draftGroup == last.draftGroup else it.turn == last.turn }
-    // Legacy steps lack group ids. A saved card is a lower bound, even after every task on it was sent.
-    val anchor = group.indexOfFirst { it.taskId == (say as? Say.Approve)?.taskId }
-    return (if (anchor >= 0) group.drop(anchor) else group).mapNotNull { it.taskId }.distinct()
-}
-
-/** Restore only the selected group; never gather pending tasks from unrelated turns. */
-suspend fun Session.pendingDraft(load: suspend (List<String>) -> List<Draft.Ready>): Say.Approve? {
-    val current = say as? Say.Approve
-    val ids = latestDraftIds()
-    val pending = load(ids)
-    val first = pending.firstOrNull() ?: return null
-    if (current != null && current.all == ids) return current
-    return Say.Approve(first.taskId, first.name, first.app, more = true, also = pending.drop(1).map { Say.Also(it.taskId, it.name) }) // every card carries on once sent (11 Dec)
+    val last = drafts.lastOrNull() ?: return null
+    val ids = drafts.filter { if (last.draftGroup != null) it.draftGroup == last.draftGroup else it.turn == last.turn }.mapNotNull { it.taskId }.distinct()
+    val group = load(ids).takeIf { it.isNotEmpty() } ?: return null
+    return MessageCard(group[0].taskId, group[0].name, group[0].app, group.drop(1).map { MessageCard.Also(it.taskId, it.name) })
 }
 
 const val DRAFT_MESSAGE = "draft_message"
@@ -110,8 +108,8 @@ fun Step.live(t: Task?, checking: Boolean): Step {
  * Steps as shown: send steps follow their tasks; a will step shows only for the draft on the card now
  * (a draft that was replaced never happens, so it leaves no line, whether still pending or already discarded).
  */
-fun shownSteps(steps: List<Step>, say: Say?, task: (String) -> Task?, checking: (String) -> Boolean): List<Step> {
-    val current = (say as? Say.Approve)?.all.orEmpty().toSet()
+fun shownSteps(steps: List<Step>, card: MessageCard?, task: (String) -> Task?, checking: (String) -> Boolean): List<Step> {
+    val current = card?.all.orEmpty().toSet()
     val live = steps.map { s -> s.taskId?.let { id -> s.live(task(id), checking(id)) } ?: s }
         .filter { s -> s.taskId == null || s.taskId in current || (s.state != StepState.WILL && task(s.taskId)?.state != TaskState.CANCELLED) }
     // The card already shows every message on it (who, where, the exact words), one or several: a line per message saying

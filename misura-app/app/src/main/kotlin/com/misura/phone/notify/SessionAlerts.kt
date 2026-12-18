@@ -44,11 +44,16 @@ sealed interface Alert {
 /** [allSent] = every message on a finished card went out. [asked] = the user's latest words (the result's title). Null = say nothing. */
 fun alertFor(s: Session, asked: String?, allSent: Boolean = false, draftWaits: Boolean = false): Alert? {
     val title = asked?.trim()?.takeIf { it.isNotEmpty() } ?: "Misura"
+    val say = s.say
+    // A tool's own stopped tap is an approval: its label ("WhatsApp · FriendA"), never the exact words it would type.
+    if (say is Say.Question && say.gate != null) return Alert.NeedsOk(say.label ?: "A step is waiting for your OK")
+    // An open question beside the card speaks before "Sent.": it still needs the owner (Codex P3 on step 3).
+    if (say is Say.Question) return Alert.NeedsInput(say.line)
     if (allSent) return Alert.Result(title, "Sent.")
-    return when (val say = s.say) {
-        // A tool's own stopped tap is an approval: its label ("WhatsApp · FriendA"), never the exact words it would type.
-        is Say.Question -> if (say.gate != null) Alert.NeedsOk(say.label ?: "A step is waiting for your OK") else Alert.NeedsInput(say.line)
-        is Say.Approve -> if (draftWaits) Alert.NeedsOk(if (say.also.isEmpty()) "Message to ${say.name}" else "Messages to ${say.also.size + 1} people") else null
+    // A message card speaks for its task while it waits; sent, failed or expired since, it needs no OK and the reply beside it speaks.
+    s.message?.takeIf { draftWaits }?.let { m -> return Alert.NeedsOk(if (m.also.isEmpty()) "Message to ${m.name}" else "Messages to ${m.also.size + 1} people") }
+    return when (say) {
+        is Say.Question -> Alert.NeedsInput(say.line)
         is Say.Problem -> null // the existing Problems alert speaks for failures
         is Say.Answer -> if (say.line == NO_RESULT_LINE) null else Alert.Result(title, say.line)
         null -> s.places?.placeIds?.size?.takeIf { it > 0 }?.let { Alert.Result(title, "Found $it ${if (it == 1) "place" else "places"}") }
@@ -86,16 +91,12 @@ object SessionAlerts {
         fun later(seen: Session, allSent: Boolean) { scope.launch { ordered.withLock { runCatching {
             // Everything that suspends happens first; the check below and the post run without a gap.
             val asked = lastAsked(store.turns(seen.id))
-            val draftWaits = (seen.say as? Say.Approve)?.let { waiting(it.all) } ?: true
+            val draftWaits = seen.message?.let { waiting(it.all) } ?: true
             val now = store.load(seen.id)
             if (now == null || now.dismissedAt != null) { show(app, seen.id, null, dropResult = true); return@runCatching } // deleted or dismissed
-            if (now.revision != seen.revision || now.status != seen.status || now.say != seen.say) return@runCatching // newer work: its own event follows
-            if (allSent && (now.status != SessionStatus.IDLE || !announced.add("${seen.id}:${(seen.say as? Say.Approve)?.all}"))) return@runCatching
-            val alert = when {
-                now.status == SessionStatus.FAILED -> null
-                !allSent && now.say is Say.Approve && !draftWaits -> null // sent, failed or expired since: not "needs your OK"
-                else -> alertFor(now, asked, allSent, draftWaits)
-            }
+            if (now.revision != seen.revision || now.status != seen.status || now.say != seen.say || now.message != seen.message) return@runCatching // newer work: its own event follows
+            if (allSent && (now.status != SessionStatus.IDLE || !announced.add("${seen.id}:${seen.message?.all}"))) return@runCatching
+            val alert = if (now.status == SessionStatus.FAILED) null else alertFor(now, asked, allSent, draftWaits)
             show(app, seen.id, alert)
         }.onFailure { Log.w("Misura", "session alert failed: ${it.javaClass.simpleName}") } } } }
         return { s: Session -> later(s, false) } to { s: Session -> later(s, true) }
@@ -109,7 +110,7 @@ object SessionAlerts {
         val app = ctx.applicationContext
         scope.launch { ordered.withLock { runCatching {
             val s = sessionFor(taskId) ?: return@runCatching
-            if ((s.say as? Say.Approve)?.all?.contains(taskId) == true) show(app, s.id, null)
+            if (s.message?.all?.contains(taskId) == true) show(app, s.id, null)
         } } }
     }
 

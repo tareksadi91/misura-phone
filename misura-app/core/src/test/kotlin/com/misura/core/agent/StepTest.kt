@@ -74,7 +74,7 @@ class StepTest {
         s.say shouldBe Say.Question("Clock: tap “Delete”?", listOf("Delete", "Don't"), gate = "q1") // the answer in the same reply did not take the card's place
         s.status shouldBe SessionStatus.IDLE
         s.steps.single().state shouldBe StepState.WILL
-        shownSteps(s.steps, s.say, { null }, { false }).single().state shouldBe StepState.WILL // the line shows above the card
+        shownSteps(s.steps, s.message, { null }, { false }).single().state shouldBe StepState.WILL // the line shows above the card
         agent.choose(id, 1, s.revision).await() shouldBe true
         chosen shouldBe listOf("q1" to 1)
         store.load(id)!!.steps.none { it.state == StepState.WILL } shouldBe true

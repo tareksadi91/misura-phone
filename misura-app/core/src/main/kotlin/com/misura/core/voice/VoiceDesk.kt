@@ -96,6 +96,8 @@ class VoiceDesk(
     private val sends: VoiceSends? = null,
     /** A spoken no: the card's decline (Agent.declineDraft), for exactly the messages read out (task id, digest). */
     private val decline: suspend (sessionId: String, expected: List<Pair<String, String>>) -> Unit = { _, _ -> },
+    /** A spoken yes: the agent's compare-and-claim ([com.misura.core.agent.Agent.approveSpoken]) for exactly the messages read out, at the revision read. */
+    private val approve: suspend (sessionId: String, expected: List<Pair<String, String>>, revision: Int) -> Boolean = { _, _, _ -> false },
     /** Sessions whose result the last conversation never said (it closed first), with the words it handed over to each: said here once
      * they are done and the voice is ready (4 Dec walk). */
     carried: Map<String, List<String>> = emptyMap(),
@@ -434,8 +436,9 @@ class VoiceDesk(
         floor.remove(item); onStep("floor pop readback thread ${threadOf(item.session)}: " + if (send) "spoken go: sending" else "spoken no")
         sending += item.msgs.map { it.taskId }; sendingIn += item.session
         scope.launch {
-            runCatching { if (send) sends!!.send(item.msgs) else decline(item.session, item.msgs.map { it.taskId to it.digest }) }
-            val line = runCatching { sends!!.outcome(item.msgs) }.getOrDefault(NOT_CONFIRMED)
+            // A yes claims through the agent, in the session's own order: a correction asked before it, here or on the phone, wins (Codex P1).
+            val claimed = runCatching { if (send) approve(item.session, item.msgs.map { it.taskId to it.digest }, item.revision) else { decline(item.session, item.msgs.map { it.taskId to it.digest }); true } }.getOrDefault(false)
+            val line = if (!claimed) NOTHING_ASKED else runCatching { sends!!.outcome(item.msgs) }.getOrDefault(NOT_CONFIRMED)
             work.trySend { sending -= item.msgs.map { it.taskId }.toSet(); sendingIn -= item.session; if (send && line == SENT) continuing[item.session] = null; onStep("spoken outcome"); reply(call, line); look() }
         }
     }
@@ -469,14 +472,13 @@ class VoiceDesk(
         is Say.Question -> say.gate == null
         is Say.Answer -> say.line.trim().endsWith("?")
         is Say.Problem -> say.line.trim().endsWith("?")
-        is Say.Approve -> (s.approvalAside ?: s.approvalAnswer)?.let { asks(s.copy(say = it, approvalAside = null, approvalAnswer = null)) } == true
         null -> false
     }
 
     /** What Misura says for [s], as floor items: a readback (only for a fresh result with the answer tool, every message still waiting and
      *  none being sent) comes after anything said beside its card. Carried drafts and drafts after a send stay on the phone, as before. */
     private suspend fun items(s: Session, call: String?, from: From, readbacks: Boolean, prefix: String = "", draftWaits: Boolean? = null): List<Item> {
-        val card = s.say as? Say.Approve
+        val card = s.message
         val msgs = (if (readbacks && approves && card != null) runCatching { sends!!.waiting(card.all) }.getOrDefault(emptyList()) else emptyList())
             .takeIf { it.size == card?.all?.size && it.none { m -> m.taskId in sending } }.orEmpty()
         if (msgs.isEmpty()) {
@@ -484,8 +486,7 @@ class VoiceDesk(
             return listOf(Item(s.id, s.revision, if (asks(s)) FloorKind.QUESTION else FloorKind.RESULT, call, prefix + spoken(s, waits), emptyList(), from))
         }
         // Misura answered or asked something beside the card: that, alone, first; then the readback in code's words.
-        val aside = (s.approvalAside ?: s.approvalAnswer)?.let { s.copy(say = it, approvalAside = null, approvalAnswer = null) }
-        val besides = aside?.let { Item(s.id, s.revision, if (asks(it)) FloorKind.QUESTION else FloorKind.RESULT, call, prefix + spoken(it), emptyList(), from) }
+        val besides = s.copy(message = null).takeIf { s.say != null }?.let { aside -> Item(s.id, s.revision, if (asks(aside)) FloorKind.QUESTION else FloorKind.RESULT, call, prefix + spoken(aside), emptyList(), from) }
         return listOfNotNull(besides, Item(s.id, s.revision, FloorKind.READBACK, call.takeIf { besides == null }, READ + readback(msgs), msgs, from))
     }
 
@@ -512,18 +513,18 @@ class VoiceDesk(
             // The owner went on with it on the phone meanwhile: the answer is theirs there (Codex P2).
             if (latestWords(id)?.let { !isOurs(id, it.trim()) } == true) { onStep("earlier result taken over on the phone"); continue }
             onStep("earlier result to the floor")
-            push(items(s, null, From.OWED, readbacks = false, prefix = EARLIER, draftWaits = (s.say as? Say.Approve)?.let { waitingForApproval(it.all) } == true))
+            push(items(s, null, From.OWED, readbacks = false, prefix = EARLIER, draftWaits = s.message?.let { waitingForApproval(it.all) } == true))
         }
         // After a send: the card stays while Misura goes on (more = true); a quiet end finishes it and adds nothing to "Sent.".
         for (id in continuing.keys.toList()) {
             if (!voiceReady || id in running) break
             val s = load(id) ?: run { continuing.remove(id); null } ?: continue
             if (s.status == SessionStatus.THINKING) continue
-            val card = s.say as? Say.Approve
+            val card = s.message
             val waits = card != null && runCatching { sends!!.waiting(card.all) }.getOrDefault(emptyList()).isNotEmpty()
             // A next message waits on the phone: said once, then followed until what comes after its send.
             if (card != null && waits) { if (continuing[id] != card.taskId) { continuing[id] = card.taskId; push(items(s, null, From.AFTER, readbacks = false, draftWaits = true)) }; continue }
-            if (card != null) { if (card.more) continuing[id] = null else continuing.remove(id); continue }
+            if (card != null) { if (card.told) continuing.remove(id) else continuing[id] = null; continue }
             continuing.remove(id)
             if (latestWords(id)?.let { !isOurs(id, it.trim()) } == true) { onStep("result after the send taken over on the phone"); continue }
             onStep("result after the send to the floor")
@@ -644,17 +645,16 @@ class VoiceDesk(
             // The line names the options and the pick (it is said aloud); a count only when there is no line. Never "look at the phone": it is in a pocket.
             val found = s.places?.placeIds?.size?.takeIf { it > 0 }?.let { "Found $it ${if (it == 1) "place" else "places"}." }
                 ?: s.items?.itemIds?.size?.takeIf { it > 0 }?.let { "Found $it ${if (it == 1) "thing" else "things"}." }
-            return when (val say = s.say) {
+            val card = s.message?.let { if (draftWaits) NEEDS_OK else "Check the message status on the phone." }
+            if (card != null && s.say == null) return card
+            return listOfNotNull(when (val say = s.say) {
                 is Say.Answer -> say.line.trim().ifEmpty { found ?: "No result." }
                 // The line is what is said; the card's buttons go along for the voice only, so a line that already names the options is
                 // not followed by them again (owner, 15 Dec: travel times, then "Walk, Bike, Transit." every time).
                 is Say.Question -> if (say.gate != null) NEEDS_OK else (listOf(say.line) + if (say.choices.isEmpty()) emptyList() else listOf(CHOICES.format(say.choices.joinToString(", ")))).joinToString(" ")
-                is Say.Approve -> listOfNotNull(
-                    (s.approvalAside ?: s.approvalAnswer)?.let { spoken(s.copy(say = it, approvalAside = null, approvalAnswer = null)) },
-                    if (draftWaits) NEEDS_OK else "Check the message status on the phone.").joinToString(" ")
                 is Say.Problem -> say.line
                 null -> found ?: "No result."
-            }
+            }, card).distinct().joinToString(" ")
         }
     }
 }

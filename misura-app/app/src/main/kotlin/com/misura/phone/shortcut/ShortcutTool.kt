@@ -44,7 +44,7 @@ import kotlin.coroutines.coroutineContext
 internal fun controllerSteps(sessions: SessionStore, task: suspend (String) -> Task?, checking: (String) -> Boolean): suspend (String) -> List<Step> = { id ->
     sessions.load(id)?.let { s ->
         val tasks = s.steps.mapNotNull { it.taskId }.distinct().mapNotNull { task(it) }.associateBy { it.id }
-        shownSteps(s.steps, s.say, { tasks[it] }, checking)
+        shownSteps(s.steps, s.message, { tasks[it] }, checking)
     }.orEmpty()
 }
 

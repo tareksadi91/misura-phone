@@ -108,6 +108,9 @@ class PreparedSendTest {
         BrainReply.Calls(model { put("functionCall", buildJsonObject { put("name", "use_app"); put("args", a) }) }, listOf(ToolCall(null, "use_app", a)))
     }
     private fun says(t: String): () -> BrainReply = { BrainReply.Text(model { put("text", t) }, t) }
+    /** The model's answer once told a message went out and nothing is left. */
+    private fun quiet(): () -> BrainReply = { val a = buildJsonObject { put("quiet", true) }
+        BrainReply.Calls(model { put("functionCall", buildJsonObject { put("name", "answer"); put("args", a) }) }, listOf(ToolCall(null, "answer", a))) }
     private class Script(vararg replies: () -> BrainReply) : Brain {
         private val q = ArrayDeque(replies.toList()); var calls = 0
         /** Per call: the system prompt and the newest turn as the model got them (the tool result it answers). */
@@ -147,16 +150,17 @@ class PreparedSendTest {
         val drafter = ChatDrafter({ emptyList() }, { "Testchat" }, tasks, controller, System::currentTimeMillis, { emptyList() }, hints = hints)
         init {
             useApp.prepareSend = drafter::prepared
-            // As MisuraGraph: a confirmed send teaches the route (step 4).
-            hints?.let { h -> val learning = com.misura.phone.hands.RouteLearning(store::sessionForTask, store::turns, tasks, h); controller.onSent = { t -> scope.launch { learning.sent(t) } } }
         }
         /** As MisuraGraph: a voice conversation hears when a session settles (VoiceWork.joined). */
         @Volatile var settled: (com.misura.core.agent.Session) -> Unit = {}
         val agent = Agent(store, main, listOf(useApp), System::currentTimeMillis, scope, turnTimeoutMs = 300_000, drafter = drafter, onSettled = { settled(it) })
+        // As MisuraGraph: a confirmed send teaches the route (step 4) and tells the agent.
+        private val learning = hints?.let { h -> com.misura.phone.hands.RouteLearning(store::sessionForTask, store::turns, tasks, h) }
+        init { controller.onSent = com.misura.phone.reportSends(agent, tasks, scope) { t -> learning?.sent(t) } }
         fun home(voice: com.misura.phone.voice.Voice? = null) = rule.setContent { HomeScreen(agent, store, photos = null, openRequest = null, sends = Sends(tasks, controller, scope), voice = voice) }
         /** The message task behind the newest card (the card is drawn from it). Its session need not be the newest: over the voice another
          *  request is a thread of its own (4 Dec). */
-        fun message() = runBlocking { store.recent(5).firstNotNullOfOrNull { it.say as? Say.Approve }?.let { tasks.load(it.taskId) } }
+        fun message() = runBlocking { store.recent(5).firstNotNullOfOrNull { it.message }?.let { tasks.load(it.taskId) } }
     }
 
     private fun waitText(t: String, ms: Long = 30_000) = rule.waitUntil(ms) { rule.onAllNodes(hasText(t, substring = true)).fetchSemanticsNodes().isNotEmpty() }
@@ -184,7 +188,7 @@ class PreparedSendTest {
 
     @Test fun typedOnHomeTheCardOutlivesAnUnrelatedQuestionAndSendPressesThePreparedControlOnce() {
         val hand = Hand("hello there")
-        val r = Rig(Script(useAppCall("send hello there to FriendB"), says("It is noon.")), hand)
+        val r = Rig(Script(useAppCall("send hello there to FriendB"), says("It is noon."), quiet()), hand)
         r.home()
         ask("tell FriendB hello there")
         rule.waitUntil(30_000) { r.message()?.state == TaskState.NEEDS_APPROVAL }; waitText("Send")
@@ -198,7 +202,8 @@ class PreparedSendTest {
         rule.onNodeWithText("Send", substring = true).performClick()
         rule.waitUntil(15_000) { r.message()?.state == TaskState.DONE }
         // Nothing thought again: no main-model turn, no hand round. The prepared control was pressed, once.
-        r.main.calls shouldBe mainCalls; hand.rounds shouldBe handRounds
+        rule.waitUntil(15_000) { r.main.calls == mainCalls + 1 } // only the carry-on after the send: nothing prepared again
+        hand.rounds shouldBe handRounds
         chatNow("hello there") shouldBe (1 to "")
     }
 
@@ -213,32 +218,49 @@ class PreparedSendTest {
     /** A spoken "go" on Home arms the prepared message like a tap: Undo for 3 s, then one message, still no model turn. */
     @Test fun aSpokenGoOnHomeSendsThePreparedMessageAfterTheUndoWindow() {
         val hand = Hand("on my way")
-        val r = Rig(Script(useAppCall("send on my way to FriendB")), hand)
+        val r = Rig(Script(useAppCall("send on my way to FriendB"), quiet()), hand)
         r.home(SaysOnRelease("go"))
         ask("tell FriendB on my way"); rule.waitUntil(30_000) { r.message()?.state == TaskState.NEEDS_APPROVAL }; waitText("Send")
         val mainCalls = r.main.calls; val handRounds = hand.rounds
         rule.onNodeWithContentDescription("Hold to talk").performTouchInput { down(center); advanceEventTime(300); up() }
         waitText("Undo"); r.message()!!.state shouldBe TaskState.NEEDS_APPROVAL // armed, nothing sent yet
         rule.waitUntil(15_000) { r.message()?.state == TaskState.DONE }
-        r.main.calls shouldBe mainCalls; hand.rounds shouldBe handRounds
+        rule.waitUntil(15_000) { r.main.calls == mainCalls + 1 } // only the carry-on after the send: nothing prepared again
+        hand.rounds shouldBe handRounds
         chatNow("on my way") shouldBe (1 to "")
     }
 
     /** The phone, 4 Dec: over the voice the phone went dark while the message waited, and every yes failed "another app is on the screen".
-     *  The yes goes the voice's way (ControllerVoiceSends) with the screen asleep: Send lights the parked screen again and posts once. */
+     *  The yes goes the voice's whole way (VoiceDesk readback, answer_send, the agent's compare-and-claim) with the screen asleep: Send
+     *  lights the parked screen again and posts once (Codex: through VoiceDesk, not the sends directly). */
     @Test fun aVoiceYesAfterTheScreenWentDarkSendsOnce() {
         val was = ScreenHold.wanted
         // The class's shell(): a plain uiAutomation suppresses other accessibility services, Misura's included (12 Dec: the hand said
         // "accessibility is off" and the card never came).
         try {
-            val r = Rig(Script(useAppCall("send see you soon to FriendB")), Hand("see you soon"))
-            runBlocking { r.agent.start("tell FriendB see you soon", TurnOrigin.OWNER, voice = true) } // as the voice hands it over
-            rule.waitUntil(30_000) { r.message()?.state == TaskState.NEEDS_APPROVAL }
+            val r = Rig(Script(useAppCall("send see you soon to FriendB"), quiet()), Hand("see you soon"))
+            val work = VoiceWork(scope, { r.agent }, r.store::load, r.store::turns, sends = { com.misura.core.voice.ControllerVoiceSends(r.tasks, r.controller) }).also { r.settled = it.joined {} }
+            val sent = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val link = VoiceLink(OpenAiVoice("k"), object : VoiceOut { override fun play(itemId: String, pcm: ByteArray) {}; override fun interrupt() = emptyMap<String, Long>() }, { reply -> work.open(reply) }, {})
+                .also { l -> l.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text
+                    if (text == """{"type":"response.create"}""") scope.launch { l.message("""{"type":"response.created"}"""); l.message("""{"type":"response.done","response":{"status":"completed","output":[]}}""") }
+                    return true }; override fun close() {} }) }
+            link.message("""{"type":"session.updated"}""")
+            fun owner(item: String, words: String) {
+                link.message("""{"type":"input_audio_buffer.committed","item_id":"$item"}""")
+                link.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"$item","transcript":"$words"}""")
+            }
+            fun calls(name: String, call: String, args: String) = link.message("""{"type":"response.done","response":{"status":"completed","output":[{"type":"function_call","name":"$name","call_id":"$call","arguments":"$args"}]}}""")
+            fun answered(call: String) = sent.any { "function_call_output" in it && "\"$call\"" in it }
+            owner("i1", "tell FriendB see you soon"); calls("do_work", "c1", "{}")
+            rule.waitUntil(60_000) { answered("c1") && r.message()?.state == TaskState.NEEDS_APPROVAL }
             ScreenHold.wanted = { true } // a voice conversation is on
             shell("input keyevent KEYCODE_SLEEP"); Thread.sleep(3_000)
-            val sends = com.misura.core.voice.ControllerVoiceSends(r.tasks, r.controller)
-            runBlocking { val w = sends.waiting(listOf(r.message()!!.id)); w.size shouldBe 1; sends.send(w); io.kotest.assertions.withClue(r.message()!!.history.joinToString()) { sends.outcome(w) shouldBe "Sent." } }
+            owner("i2", "yes"); calls("answer_send", "a1", """{\"send\":true}""")
+            rule.waitUntil(30_000) { answered("a1") }
+            io.kotest.assertions.withClue(r.message()!!.history.joinToString()) { sent.last { "function_call_output" in it && "\"a1\"" in it } shouldContain "Sent." }
             r.message()!!.state shouldBe TaskState.DONE
+            link.close()
         } finally {
             ScreenHold.wanted = was
             shell("input keyevent KEYCODE_WAKEUP"); shell("wm dismiss-keyguard"); Thread.sleep(1_000)
@@ -261,7 +283,7 @@ class PreparedSendTest {
 
     @Test fun overVoiceTheCardOutlivesASecondRequestAndHomeSendPostsOnce() {
         val hand = Hand("see you soon")
-        val r = Rig(Script(useAppCall("send see you soon to FriendB"), says("It is noon.")), hand)
+        val r = Rig(Script(useAppCall("send see you soon to FriendB"), says("It is noon."), quiet()), hand)
         val work = VoiceWork(scope, { r.agent }, r.store::load, r.store::turns).also { r.settled = it.joined {} }
         val sent = java.util.Collections.synchronizedList(mutableListOf<String>())
         val link = VoiceLink(OpenAiVoice("k"), object : VoiceOut { override fun play(itemId: String, pcm: ByteArray) {}; override fun interrupt() = emptyMap<String, Long>() }, { reply -> work.open(reply) }, {})
@@ -275,12 +297,12 @@ class PreparedSendTest {
         say("i1", "tell FriendB see you soon", "c1")
         runBlocking { repeat(300) { if (answered("c1")) return@repeat; delay(100) } }; answered("c1") shouldBe true
         val id = r.store.let { s -> runBlocking { s.recent(5).first().id } }
-        (runBlocking { r.store.load(id) }!!.say is Say.Approve) shouldBe true
+        (runBlocking { r.store.load(id) }!!.message != null) shouldBe true
         say("i2", "what time is it", "c2")
         runBlocking { repeat(300) { if (answered("c2")) return@repeat; delay(100) } }; answered("c2") shouldBe true
         val s = runBlocking { r.store.load(id) }!!
         s.status shouldBe SessionStatus.IDLE
-        (s.say is Say.Approve) shouldBe true // still the message's card
+        (s.message != null) shouldBe true // still the message's card
         r.message()!!.state shouldBe TaskState.NEEDS_APPROVAL
         val handRounds = hand.rounds; val mainCalls = r.main.calls
         // The go from Home: open the conversation's line, tap Send.
@@ -288,7 +310,8 @@ class PreparedSendTest {
         waitText("Message to FriendB"); rule.onNodeWithText("Message to FriendB").performClick()
         waitText("Send"); rule.onNodeWithText("Send", substring = true).performClick()
         rule.waitUntil(15_000) { r.message()?.state == TaskState.DONE }
-        r.main.calls shouldBe mainCalls; hand.rounds shouldBe handRounds
+        rule.waitUntil(15_000) { r.main.calls == mainCalls + 1 } // only the carry-on after the send: nothing prepared again
+        hand.rounds shouldBe handRounds
         chatNow("see you soon") shouldBe (1 to "")
         link.close()
     }

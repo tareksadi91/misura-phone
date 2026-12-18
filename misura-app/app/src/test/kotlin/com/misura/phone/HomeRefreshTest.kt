@@ -1,5 +1,6 @@
 package com.misura.phone
 
+import com.misura.core.agent.MessageCard
 import android.app.Application
 import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
@@ -168,7 +169,7 @@ class HomeRefreshTest {
 
     @Test fun sessionTurnAndTaskWritesAfterTheInitialLoadEachRefreshHome() {
         question("q", null)
-        runBlocking { room.save(Session("m", SessionStatus.IDLE, 1, now(), say = Say.Approve("t-m", "FriendC", "Testchat"))) }
+        runBlocking { room.save(Session("m", SessionStatus.IDLE, 1, now(), message = MessageCard("t-m", "FriendC", "Testchat", told = true))) }
         task("t-m", TaskState.NEEDS_APPROVAL)
         show()
         waitShown("Earlier task"); waitShown("Message to FriendC")
@@ -312,10 +313,11 @@ class HomeRefreshTest {
         waitGone("Morning summary")                                   // answered: done, off Home (it stays in Earlier)
     }
 
-    @Test fun aSentListContinuesFromHomeOnceEvenBehind50NewerTasksAndUnsentCardsNever() {
+    /** Home no longer reports sends itself (16 Dec): the controller's onSent does, and startup recovery for a confirm the process died after. */
+    @Test fun aSentListContinuesAtStartupOnceEvenBehind50NewerTasksAndUnsentCardsNever() {
         fun card(id: String, taskId: String, state: TaskState, dismissed: Boolean = false, createdAt: Long) = runBlocking {
             task(taskId, state)
-            room.save(Session(id, SessionStatus.IDLE, 1, createdAt, say = Say.Approve(taskId, "FriendC", "Testchat", more = true),
+            room.save(Session(id, SessionStatus.IDLE, 1, createdAt, message = MessageCard(taskId, "FriendC", "Testchat"),
                 dismissedAt = if (dismissed) createdAt else null))
         }
         val old = now() - 10 * 60_000L
@@ -324,6 +326,7 @@ class HomeRefreshTest {
         card("unknown", "t-unknown", TaskState.OUTCOME_UNKNOWN, createdAt = old + 2)
         card("dismissed", "t-dismissed", TaskState.DONE, dismissed = true, createdAt = old + 3)
         repeat(60) { i -> runBlocking { room.save(Session("newer-$i", SessionStatus.IDLE, 1, old + 100 + i, say = Say.Answer("ok"))) } }
+        runBlocking { agent.recover { id -> tasks.load(id)?.state.let { it == TaskState.DONE || it == TaskState.WAITING } } }
         show()
         rule.waitUntil(5_000) { brain.calls.get() >= 1 }
         idle(2_000)
@@ -402,7 +405,7 @@ class HomeRefreshTest {
         // Already reported as unknown once: when the check gives up, the controller has nothing new to write.
         runBlocking {
             tasks.save(Task("t-c", "message", TaskState.NEEDS_APPROVAL, payload, emptyList(), now(), null, reportedAs = TaskState.OUTCOME_UNKNOWN))
-            room.save(Session("c", SessionStatus.IDLE, 1, now(), say = Say.Approve("t-c", "FriendC", "Testchat"),
+            room.save(Session("c", SessionStatus.IDLE, 1, now(), message = MessageCard("t-c", "FriendC", "Testchat"),
                 steps = listOf(Step("st", 0, "Send to FriendC", StepState.WILL, startedAt = now(), taskId = "t-c"))))
         }
         show(open = "c", ctl = ctl)

@@ -1,5 +1,6 @@
 package com.misura.phone.notify
 
+import com.misura.core.agent.MessageCard
 import com.misura.core.agent.TurnOrigin
 import android.app.Notification
 import android.app.NotificationManager
@@ -168,7 +169,7 @@ class SessionAlertsDeviceTest {
         var waits = true
         val (settled, _) = SessionAlerts.hooks(ctx, store, scope) { waits }
         val s = com.misura.core.agent.Session("draft-" + System.nanoTime(), SessionStatus.IDLE, 1, System.currentTimeMillis(),
-            say = com.misura.core.agent.Say.Approve("t-1", "NeighborB", "Testchat"))
+            message = MessageCard("t-1", "NeighborB", "Testchat"))
         store.save(s)
         waits = false // it went out (or failed) before this late event was handled
         settled(s)
@@ -183,7 +184,7 @@ class SessionAlertsDeviceTest {
         val checking = kotlinx.coroutines.CompletableDeferred<Unit>(); val release = kotlinx.coroutines.CompletableDeferred<Unit>()
         val (settled, _) = SessionAlerts.hooks(ctx, store, scope) { checking.complete(Unit); release.await(); true } // still waiting when checked
         val s = com.misura.core.agent.Session("fail-" + System.nanoTime(), SessionStatus.IDLE, 1, System.currentTimeMillis(),
-            say = com.misura.core.agent.Say.Approve("t-9", "NeighborB", "Testchat"))
+            message = MessageCard("t-9", "NeighborB", "Testchat"))
         store.save(s)
         settled(s); checking.await()
         val cleaned = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -198,7 +199,7 @@ class SessionAlertsDeviceTest {
     @Test fun anOldFailedSendLeavesANewerCardsAlertAlone() = runBlocking<Unit> {
         val (settled, _) = SessionAlerts.hooks(ctx, store, scope)
         val s = com.misura.core.agent.Session("newer-" + System.nanoTime(), SessionStatus.IDLE, 2, System.currentTimeMillis(),
-            say = com.misura.core.agent.Say.Approve("t-new", "Guest", "Testchat"))
+            message = MessageCard("t-new", "Guest", "Testchat"))
         store.save(s)
         settled(s)
         waitFor(3_000) { posted(SessionAlerts.needsTag(s.id)) != null } shouldBe true

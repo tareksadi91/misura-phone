@@ -150,6 +150,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import com.misura.core.widget.urgency
 import java.text.DateFormat
 import java.util.Date
 
@@ -1163,27 +1164,30 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
         .let { l -> if (renamed != null && renamed !in l) l.dropLast(1) + renamed else l }
     val hidden = allOpen - yours.size - failed.size - if (showRunning) running.size else 0
     val headlineFits = open.isEmpty() && shortcuts.isEmpty() && maxHeight - header - earlierReserve >= heightOf("What should we do?", ST.home) + 24.u + cueHeight
-    // The next-up tile gives way first: it shows only when what is left under the date still holds it plus 16 u, and it never moves the clock,
-    // the date or a line (none of the fit above reads it).
-    // The facts line gives way first (Codex P3): whether the tile shows, and which shortcuts it trades, is decided by the tile without
-    // facts; the line is added only when the tile with it still fits. A seat update never takes the whole tile away.
-    fun tileFits(shortcutLines: Int, withFacts: Boolean = false) = nextUp != null && onEarlier != null && run {
-        val n = if (withFacts) nextUp else nextUp.copy(facts = null)
+    // Widgets (18 Dec) share Home's room through one allocator (core homeSurface): tasks and the first three shortcuts are reserved,
+    // then widgets by urgency, then shortcuts 4–6. A widget never moves the clock, the date or a task line (none of the fit above reads it).
+    // The facts line gives way first (Codex P3): the tile is placed without facts; the line is added only from the room left over.
+    fun nextUpHeight(n: com.misura.core.nextup.NextUp): androidx.compose.ui.unit.Dp {
         val button = heightOf(n.action, com.misura.phone.cards.T.btn, 1) + com.misura.phone.screen.TILE_BUTTON_PAD
         val label = maxOf(16.u, heightOf(n.label, com.misura.phone.cards.T.src, 1))
         val title = heightOf(n.title, com.misura.phone.cards.T.who, 1)
         val detail = heightOf(n.detail, com.misura.phone.screen.detail(), 1)
-        val facts = n.facts?.let { heightOf(it, com.misura.phone.screen.factsStyle(), 1) + 4.u } ?: 0.dp
         val body = if (n.progress != null) detail + 6.u + button + 12.u else 6.u + maxOf(detail, button) + 8.u
-        val tile = 12.u + 24.u + label + title + facts + body
-        val lines = rowHeight * (yours.size + failed.size + (if (showRunning) 1 else 0) + shortcutLines) + (if (noteShown) heightOf(note!!.second, ST.step) else 0.dp)
-        val tail = earlierReserve + lines + (if (open.isEmpty() && shortcuts.isEmpty()) cueHeight else 0.dp) +
-            (if (headlineFits) heightOf("What should we do?", ST.home) + 24.u else 0.dp)
-        maxHeight - header - tail - tile >= 16.u
+        return 12.u + 24.u + label + title + body
     }
-    val shownShortcuts = shortcutsBesideTile(fitShortcuts, noted ?: renamed, ::tileFits)
-    val tileShown = tileFits(shownShortcuts.size)
-    val tileFacts = tileShown && nextUp?.facts != null && tileFits(shownShortcuts.size, withFacts = true)
+    val tail = earlierReserve + (if (noteShown) heightOf(note!!.second, ST.step) else 0.dp) + (if (open.isEmpty() && shortcuts.isEmpty()) cueHeight else 0.dp) +
+        (if (headlineFits) heightOf("What should we do?", ST.home) + 24.u else 0.dp)
+    val candidates = listOfNotNull(nextUp?.takeIf { onEarlier != null }?.let {
+        com.misura.core.widget.Candidate(NEXT_UP_ID, com.misura.core.widget.CandidateKind.NEXT_UP, it.urgency(now), done = false,
+            tiles = mapOf(com.misura.core.widget.Size.MEDIUM to nextUpHeight(it).value), line = false)
+    })
+    val besideFloor = noted ?: renamed
+    val surface = com.misura.core.widget.homeSurface(com.misura.core.widget.HomeRoom(space = (maxHeight - header - tail).value, row = rowHeight.value,
+        margin = 16.u.value, tasks = yours.size + failed.size + (if (showRunning) 1 else 0), shortcuts = fitShortcuts.size,
+        floor = shortcutFloor(fitShortcuts, besideFloor)), candidates)
+    val shownShortcuts = keepShortcuts(fitShortcuts, besideFloor, surface.shortcuts)
+    val tileShown = surface.widgets.any { it.id == NEXT_UP_ID }
+    val tileFacts = tileShown && nextUp?.facts?.let { heightOf(it, com.misura.phone.screen.factsStyle(), 1) + 4.u <= surface.spare.dp } == true
     // A menu or a rename belongs to a line that is on screen: when its line is gone (a task took its place) the state goes with it,
     // so nothing stays open that cannot be seen (the menu popup, the hidden question bar, the disabled sheet swipe).
     val shownIds = shownShortcuts.map { it.id }
@@ -1302,21 +1306,24 @@ private fun firstText(turns: List<Turn>) = com.misura.core.agent.firstText(turns
 /** The last thing you said. A tap on a card's choice isn't speech, so the echo stays on your own words. */
 private fun lastText(turns: List<Turn>) = turns.lastOrNull { it.role == "user" && texts(it).let { t -> t.isNotEmpty() && com.misura.core.agent.PICK_NOTE !in t && com.misura.core.agent.SENT_NOTE !in t } }?.let { texts(it).first() }
 
-/** How many kept shortcuts always come before the next-up tile; the ones after give way to it. */
+/** How many kept shortcuts always come before a widget; the ones after give way to it. */
 internal const val SHORTCUTS_BEFORE_TILE = 3
 
+/** The candidate id of the next-up tile in Home's allocator. */
+private const val NEXT_UP_ID = "next-up"
+
 /**
- * Six shortcuts (10 Dec): the next-up tile goes before the 4th to 6th shortcut, never before the first three (the old limit, so a
- * Home that fitted the tile with three still does). [noted] (the line holding an inline failure) always stays and is protected like
- * the first three; the newest others go first; the order never changes (Codex P2). [tileFits] = would the tile fit with n lines.
+ * Six shortcuts (10 Dec): widgets go before the 4th to 6th shortcut, never before the first three (the old limit, so a Home that
+ * fitted the tile with three still does). [noted] (the line holding an inline failure, or the one being renamed) is protected like
+ * the first three: it raises the floor by one when it sits after them.
  */
-internal fun <T> shortcutsBesideTile(fit: List<T>, noted: T?, tileFits: (Int) -> Boolean): List<T> {
+internal fun <T> shortcutFloor(fit: List<T>, noted: T?): Int =
+    SHORTCUTS_BEFORE_TILE + if (noted != null && fit.indexOf(noted) >= SHORTCUTS_BEFORE_TILE) 1 else 0
+
+/** The first [n] of [fit], except that [noted] always stays (in place of the last one); the order never changes (Codex P2). */
+internal fun <T> keepShortcuts(fit: List<T>, noted: T?, n: Int): List<T> {
     val notedAt = if (noted == null) -1 else fit.indexOf(noted)
-    val floor = SHORTCUTS_BEFORE_TILE + if (notedAt >= SHORTCUTS_BEFORE_TILE) 1 else 0
-    if (fit.size <= floor || tileFits(fit.size) || !tileFits(floor)) return fit
-    var keep = fit.size
-    while (keep > floor && !tileFits(keep)) keep--
-    return if (notedAt < keep) fit.take(keep) else fit.take(keep - 1) + fit[notedAt]
+    return if (notedAt < n) fit.take(n) else fit.take(n - 1) + fit[notedAt]
 }
 
 /** What the task found (places, things) is in front unless Misura is at work or a sourced answer shows; a card docks under it. Home's screen and its atmosphere both ask this. */

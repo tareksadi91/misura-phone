@@ -203,4 +203,14 @@ class NextUpRulesTest {
         val w = f.merge(mapOf(TripField.SEAT to null), 1)
         nextUp(listOf(soon), now, db, zone, mapOf(tripKey(1, soon.begin) to w))!!.facts shouldBe "Platform 8 · B · Coach 12"
     }
+
+    // 18 Dec (Home widgets): nextUp only exposes the estimated times it already computes, for Home's urgency order; its pick is unchanged.
+    @Test fun exposesTheEstimatedTimesWithDelays() {
+        val t = train(startsIn = 30.min)
+        nextUp(listOf(t), now, db, zone)!!.let { it.estimatedBegin shouldBe t.begin; it.estimatedEnd shouldBe t.end }
+        val f = mapOf(tripKey(1, t.begin) to TripFacts().merge(mapOf(TripField.DEPARTURE_DELAY to "5", TripField.ARRIVAL_DELAY to "12"), 0))
+        nextUp(listOf(t), now, db, zone, f)!!.let { it.estimatedBegin shouldBe t.begin + 5.min; it.estimatedEnd shouldBe t.end + 12.min; it.begin shouldBe t.begin }
+        val broken = CalEvent(2, "Weekly", "", "https://meet.google.com/abc-defg-hij", now + 5.min, now + 5.min)
+        nextUp(listOf(broken), now, db, zone)!!.estimatedEnd shouldBe broken.begin + 30.min
+    }
 }

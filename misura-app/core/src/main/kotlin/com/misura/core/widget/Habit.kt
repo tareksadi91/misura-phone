@@ -130,8 +130,9 @@ data class DoneLine(val time: String, val minutes: Int?)
 /** The tile's one line, generated from the rule: done → when and how long; large → the week; else what today asks. */
 fun HabitSpec.line(size: Size, done: DoneLine?, week: Week?): String = when {
     done != null -> "Done today at ${done.time}" + (done.minutes?.let { " · $it min" } ?: "")
-    size == Size.LARGE && week != null -> "${week.done} of ${week.of} days this week"
-    this.done.media != null -> "Today's session · ${this.done.media.minutes} min"
+    // Short enough to sit beside Play on a narrow tile at large text (phone round, 18 Dec).
+    size == Size.LARGE && week != null -> "${week.done} of ${week.of} days"
+    this.done.media != null -> "${this.done.media.minutes} min today"
     else -> "Today"
 }
 

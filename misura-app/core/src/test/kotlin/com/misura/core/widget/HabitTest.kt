@@ -124,9 +124,9 @@ class HabitTest {
 
     // The one line, generated from the rule
     @Test fun lineFromTheRule() {
-        spec().line(Size.MEDIUM, done = null, week = null) shouldBe "Today's session · 10 min"
+        spec().line(Size.MEDIUM, done = null, week = null) shouldBe "10 min today"
         spec(done = DoneRule(tap = true)).line(Size.MEDIUM, done = null, week = null) shouldBe "Today"
-        spec().line(Size.LARGE, done = null, week = Week(emptyList(), 3, 4)) shouldBe "3 of 4 days this week"
+        spec().line(Size.LARGE, done = null, week = Week(emptyList(), 3, 4)) shouldBe "3 of 4 days"
         spec().line(Size.MEDIUM, done = DoneLine("7:40", 12), week = null) shouldBe "Done today at 7:40 · 12 min"
         spec().line(Size.LARGE, done = DoneLine("7:40", null), week = Week(emptyList(), 4, 5)) shouldBe "Done today at 7:40"
     }

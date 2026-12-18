@@ -168,4 +168,15 @@ class HabitMediaRouteTest {
         idle()
         assertEquals(10 * min, now(t0 + 11 * min).playedMs)
     }
+
+    // Phone round (task 71): the cover of any app that plays is kept, so a first widget's pick card and tile have it at once.
+    @Test fun theCoverOfAnAppNoHabitWatchesIsKeptToo() {
+        shadow().setPackageName("com.example.other")
+        connect(playing = true)
+        val art = Bitmap.createBitmap(40, 40, Bitmap.Config.ARGB_8888).apply { eraseColor(0xff993366.toInt()) }
+        val meta = MediaMetadata.Builder().putBitmap(MediaMetadata.METADATA_KEY_ART, art).build()
+        shadow().setMetadata(meta); shadow().executeOnMetadataChanged(meta); idle()
+        assertEquals(40, widgets.art.load("com.example.other")!!.width)
+        assertEquals(0L, now(t0 + 30 * min).playedMs) // its listened time is still not counted
+    }
 }

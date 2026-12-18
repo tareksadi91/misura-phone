@@ -148,7 +148,7 @@ class HomeHabitTest {
         keep(); home()
         waitFor(tile)
         rule.onNodeWithText("Daily practice").assertExists()
-        rule.onNodeWithText("Today's session · 10 min").assertExists()
+        rule.onNodeWithText("10 min today").assertExists()
         rule.onNodeWithText(HABIT_PLAY).performClick(); settle()
         opened.toList() shouldBe listOf<Target>(Target.App(pkg))
     }

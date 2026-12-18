@@ -70,8 +70,12 @@ class WidgetPickTest {
     private lateinit var agent: Agent
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val replies = ArrayDeque<BrainReply>()
+    private val seen = java.util.concurrent.CopyOnWriteArrayList<String>()
     private val brain = object : Brain {
-        override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply = replies.removeFirstOrNull() ?: text("Done.")
+        override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
+            seen += turns.last().content.toString()
+            return replies.removeFirstOrNull() ?: text("Done.")
+        }
     }
     private fun description(title: String) =
         """{"title":"$title","target":{"type":"app","pkg":"${ctx.packageName}"},"window":{"from":"04:00","until":"04:00"},"done":{"media":{"minutes":10}},"whenDone":"tick","size":"medium"}"""
@@ -154,5 +158,34 @@ class WidgetPickTest {
         rule.waitUntil(10_000) { runBlocking { (sessions.load(id)!!.say as? com.misura.core.agent.Say.Question)?.widget?.contains("Morning sit") == true } }
         runBlocking { sessions.recent(5) }.size shouldBe 1 // the same conversation, no new one
         waitFor(hasContentDescription("Morning sit, medium widget"))
+    }
+
+    /** Phone round (task 71): after Change, what the owner types reaches the model as a change to this card, not as a new request. */
+    @Test fun wordsAfterChangeReachTheModelAsAChangeToTheCard() {
+        val id = start(); show(id)
+        waitFor(hasText("Pick a size"))
+        rule.onNodeWithText("Change").performClick()
+        replies += call(description("Daily meditation"))
+        rule.onNode(hasContentDescription(ASK_FIELD)).performTextInput("show my week")
+        rule.onNodeWithText("Ask").performClick()
+        rule.waitUntil(10_000) { seen.any { "show my week" in it } }
+        val turn = seen.first { "show my week" in it }
+        check("widget card" in turn) { "the change went to the model as a plain request: $turn" }
+        waitFor(hasText("Pick a size"))
+    }
+
+    /** Phone round (task 71): with the keyboard up, Add to Home and Change stay whole; the previews give way first. */
+    @Test fun buttonsStayWholeWithTheKeyboardUp() {
+        val id = start(); show(id)
+        waitFor(hasText("Pick a size"))
+        val before = rule.onNodeWithText("Add to Home").fetchSemanticsNode().boundsInRoot
+        rule.onNodeWithText("Change").performClick()
+        rule.onNode(hasContentDescription(ASK_FIELD)).performTextInput("x")
+        Thread.sleep(1500); rule.waitForIdle() // the keyboard is up
+        val add = rule.onNodeWithText("Add to Home").fetchSemanticsNode().boundsInRoot
+        val change = rule.onNodeWithText("Change").fetchSemanticsNode().boundsInRoot
+        val field = rule.onNode(hasContentDescription(ASK_FIELD)).fetchSemanticsNode().boundsInRoot
+        check(kotlin.math.abs(add.height - before.height) < 1.5f && kotlin.math.abs(change.height - before.height) < 1.5f) { "buttons cut: $before → $add, $change" }
+        check(add.bottom <= field.top) { "Add $add overlaps the field $field" }
     }
 }

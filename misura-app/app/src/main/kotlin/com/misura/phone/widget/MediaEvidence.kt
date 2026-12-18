@@ -101,7 +101,7 @@ class CoverArt(ctx: Context, private val cipher: StorageCipher = StorageCipher.s
  * Counts listened time from the phone's media sessions (spec §4), through the notification access Misura already has
  * (`getActiveSessions` with the listener component). Callbacks report state changes only: a playing interval opens when any session of
  * the app plays and closes at the next change; Home reads an open interval up to now (no polling). Only apps a habit watches are
- * counted ([wanted]); a disconnect closes open intervals, so time is counted again from the reconnect (accepted limit).
+ * counted ([wanted]), while the last cover of every app that plays is kept (so a first widget's pick card and tile have it at once); a disconnect closes open intervals, so time is counted again from the reconnect (accepted limit).
  */
 class MediaWatcher(
     private val ctx: Context, private val tallies: MediaTallies, private val art: CoverArt, private val wanted: () -> Set<String>,
@@ -161,7 +161,6 @@ class MediaWatcher(
 
     private fun keepArt(c: MediaController) {
         val pkg = c.packageName
-        if (pkg !in wanted()) return
         val m = c.metadata
         val bmp = m?.getBitmap(MediaMetadata.METADATA_KEY_ART) ?: m?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) ?: notificationArt(pkg)
         if (bmp != null) io { if (art.keep(pkg, bmp)) main.post(onChange) }

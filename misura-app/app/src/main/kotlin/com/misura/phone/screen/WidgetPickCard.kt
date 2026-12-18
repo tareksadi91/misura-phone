@@ -85,8 +85,10 @@ fun WidgetPickCard(spec: HabitSpec, cover: (String) -> android.graphics.Bitmap?,
     val labels = (0L until 7L).map { firstDay.plus(it).getDisplayName(TextStyle.NARROW, locale) }
     val pager = rememberPagerState(initialPage = spec.size.ordinal) { Size.entries.size }
     val size = Size.entries[pager.currentPage]
-    // Bounded by Home's bottom slot (the input row keeps its room): when the keyboard leaves less than the card needs, it scrolls.
-    Column(Modifier.fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).testTag("widget-pick"), verticalArrangement = Arrangement.spacedBy(M.p)) {
+    // Bounded by Home's bottom slot (the input row keeps its room). The buttons always stay whole: when the keyboard leaves less than the card
+    // needs, the part above them (heading, previews, dots) gives way and scrolls (phone round, 18 Dec).
+    Column(Modifier.fillMaxWidth().testTag("widget-pick"), verticalArrangement = Arrangement.spacedBy(M.p)) {
+      Column(Modifier.weight(1f, fill = false).verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(M.p)) {
         Text("Pick a size", style = T.who, modifier = Modifier.padding(horizontal = M.gutter - M.m).padding(bottom = 8.u).semantics { heading() })
         HorizontalPager(pager, Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 28.u), verticalAlignment = Alignment.CenterVertically) { page ->
             val s = Size.entries[page]
@@ -106,6 +108,7 @@ fun WidgetPickCard(spec: HabitSpec, cover: (String) -> android.graphics.Bitmap?,
             withStyle(SpanStyle(color = M.text, fontWeight = FontWeight.SemiBold)) { append(size.name.lowercase().replaceFirstChar { it.uppercase() }) }
             append(" · " + sizeNote(size))
         }, style = ST.step.copy(color = M.text2), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().testTag("pick-size"))
+      }
         Row(Modifier.padding(top = 8.u), horizontalArrangement = Arrangement.spacedBy(M.p)) {
             MButton("Add to Home", Kind.Commit, Modifier.weight(1f)) { onAdd(size) }
             MButton("Change", Kind.Secondary) { onChange() }

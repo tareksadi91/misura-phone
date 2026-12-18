@@ -287,6 +287,8 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     // What the bottom field says on the Notes list ("Search notes").
     var notesQuery by rememberSaveable { mutableStateOf("") }
     val fieldFocus = remember { FocusRequester() }
+    // Change on a pick card (session id to the card's gate): the next words typed in that conversation are a change to that card.
+    var changing by remember { mutableStateOf<Pair<String, String>?>(null) }
     // The input row's height: the bottom card slot leaves it this much room (measured after the slot in the column).
     var inputPx by remember { mutableIntStateOf(0) }
     val parentScope = rememberCoroutineScope()
@@ -779,7 +781,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                         val pick = say.widget?.let { runCatching { com.misura.core.widget.parseHabit(it) }.getOrNull() }
                         if (pick != null) key(o.s.id, o.s.revision) {
                             com.misura.phone.screen.WidgetPickCard(pick, { p -> widgets?.art?.load(p) }, onAdd = { size -> choose(size.ordinal) },
-                                onChange = { runCatching { fieldFocus.requestFocus() }; keyboard?.show() })
+                                onChange = { changing = o.s.id to (say.gate ?: ""); runCatching { fieldFocus.requestFocus() }; keyboard?.show() })
                         } else {
                         // A message typed in an app (the card names the chat and shows the exact words) is a message card like any
                         // other: a spoken "go" sends it, with the same Undo window. Every other stopped commit (pay, delete…) takes a tap.
@@ -890,8 +892,11 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                 val id = openId
                 navEpoch.incrementAndGet()
                 scope.launch {
+                    // After Change on a pick card, the words go to the model as a change to that card (Looking at: widget card), not a new request.
+                    val card = changing?.takeIf { it.first == id }?.let { com.misura.core.agent.Looking(it.second, "widget", "widget card") }
+                    changing = null
                     if (id == null || cleared || finished) startTask(t, com.misura.core.agent.TurnOrigin.OWNER)
-                    else agent.followUp(id, t, note)
+                    else agent.followUp(id, t, card ?: note)
                 }
             }
             // Nothing typed: the button is hold-to-talk (stands in for the side key, like the field).

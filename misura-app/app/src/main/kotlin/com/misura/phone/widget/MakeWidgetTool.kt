@@ -53,13 +53,13 @@ class MakeWidgetTool(
     private val clock: () -> Long = System::currentTimeMillis,
 ) : Tool {
     override val spec = ToolSpec("make_widget",
-        "Make a Home widget for a daily habit the user asks for (\"a widget for my daily meditation\"). First ask only what you can't infer, one question at a time " +
-            "with ask and short choices: when it counts as done (minutes of audio played in the app, or ticked by hand) and when it should show (a time window, or all day). " +
+        "Make a Home widget for a daily habit the user asks for (\"a widget for my daily meditation\"). First ask at most two questions, one at a time with ask and short choices, " +
+            "only for what you can't infer: when it counts as done, the minutes inside the choices (\"10 min of listening\", \"20 min of listening\", \"Tick it off myself\"), and when it should show (a time window, or all day). " +
             "Then call this with description, a JSON object: {\"title\": short name without the app's name, \"target\": {\"type\":\"app\",\"pkg\": the app's package}, " +
             "\"window\": {\"from\":\"HH:mm\",\"until\":\"HH:mm\"} (the day runs 04:00 to 04:00; all day = 04:00 to 04:00), " +
             "\"done\": {\"media\":{\"minutes\":N}} ($MIN_MINUTES-$MAX_MINUTES) or {\"tap\":true}, \"whenDone\": \"tick\" or \"hide\", \"size\": \"small\", \"medium\" or \"large\"}. " +
             "This shows the user the sizes on a card; their tap adds it, and the app tells you what the tap did: say only that, in two or three words. " +
-            "When they ask for a change, call again with the whole changed description: the card is replaced.",
+            "Words sent while looking at the widget card are a change to it: call again with the whole changed description, and the card is replaced.",
         DESCRIPTION_SCHEMA)
 
     override fun label(args: JsonObject) = "Making a widget"

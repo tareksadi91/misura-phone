@@ -284,8 +284,38 @@ class HomeHabitTest {
         keep(); home()
         waitFor(tile); settle()
         val img = rule.onNode(tile).captureToImage().asAndroidBitmap()
-        // A tenth in from the left, half way down: inside the trimmed shape once it fills the tile (an untrimmed cover left black there).
-        val px = img.getPixel(img.width / 10, img.height / 2)
-        check(android.graphics.Color.red(px) > android.graphics.Color.green(px) + 30) { "the cover does not fill the tile: ${Integer.toHexString(px)}" }
+        // A tenth in from the left, half way down, and near the right edge high up (outside the circle's bounding-box corner): the shape's
+        // opaque middle fills the tile to every edge (an untrimmed cover left black on the left; a bounding-box trim left the corners).
+        for ((fx, fy) in listOf(.1f to .5f, .97f to .12f, .97f to .88f)) {
+            val px = img.getPixel((img.width * fx).toInt(), (img.height * fy).toInt())
+            check(android.graphics.Color.red(px) > android.graphics.Color.green(px) + 30) { "the cover does not fill the tile at $fx,$fy: ${Integer.toHexString(px)}" }
+        }
+    }
+
+    /** Phone 18 Dec: the done tile's cover stopped short of the right edge (a dark block around the mark). The cover fills to every edge, done or not. */
+    @Test fun aCoverFillsTheTileToTheRightEdge() {
+        // The phone's cover: a picture with a transparent block at its lower right edge (the tile's surface showed through there).
+        val art = android.graphics.Bitmap.createBitmap(640, 640, android.graphics.Bitmap.Config.ARGB_8888).apply {
+            val rnd = java.util.Random(7)
+            val px = IntArray(width * height) { i -> if (i % width >= width * 9 / 10 && i / width >= height * 46 / 100) android.graphics.Color.TRANSPARENT
+                else android.graphics.Color.rgb(200 + rnd.nextInt(40), 30 + rnd.nextInt(30), 30 + rnd.nextInt(30)) }
+            setPixels(px, 0, width, 0, 0, width, height)
+        }
+        widgets.art.keep(pkg, art)
+        for (done in listOf(false, true)) {
+            if (!done) { keep(); home() } else {
+                rule.onNode(tile).performTouchInput { longClick() }
+                waitFor(hasText("Mark done")); rule.onNodeWithText("Mark done").performClick(); waitFor(hasTestTag("habit-done"))
+            }
+            waitFor(tile); settle()
+            val img = rule.onNode(tile).captureToImage().asAndroidBitmap()
+            val surface = img.getPixel(1, 1) // a corner: outside the rounded shape or on it, never the cover's middle
+            for (fy in listOf(.3f, .5f, .7f, .9f)) {
+                val px = img.getPixel(img.width - 1 - img.width / 40, (img.height * fy).toInt())
+                val (r, g, b) = Triple(android.graphics.Color.red(px), android.graphics.Color.green(px), android.graphics.Color.blue(px))
+                // Grey once done (saturation 0) but never the dark tile surface: the cover is there.
+                check(maxOf(r, g, b) > 60) { "done=$done: no cover at the right edge, ${fy}: ${Integer.toHexString(px)} (corner ${Integer.toHexString(surface)})" }
+            }
+        }
     }
 }

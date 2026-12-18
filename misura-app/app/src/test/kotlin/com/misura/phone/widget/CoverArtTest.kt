@@ -14,7 +14,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import javax.crypto.KeyGenerator
 
-/** Round 3: a cut-out cover (transparent margins) is kept trimmed to its picture with its transparency; covers are a bounded cache. */
+/** A cover is kept as the largest rectangle of it that is opaque all through, so it fills the tile edge to edge; covers are a bounded cache. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class CoverArtTest {
@@ -29,18 +29,26 @@ class CoverArtTest {
         setPixel(30, 20, Color.TRANSPARENT)
     }
 
-    @Test fun transparentMarginsAreTrimmedSoTheCoverFillsTheTile() {
+    private fun opaqueAllThrough(b: Bitmap) = (0 until b.width).all { x -> (0 until b.height).all { y -> Color.alpha(b.getPixel(x, y)) >= 0xF0 } }
+
+    @Test fun transparentMarginsAndACutCornerAreCroppedAway() {
         val art = CoverArt(ctx, cipher)
         art.keep("com.example.audio", cutOut())
         val b = art.load("com.example.audio")!!
-        assertEquals(40, b.width); assertEquals(60, b.height)
+        assertEquals(40, b.width); assertEquals(59, b.height) // the row with the transparent corner goes (40 × 59 > 39 × 60)
+        assertTrue(opaqueAllThrough(b))
     }
 
-    @Test fun transparencyInsideIsKeptNotBlack() {
+    /** Phone 18 Dec: a cover with a transparent block at its lower right edge showed the tile's surface as a dark block beside the mark. */
+    @Test fun aTransparentBlockInsideIsCutAwaySoNoSurfaceShows() {
         val art = CoverArt(ctx, cipher)
-        art.keep("com.example.audio2", cutOut())
+        art.keep("com.example.audio2", Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(120, 120, 120))
+            for (x in 90 until 100) for (y in 46 until 100) setPixel(x, y, Color.TRANSPARENT)
+        })
         val b = art.load("com.example.audio2")!!
-        assertTrue("corner alpha ${Color.alpha(b.getPixel(0, 0))}", Color.alpha(b.getPixel(0, 0)) < 128)
+        assertEquals(90, b.width); assertEquals(100, b.height)
+        assertTrue(opaqueAllThrough(b))
     }
 
     @Test fun coversAreABoundedCacheOldestFirst() {

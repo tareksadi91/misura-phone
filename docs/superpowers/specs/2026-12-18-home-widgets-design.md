@@ -26,7 +26,7 @@ Deciding whether a widget shows is **rules only, no model call** (as the next-up
 
 **Small** is a Home line like a shortcut: the app's mark, the title, a ring at the end; done = title in text-2 and the done mark. **Medium**: app mark + app name (label), title, one line, Play (opens the app or the saved target). **Large**: medium plus this week as seven dots (filled = done, ring = today) and "N of M days this week". Done: the same tile, cover drained to grey, line "Done today at 7:40 · 12 min", the done mark in place of the button. **Done mark** (18 Dec, owner-approved): drawn, never the stock ✓; Misura = an orange cut tick on line and tile; Nothing = DONE in dot capitals on the line, a seven-dot tick on the tile (design-system §13).
 
-**Cover image**: a habit tile's background is the cover the app itself gives its media session (the image the system player shows), with a dark fade from the text side so text reads; the last cover is kept so the tile has it before today's first play. No cover: the app's mark on the plain card surface. Both looks through tokens (design-system §13).
+**Cover image**: a habit tile's background is the cover the app itself gives its media session (the image the system player shows), cropped to its largest fully opaque rectangle so it fills the tile edge to edge, with a dark fade from the text side so text reads; the last cover is kept so the tile has it before today's first play. No cover: the app's mark on the plain card surface. Both looks through tokens (design-system §13).
 
 ## 3. Home: one order for the space
 

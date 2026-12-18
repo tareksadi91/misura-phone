@@ -88,9 +88,9 @@ internal fun itemOf(c: MediaController): Pair<String, Long?>? {
 
 /**
  * The last cover each app gave its media session (the image the system player shows), kept in app-private files so a widget's tile and
- * pick card have it before today's first play. One sealed file per app (fail closed), named by a hash of the package, scaled down, trimmed
- * to the picture's opaque bounds (a cut-out cover then fills the tile) and kept with its transparency (lossy WebP with alpha, so the tile's
- * surface shows through, never black). A bounded cache: the [MAX_COVERS] most recently written, plus every app in [keepAlways] (the apps
+ * pick card have it before today's first play. One sealed file per app (fail closed), named by a hash of the package, scaled down and
+ * cropped to the largest rectangle that is opaque all through (a cut-out shape, or a picture with a transparent block, then fills the
+ * tile edge to edge: the tile's surface never shows through a hole in it; phone 18 Dec). A bounded cache: the [MAX_COVERS] most recently written, plus every app in [keepAlways] (the apps
  * of kept widgets), whatever its age.
  */
 class CoverArt(ctx: Context, private val cipher: StorageCipher = StorageCipher.shared, private val keepAlways: () -> Set<String> = { emptySet() }) {
@@ -107,9 +107,9 @@ class CoverArt(ctx: Context, private val cipher: StorageCipher = StorageCipher.s
     /** Keeps [art] for [pkg] unless it is the same picture as last time; true when a new one was written. Call off the main thread. */
     fun keep(pkg: String, art: Bitmap): Boolean {
         synchronized(last) { if (last[pkg]?.let { it.sameAs(art) } == true) return false; last[pkg] = art }
-        val trimmed = opaqueBounds(art)?.let { r -> if (r.width() == art.width && r.height() == art.height) art else Bitmap.createBitmap(art, r.left, r.top, r.width(), r.height()) } ?: return false
-        val scale = minOf(1f, MAX_SIDE.toFloat() / maxOf(trimmed.width, trimmed.height))
-        val small = if (scale < 1f) Bitmap.createScaledBitmap(trimmed, (trimmed.width * scale).toInt().coerceAtLeast(1), (trimmed.height * scale).toInt().coerceAtLeast(1), true) else trimmed
+        val scale = minOf(1f, MAX_SIDE.toFloat() / maxOf(art.width, art.height))
+        val scaled = if (scale < 1f) Bitmap.createScaledBitmap(art, (art.width * scale).toInt().coerceAtLeast(1), (art.height * scale).toInt().coerceAtLeast(1), true) else art
+        val small = opaqueRect(scaled)?.let { r -> if (r.width() == scaled.width && r.height() == scaled.height) scaled else Bitmap.createBitmap(scaled, r.left, r.top, r.width(), r.height()) } ?: return false
         val bytes = java.io.ByteArrayOutputStream().also { small.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, it) }.toByteArray()
         val sealed = cipher.encryptStrict(bytes) ?: return false
         return runCatching {
@@ -135,16 +135,37 @@ class CoverArt(ctx: Context, private val cipher: StorageCipher = StorageCipher.s
         private const val MAX_SIDE = 720
         const val MAX_COVERS = 20
 
-        /** The smallest rectangle holding every pixel that is not (nearly) transparent; null for a fully transparent picture. */
-        fun opaqueBounds(b: Bitmap): android.graphics.Rect? {
+        /**
+         * The largest rectangle whose every pixel is (nearly) opaque, by area (the maximal rectangle under each row's histogram of opaque
+         * runs); the whole picture when it has no alpha; null when nothing in it is opaque.
+         */
+        fun opaqueRect(b: Bitmap): android.graphics.Rect? {
             if (!b.hasAlpha()) return android.graphics.Rect(0, 0, b.width, b.height)
-            val px = IntArray(b.width * b.height).also { b.getPixels(it, 0, b.width, 0, 0, b.width, b.height) }
-            var l = b.width; var t = b.height; var r = -1; var bottom = -1
-            for (y in 0 until b.height) for (x in 0 until b.width) if ((px[y * b.width + x] ushr 24) > 8) {
-                if (x < l) l = x; if (x > r) r = x; if (y < t) t = y; if (y > bottom) bottom = y
+            val w = b.width
+            val run = IntArray(w)
+            val row = IntArray(w)
+            var best: android.graphics.Rect? = null; var bestArea = 0
+            val stack = IntArray(w + 1)
+            for (y in 0 until b.height) {
+                b.getPixels(row, 0, w, 0, y, w, 1)
+                for (x in 0 until w) run[x] = if ((row[x] ushr 24) >= OPAQUE) run[x] + 1 else 0
+                var top = 0
+                for (x in 0..w) {
+                    val h = if (x == w) 0 else run[x]
+                    while (top > 0 && run[stack[top - 1]] >= h) {
+                        val height = run[stack[--top]]
+                        val left = if (top == 0) 0 else stack[top - 1] + 1
+                        val area = height * (x - left)
+                        if (area > bestArea) { bestArea = area; best = android.graphics.Rect(left, y - height + 1, x, y + 1) }
+                    }
+                    stack[top++] = x
+                }
             }
-            return if (r < 0) null else android.graphics.Rect(l, t, r + 1, bottom + 1)
+            return best
         }
+
+        /** Alpha at or above which a cover pixel counts as opaque (an anti-aliased rim is not). */
+        private const val OPAQUE = 0xF0
     }
 }
 

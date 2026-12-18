@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -76,8 +77,8 @@ class WidgetPickTest {
         """{"title":"$title","target":{"type":"app","pkg":"${ctx.packageName}"},"window":{"from":"04:00","until":"04:00"},"done":{"media":{"minutes":10}},"whenDone":"tick","size":"medium"}"""
     private fun call(desc: String) = BrainReply.Calls(buildJsonObject {
         put("role", "model")
-        put("parts", buildJsonArray { add(buildJsonObject { putJsonObject("functionCall") { put("name", "make_widget"); putJsonObject("args") { put("description", desc) } } }) })
-    }, listOf(ToolCall(null, "make_widget", buildJsonObject { put("description", desc) })))
+        put("parts", buildJsonArray { add(buildJsonObject { putJsonObject("functionCall") { put("name", "make_widget"); putJsonObject("args") { put("description", kotlinx.serialization.json.Json.parseToJsonElement(desc)) } } }) })
+    }, listOf(ToolCall(null, "make_widget", buildJsonObject { put("description", kotlinx.serialization.json.Json.parseToJsonElement(desc)) })))
     private fun text(t: String) = BrainReply.Text(buildJsonObject { put("role", "model"); put("parts", buildJsonArray { add(buildJsonObject { put("text", t) }) }) }, t)
 
     @Before fun open() {
@@ -140,5 +141,18 @@ class WidgetPickTest {
         waitFor(hasText("Pick a size"))
         waitFor(hasTestTag("pick-medium"))
         rule.onNodeWithText("Add to Home").assertExists()
+    }
+
+    /** Review round (Codex P2): with the keyboard up after Change, Ask stays on screen and the typed words reach this same conversation. */
+    @Test fun changeTypedThroughTheFieldReplacesTheCard() {
+        val id = start(); show(id)
+        waitFor(hasText("Pick a size"))
+        rule.onNodeWithText("Change").performClick()
+        replies += call(description("Morning sit"))
+        rule.onNode(hasContentDescription(ASK_FIELD)).performTextInput("call it Morning sit")
+        rule.onNodeWithText("Ask").assertIsDisplayed().performClick()
+        rule.waitUntil(10_000) { runBlocking { (sessions.load(id)!!.say as? com.misura.core.agent.Say.Question)?.widget?.contains("Morning sit") == true } }
+        runBlocking { sessions.recent(5) }.size shouldBe 1 // the same conversation, no new one
+        waitFor(hasContentDescription("Morning sit, medium widget"))
     }
 }

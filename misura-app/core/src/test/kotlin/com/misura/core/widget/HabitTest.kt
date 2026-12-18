@@ -29,8 +29,8 @@ class HabitTest {
         h.title shouldBe "Daily practice"; h.app shouldBe app; h.done.media shouldBe MediaRule(10); h.size shouldBe Size.MEDIUM
         h.refusal(installed) shouldBe null
         parseHabit("""{ "kind": "habit", "title": "Stretch", "target": {"type": "app", "pkg": "$app"},
-            "window": { "from": "18:00", "until": "04:00" }, "done": { "tap": {} }, "whenDone": "hide", "size": "small" }""").let {
-            it.done.tap shouldNotBe null; it.whenDone shouldBe WhenDone.HIDE; it.size shouldBe Size.SMALL; it.refusal(installed) shouldBe null
+            "window": { "from": "18:00", "until": "04:00" }, "done": { "tap": true }, "whenDone": "hide", "size": "small" }""").let {
+            it.done.tap shouldBe true; it.whenDone shouldBe WhenDone.HIDE; it.size shouldBe Size.SMALL; it.refusal(installed) shouldBe null
         }
     }
 
@@ -40,7 +40,7 @@ class HabitTest {
         spec(done = DoneRule(media = MediaRule(0))).refusal(installed)!! shouldContain "1"
         spec(done = DoneRule(media = MediaRule(181))).refusal(installed)!! shouldContain "180"
         spec(done = DoneRule()).refusal(installed)!! shouldContain "one"
-        spec(done = DoneRule(media = MediaRule(10), tap = Tap)).refusal(installed)!! shouldContain "one"
+        spec(done = DoneRule(media = MediaRule(10), tap = true)).refusal(installed)!! shouldContain "one"
         spec(from = "25:00").refusal(installed)!! shouldContain "window"
         spec(from = "10:00", until = "10:00").refusal(installed)!! shouldContain "window"
         spec().copy(title = " ").refusal(installed)!! shouldContain "title"
@@ -86,7 +86,7 @@ class HabitTest {
         spec().isDone(playedMs = 9.min, marked = false) shouldBe false
         spec().isDone(playedMs = 10.min, marked = false) shouldBe true
         spec().isDone(playedMs = 0, marked = true) shouldBe true
-        spec(done = DoneRule(tap = Tap)).isDone(playedMs = 60.min, marked = false) shouldBe false
+        spec(done = DoneRule(tap = true)).isDone(playedMs = 60.min, marked = false) shouldBe false
     }
 
     // Media minutes: playing intervals from state changes
@@ -125,7 +125,7 @@ class HabitTest {
     // The one line, generated from the rule
     @Test fun lineFromTheRule() {
         spec().line(Size.MEDIUM, done = null, week = null) shouldBe "Today's session · 10 min"
-        spec(done = DoneRule(tap = Tap)).line(Size.MEDIUM, done = null, week = null) shouldBe "Today"
+        spec(done = DoneRule(tap = true)).line(Size.MEDIUM, done = null, week = null) shouldBe "Today"
         spec().line(Size.LARGE, done = null, week = Week(emptyList(), 3, 4)) shouldBe "3 of 4 days this week"
         spec().line(Size.MEDIUM, done = DoneLine("7:40", 12), week = null) shouldBe "Done today at 7:40 · 12 min"
         spec().line(Size.LARGE, done = DoneLine("7:40", null), week = Week(emptyList(), 4, 5)) shouldBe "Done today at 7:40"

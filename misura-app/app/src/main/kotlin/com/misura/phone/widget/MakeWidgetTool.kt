@@ -3,7 +3,6 @@ package com.misura.phone.widget
 import com.misura.core.agent.RunningFor
 import com.misura.core.agent.Tool
 import com.misura.core.agent.ToolSpec
-import com.misura.core.agent.schema
 import com.misura.core.widget.HabitRecord
 import com.misura.core.widget.HabitSpec
 import com.misura.core.widget.MAX_MINUTES
@@ -21,6 +20,22 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
+
+private fun obj(vararg props: Pair<String, JsonObject>, required: List<String> = emptyList()) = buildJsonObject {
+    put("type", "OBJECT")
+    put("properties", JsonObject(props.toMap()))
+    if (required.isNotEmpty()) put("required", JsonArray(required.map { JsonPrimitive(it) }))
+}
+private fun type(t: String) = buildJsonObject { put("type", t) }
+
+/** The tool's one argument: the habit description (widgets spec §6) as an object, every field typed so the model can't get the shape wrong. */
+private val DESCRIPTION_SCHEMA = obj("description" to obj(
+    "title" to type("STRING"),
+    "target" to obj("type" to type("STRING"), "pkg" to type("STRING"), "template" to type("STRING"), "param" to type("STRING"), required = listOf("type")),
+    "window" to obj("from" to type("STRING"), "until" to type("STRING"), required = listOf("from", "until")),
+    "done" to obj("media" to obj("minutes" to type("INTEGER"), required = listOf("minutes")), "tap" to type("BOOLEAN")),
+    "whenDone" to type("STRING"), "size" to type("STRING"),
+    required = listOf("title", "target", "window", "done")), required = listOf("description"))
 
 /** The pick card's three choices, one per size, in [Size] order: a tap's index is the size it keeps. */
 val PICK_CHOICES = Size.entries.map { "Add " + it.name.lowercase() }
@@ -42,15 +57,15 @@ class MakeWidgetTool(
             "with ask and short choices: when it counts as done (minutes of audio played in the app, or ticked by hand) and when it should show (a time window, or all day). " +
             "Then call this with description, a JSON object: {\"title\": short name without the app's name, \"target\": {\"type\":\"app\",\"pkg\": the app's package}, " +
             "\"window\": {\"from\":\"HH:mm\",\"until\":\"HH:mm\"} (the day runs 04:00 to 04:00; all day = 04:00 to 04:00), " +
-            "\"done\": {\"media\":{\"minutes\":N}} ($MIN_MINUTES-$MAX_MINUTES) or {\"tap\":{}}, \"whenDone\": \"tick\" or \"hide\", \"size\": \"small\", \"medium\" or \"large\"}. " +
+            "\"done\": {\"media\":{\"minutes\":N}} ($MIN_MINUTES-$MAX_MINUTES) or {\"tap\":true}, \"whenDone\": \"tick\" or \"hide\", \"size\": \"small\", \"medium\" or \"large\"}. " +
             "This shows the user the sizes on a card; their tap adds it, and the app tells you what the tap did: say only that, in two or three words. " +
             "When they ask for a change, call again with the whole changed description: the card is replaced.",
-        schema("description" to "string", required = listOf("description")))
+        DESCRIPTION_SCHEMA)
 
     override fun label(args: JsonObject) = "Making a widget"
     /** The step shows the habit's app mark, as the approved mockup. */
     override fun appFor(args: JsonObject): String? =
-        (args["description"] as? JsonPrimitive)?.content?.let { runCatching { parseHabit(it).app }.getOrNull() }
+        when (val d = args["description"]) { is JsonObject -> d.toString(); is JsonPrimitive -> d.content; else -> null }?.let { runCatching { parseHabit(it).app }.getOrNull() }
     override fun summary(result: JsonObject) = (result["summary"] as? JsonPrimitive)?.content
     fun answered(id: String, choice: Int, shown: String?) = gate.answered(id, choice, shown?.let { runCatching { parseHabit(it) }.getOrNull() })
     fun outcome(id: String) = gate.outcome(id)
@@ -58,7 +73,9 @@ class MakeWidgetTool(
     private fun err(m: String) = buildJsonObject { put("error", m) }
 
     override suspend fun run(args: JsonObject): JsonObject {
-        val text = (args["description"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return err("description required")
+        // The object the schema asks for; a JSON string is read the same way. One parser either way: the debug loader's.
+        val text = when (val d = args["description"]) { is JsonObject -> d.toString(); is JsonPrimitive -> d.takeIf { it.isString }?.content; else -> null }
+            ?: return err("description required (a JSON object)")
         val spec = runCatching { parseHabit(text) }.getOrElse { return err("not a widget description (${it.message?.lineSequence()?.firstOrNull()?.take(160)})") }
         spec.refusal(installed)?.let { return err(it) }
         val r = gate.offer(spec, coroutineContext[RunningFor]?.session) { chosen -> keep(chosen) }

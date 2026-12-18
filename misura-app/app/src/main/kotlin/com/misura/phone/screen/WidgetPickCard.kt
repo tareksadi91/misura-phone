@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -84,7 +85,8 @@ fun WidgetPickCard(spec: HabitSpec, cover: (String) -> android.graphics.Bitmap?,
     val labels = (0L until 7L).map { firstDay.plus(it).getDisplayName(TextStyle.NARROW, locale) }
     val pager = rememberPagerState(initialPage = spec.size.ordinal) { Size.entries.size }
     val size = Size.entries[pager.currentPage]
-    Column(Modifier.fillMaxWidth().testTag("widget-pick"), verticalArrangement = Arrangement.spacedBy(M.p)) {
+    // Bounded by Home's bottom slot (the input row keeps its room): when the keyboard leaves less than the card needs, it scrolls.
+    Column(Modifier.fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).testTag("widget-pick"), verticalArrangement = Arrangement.spacedBy(M.p)) {
         Text("Pick a size", style = T.who, modifier = Modifier.padding(horizontal = M.gutter - M.m).padding(bottom = 8.u).semantics { heading() })
         HorizontalPager(pager, Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 28.u), verticalAlignment = Alignment.CenterVertically) { page ->
             val s = Size.entries[page]

@@ -141,4 +141,20 @@ class MakeWidgetRouteTest {
         tool.answered(q.gate!!, Size.MEDIUM.ordinal, description(minutes = 1))
         assertEquals(emptyList<Any>(), runBlocking { store.all() })
     }
+
+    // Review round (Codex P2): the model passes the description as the JSON object the tool asks for, tap habits as "tap": true.
+    @Test fun theObjectFormTheToolAsksForMakesTheCard() {
+        val obj = kotlinx.serialization.json.Json.parseToJsonElement(
+            """{"title":"Stretch","target":{"type":"app","pkg":"$app"},"window":{"from":"18:00","until":"04:00"},"done":{"tap":true},"whenDone":"hide","size":"small"}""")
+        replies += BrainReply.Calls(buildJsonObject {
+            put("role", "model")
+            put("parts", buildJsonArray { add(buildJsonObject { putJsonObject("functionCall") { put("name", "make_widget"); putJsonObject("args") { put("description", obj) } } }) })
+        }, listOf(ToolCall(null, "make_widget", buildJsonObject { put("description", obj) })))
+        replies += text("Added.")
+        val id = runBlocking { agent.start("a widget to tick off stretching in the evening", TurnOrigin.OWNER) }; settle(id)
+        val q = card(id)
+        assertTrue(parseHabit(q.widget!!).done.tap)
+        assertTrue(runBlocking { agent.choose(id, Size.SMALL.ordinal, sessions.load(id)!!.revision).await() }); settle(id)
+        assertEquals("Stretch", runBlocking { store.all() }.single().spec.title)
+    }
 }

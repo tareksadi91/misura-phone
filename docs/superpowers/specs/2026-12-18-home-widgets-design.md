@@ -74,7 +74,7 @@ The description (both phases):
   "whenDone": "tick", "size": "medium" }
 ```
 
-`target` reuses the existing shortcut `Target`; the app is derived from it (one app identity). `done` is exactly one of `media {minutes}` or `tap`. `whenDone` is `tick` or `hide`. `window.until` may be `"04:00"` of the next day (all day). Validation: an installed app, minutes 1–180; anything else is refused with a reason (Phase 2: the model hears it and asks again). Stable id, on/off, hidden-until, done history and the week's dots live in storage, never in the model-written description.
+`target` reuses the existing shortcut `Target`; the app is derived from it (one app identity). `done` is exactly one of `media {minutes}` or `"tap": true` (18 Dec review: a boolean, not an empty object, so the model's schema can state it). `whenDone` is `tick` or `hide`. `window.until` may be `"04:00"` of the next day (all day). Validation: an installed app, minutes 1–180; anything else is refused with a reason (Phase 2: the model hears it and asks again). Stable id, on/off, hidden-until, done history and the week's dots live in storage, never in the model-written description.
 
 ## 7. Structure
 

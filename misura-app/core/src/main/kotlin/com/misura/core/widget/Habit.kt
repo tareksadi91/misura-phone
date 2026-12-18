@@ -24,10 +24,8 @@ import java.time.format.DateTimeParseException
 @Serializable data class HabitWindow(val from: String, val until: String)
 
 @Serializable data class MediaRule(val minutes: Int)
-@Serializable data object Tap
-
-/** Exactly one of [media] (audio from the habit's app played N minutes today) or [tap] (the owner marks it). */
-@Serializable data class DoneRule(val media: MediaRule? = null, val tap: Tap? = null)
+/** Exactly one of [media] (audio from the habit's app played N minutes today) or [tap] = true (the owner marks it). */
+@Serializable data class DoneRule(val media: MediaRule? = null, val tap: Boolean = false)
 
 /**
  * A habit widget's rules (spec §6): what the model (Phase 2) or the developer (Phase 1, debug loader) writes. Never holds state:
@@ -73,7 +71,7 @@ fun HabitSpec.refusal(installed: (String) -> Boolean): String? {
     val pkg = app ?: return "the target must be an app or a link inside one"
     if (!installed(pkg)) return "$pkg is not installed"
     (target as? Target.Link)?.let { if (it.template.uri(it.param) == null) return "the link is not valid for ${it.template}" }
-    if ((done.media == null) == (done.tap == null)) return "done must be exactly one of media or tap"
+    if ((done.media != null) == done.tap) return "done must be exactly one of media {minutes} or tap: true"
     done.media?.let { if (it.minutes !in MIN_MINUTES..MAX_MINUTES) return "minutes must be $MIN_MINUTES to $MAX_MINUTES" }
     if (offsets() == null) return "the window must be from and until as HH:mm, until after from (04:00 = the end of the day)"
     return null

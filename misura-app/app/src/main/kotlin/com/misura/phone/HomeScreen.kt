@@ -85,6 +85,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.flow.drop
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.geometry.Offset
@@ -286,6 +287,8 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     // What the bottom field says on the Notes list ("Search notes").
     var notesQuery by rememberSaveable { mutableStateOf("") }
     val fieldFocus = remember { FocusRequester() }
+    // The input row's height: the bottom card slot leaves it this much room (measured after the slot in the column).
+    var inputPx by remember { mutableIntStateOf(0) }
     val parentScope = rememberCoroutineScope()
     val scope = remember(parentScope) { com.misura.phone.store.storageChildScope(parentScope) }
     val nativeKeyboard = LocalSoftwareKeyboardController.current
@@ -762,7 +765,13 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                 }
                 // One slot for the bottom card, always there: its size animates when a card comes or goes, so what sits above
                 // (the map, then the photos) gives way and comes back smoothly, with the same timing (11 Dec).
-                Column(Modifier.fillMaxWidth().animateContentSize(tween(DOCK_MS, easing = M.ease), alignment = Alignment.BottomCenter), verticalArrangement = Arrangement.spacedBy(M.p)) {
+                // The input row is measured after this slot in the column, so the slot leaves it its room first (Codex P2, 18 Dec: with the
+                // keyboard up a tall card squeezed Ask to nothing); a card taller than what is left scrolls in its own space.
+                Column(Modifier.fillMaxWidth().layout { m, c ->
+                    val room = if (c.hasBoundedHeight) (c.maxHeight - inputPx - M.p.roundToPx()).coerceAtLeast(0) else c.maxHeight
+                    val p = m.measure(c.copy(minHeight = 0, maxHeight = room))
+                    layout(p.width, p.height) { p.place(0, 0) }
+                }.animateContentSize(tween(DOCK_MS, easing = M.ease), alignment = Alignment.BottomCenter), verticalArrangement = Arrangement.spacedBy(M.p)) {
                 if (!thinking) { when (say) {
                     is Say.Question -> {
                         val choose = { i: Int -> scope.launch { agent.choose(o.s.id, i, o.s.revision).await() }; Unit }
@@ -910,7 +919,9 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             // A phone with a side key has no talk button (his call, 15 Nov); the Listening sign in the field's place says it hears you.
             val sideKey = com.misura.phone.hidden.SideKey.seen
             // An open note has its own card at the bottom; the list searches with this field.
-            if (!(notesOn && notesEditing()) && renameId == null) HomeInput(sheet, plainHome, plainHome && homeHasLines, text, onTextChange = { text = it },
+            if (!(notesOn && notesEditing()) && renameId == null) Box(Modifier.onSizeChanged { inputPx = it.height }) {
+                DisposableEffect(Unit) { onDispose { inputPx = 0 } }
+                HomeInput(sheet, plainHome, plainHome && homeHasLines, text, onTextChange = { text = it },
                 notesSearch = notesOn && nav.top is Screen.Notes, notesQuery = notesQuery, onNotesQuery = { notesQuery = it }, listening = listening,
                 requestIme = if (animateRequest) requestIme else null,
                 level = { voice?.level ?: 0f }, fieldFocus = fieldFocus, onFocus = { isFocused ->
@@ -931,6 +942,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                     submit(t, target)
                 }
                 }
+            }
             }
         }
     }

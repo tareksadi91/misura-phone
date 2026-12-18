@@ -208,18 +208,28 @@ class HomeHabitTest {
         count(tile) shouldBe 0
     }
 
-    /** M0 18 Dec: a train in the calendar shrinks the habit to its line; at no height does the habit tile push the next-up tile off. */
-    @Test fun aTrainShrinksTheHabitToItsLine() {
+    /**
+     * One slot (owner, 18 Dec): with a train in the calendar next-up holds the slot under the clock and the habit is a line directly under
+     * it (never a tile, at any height); once next-up goes the habit's tile takes exactly the same place.
+     */
+    @Test fun nextUpHoldsTheSlotTheHabitIsALineUnderItThenTakesTheSlotBack() {
         keep(); addEvent("Train to Hamburg Hbf", 60); home()
-        waitFor(nextUpTile); waitFor(tile)
-        var shrunk = 0
-        for (d in (1000 downTo 380 step 20).map { it.dp }) {
+        waitFor(nextUpTile); waitFor(row)
+        for (d in (1000 downTo 380 step 40).map { it.dp }) {
             height = d; settle()
-            val habitTile = count(tile) > 0; val nextUp = count(nextUpTile) > 0; val line = count(row) > 0
-            if (habitTile) check(nextUp) { "the habit tile pushed next-up off at $d" }
-            if (nextUp && line) shrunk++
+            check(count(tile) == 0) { "a habit tile beside next-up at $d" }
         }
-        check(shrunk > 0) { "no height where the habit was a line beside the next-up tile: the sweep proves nothing" }
+        height = 1000.dp; settle(); waitFor(nextUpTile); waitFor(row)
+        val slotTop = rule.onNode(hasTestTag("tile-label")).fetchSemanticsNode().boundsInRoot.top
+        val tileBottom = rule.onAllNodes(hasTestTag("tile-detail")).fetchSemanticsNodes().maxOf { it.boundsInRoot.bottom }
+        val lineTop = rule.onNode(row).fetchSemanticsNode().boundsInRoot.top
+        val px = with(rule.density) { 1000.dp.toPx() }
+        // Directly under the slot: in the upper half, within a tile gap of next-up (not near the shortcuts at the bottom).
+        check(lineTop > tileBottom && lineTop - tileBottom < with(rule.density) { 64.dp.toPx() } && lineTop < px / 2) { "line at $lineTop, tile ends $tileBottom" }
+        rule.onNode(nextUpTile).performTouchInput { swipeLeft() }
+        waitFor(tile)
+        val habitTop = rule.onNode(hasTestTag("habit-label")).fetchSemanticsNode().boundsInRoot.top
+        check(kotlin.math.abs(habitTop - slotTop) <= with(rule.density) { 2.dp.toPx() }) { "habit tile label at $habitTop, next-up's was at $slotTop" }
     }
 
     @Test fun nothingLookCapitalisesTheLabel() {

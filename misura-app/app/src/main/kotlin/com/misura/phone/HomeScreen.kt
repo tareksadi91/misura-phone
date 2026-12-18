@@ -1232,7 +1232,8 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
     val hidden = allOpen - yours.size - failed.size - if (showRunning) running.size else 0
     val headlineFits = open.isEmpty() && shortcuts.isEmpty() && maxHeight - header - earlierReserve >= heightOf("What should we do?", ST.home) + 24.u + cueHeight
     // Widgets (18 Dec) share Home's room through one allocator (core homeSurface): tasks and the first three shortcuts are reserved,
-    // then widgets by urgency, then shortcuts 4–6. A widget never moves the clock, the date or a task line (none of the fit above reads it).
+    // then widgets by urgency, then shortcuts 4–6. One slot under the clock holds the only tile (next-up whenever it has something, else
+    // the most urgent habit with a tile size); every other widget is a line directly under it. A widget never moves the clock, the date or a task line (none of the fit above reads it).
     // The facts line gives way first (Codex P3): the tile is placed without facts; the line is added only from the room left over.
     fun nextUpHeight(n: com.misura.core.nextup.NextUp): androidx.compose.ui.unit.Dp {
         val button = heightOf(n.action, com.misura.phone.cards.T.btn, 1) + com.misura.phone.screen.TILE_BUTTON_PAD
@@ -1274,7 +1275,7 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
     val shownShortcuts = keepShortcuts(fitShortcuts, besideFloor, surface.shortcuts)
     val tileShown = surface.widgets.any { it.id == NEXT_UP_ID }
     val placedHabits = surface.widgets.mapNotNull { p -> shownHabits.firstOrNull { widgetKey(it) == p.id }?.let { it to p.size } }
-    val habitTiles = placedHabits.filter { it.second != com.misura.core.widget.Size.SMALL }
+    val habitTile = placedHabits.firstOrNull { it.second != com.misura.core.widget.Size.SMALL }
     val habitLines = placedHabits.filter { it.second == com.misura.core.widget.Size.SMALL }
     val tileFacts = tileShown && nextUp?.facts?.let { heightOf(it, com.misura.phone.screen.factsStyle(), 1) + 4.u <= surface.spare.dp } == true
     // A menu or a rename belongs to a line that is on screen: when its line is gone (a task took its place) the state goes with it,
@@ -1307,11 +1308,15 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
                 }
             }
         }
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = androidx.compose.ui.Alignment.Center) { hint() }
-        // A habit tile sits above the lines (the approved mockup); its 12 u gap is below it, toward the lines.
-        if (habitActions != null) habitTiles.forEach { (h, size) -> key(widgetKey(h)) { Box(Modifier.padding(bottom = 12.u)) {
+        // The slot's other holder: a habit tile, in exactly the next-up tile's place and gap.
+        if (habitActions != null) habitTile?.let { (h, size) -> key(widgetKey(h)) { Box(Modifier.padding(top = 12.u)) {
             HomeHabit(h, size, now, habitActions, menuFor == widgetKey(h), renameId == widgetKey(h), onMenu, onEdit, { renameField.rect = it }, habitCover, coverTick, habitScope)
         } } }
+        // Every other widget is a line directly under the slot: unfinished first, then done (the allocator's order).
+        if (habitActions != null) habitLines.forEach { (h, size) -> key(widgetKey(h)) {
+            HomeHabit(h, size, now, habitActions, menuFor == widgetKey(h), renameId == widgetKey(h), onMenu, onEdit, { renameField.rect = it }, habitCover, coverTick, habitScope)
+        } }
+        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = androidx.compose.ui.Alignment.Center) { hint() }
         if (headlineFits) Text("What should we do?", style = ST.home, modifier = Modifier.padding(bottom = 24.u))
         if (onEarlier == null) rows.forEach { r -> TaskLine(r.line, maxLines = 2) { onOpen(r.id) } }
         else {
@@ -1326,10 +1331,6 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
                     { onNote(sc.id to it) }, { renameField.rect = it })
                 note?.takeIf { noteShown && it.first == sc.id }?.let { Text(it.second, style = ST.step, color = M.text2, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
             } } }
-            // Habit lines come after the shortcuts: unfinished first, then done ticks (the allocator's order).
-            if (habitActions != null) habitLines.forEach { (h, size) -> key(widgetKey(h)) {
-                HomeHabit(h, size, now, habitActions, menuFor == widgetKey(h), renameId == widgetKey(h), onMenu, onEdit, { renameField.rect = it }, habitCover, coverTick, habitScope)
-            } }
             // Notes (debug builds) sits beside Earlier as the same small link: no new tile, nothing else on Home changes.
             if (rows.isNotEmpty() || onNotes != null) Row(Modifier.fillMaxWidth()) {
                 if (rows.isNotEmpty()) Text(if (hidden > 0) "Earlier · $hidden still open ›" else EARLIER, style = ST.nav, color = if (hidden > 0) M.text else M.text2,

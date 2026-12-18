@@ -33,7 +33,7 @@ Deciding whether a widget shows is **rules only, no model call** (as the next-up
 One pure allocator decides Home's room, from measured heights **and** the six-line budget (replacing `shortcutsBesideTile`; measurement stays in Compose):
 
 1. **Reserve** what is reserved today: the header, tasks (yours, failed, running), the first three shortcuts that fit, and a line holding an inline failure or a rename.
-2. **Unfinished widgets by urgency**: prefer showing both jobs over showing one bigger, so a habit shrinks to its line before it can push the next-up tile off; at most **one habit tile**, other habits as lines.
+2. **Unfinished widgets by urgency**: prefer showing both jobs over showing one bigger, so a habit shrinks to its line before it can push the next-up tile off. **One slot** (owner, 18 Dec, after the phone run): Home has one tile, in the next-up tile's place under the clock: next-up whenever it has something; else the most urgent unfinished habit that has a tile size (at its size: large → medium → its line); else a done habit's tile; else nothing. Every other widget is a line directly under the slot (unfinished by urgency, then done), above the tasks and shortcuts. No carousel; when next-up goes, the habit takes the slot back at its own size.
 3. **Fill** what is left with shortcuts 4–6, then **done** habits (only those set to tick; "hide when done" ones are gone).
 4. Trip facts last from spare room, as today.
 
@@ -84,7 +84,7 @@ The description (both phases):
 
 ## 8. Tests (planned)
 
-Core: `homeSurface` cases (only next-up = today's layouts, pinned; next-up + habit both fit; short screen: habit shrinks to its line, next-up yields last of the tiles only when it doesn't fit; first three shortcuts never move; done tick sinks below shortcuts; hide-when-done gone; one habit tile max); habit window and the 04:00 accounting day across midnight; media minutes summed across pauses and sessions, an open interval counted at refresh; six tasks leave no habit line. App: listener → counter → store → Home route test (Robolectric, scripted media session) seen red on the prior source; tile both looks (cover / no cover, done grey); swipe hides until tomorrow; Settings switch. Phone: new M0 hand task (play a session, tile ticks without a tap; a train in the calendar shrinks the habit to its line).
+Core: `homeSurface` cases (only next-up = today's layouts, pinned; next-up + habit both fit; short screen: habit shrinks to its line, next-up yields last of the tiles only when it doesn't fit; first three shortcuts never move; done tick sinks below shortcuts; hide-when-done gone; one tile, in the slot); habit window and the 04:00 accounting day across midnight; media minutes summed across pauses and sessions, an open interval counted at refresh; six tasks leave no habit line. App: listener → counter → store → Home route test (Robolectric, scripted media session) seen red on the prior source; tile both looks (cover / no cover, done grey); swipe hides until tomorrow; Settings switch. Phone: new M0 hand task (play a session, tile ticks without a tap; a train in the calendar shrinks the habit to its line).
 
 ## Design check
 

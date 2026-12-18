@@ -41,15 +41,40 @@ class HomeSurfaceTest {
         s.shortcuts shouldBe 3; s.widgets shouldBe emptyList(); s.spare shouldBe 0f
     }
 
-    @Test fun nextUpAndHabitBothFitAsTiles() {
-        val s = homeSurface(room(20f), listOf(nextUp(), habit()))
-        s.widgets shouldBe listOf(Placed("next-up", MEDIUM), Placed("h", MEDIUM)); s.shortcuts shouldBe 6
+    // One slot (owner, 18 Dec): next-up holds it whenever it has something; the habit is a line right after the slot, before shortcuts.
+    @Test fun withNextUpTheHabitIsALineRightAfterTheSlotBeforeShortcuts() {
+        val s = homeSurface(room(30f), listOf(habit(urgency = 5, large = 3f), nextUp(urgency = 10)))
+        s.widgets shouldBe listOf(Placed("next-up", MEDIUM), Placed("h", SMALL)); s.shortcuts shouldBe 5 // six-line budget: 3 + habit + 2
+    }
+
+    @Test fun withoutNextUpTheHabitTileTakesTheSlotAtItsOwnSize() {
+        homeSurface(room(30f), listOf(habit(large = 3f))).widgets shouldBe listOf(Placed("h", LARGE))
+        // Next-up gone again: the same habit takes the slot back at its own size.
+        homeSurface(room(30f), listOf(habit(large = 3f), nextUp())).widgets.first() shouldBe Placed("next-up", MEDIUM)
+    }
+
+    @Test fun nextUpThatDoesNotFitLeavesTheSlotEmpty() {
+        // Next-up wins the slot even when only the habit's tile would fit: no tile at all, the habit stays a line.
+        val s = homeSurface(room(5f, shortcuts = 3), listOf(nextUp(tile = 3f), habit(medium = 1f)))
+        s.widgets shouldBe listOf(Placed("h", SMALL))
+    }
+
+    @Test fun aDoneHabitTakesTheSlotOnlyWhenNoUnfinishedOneHasATile() {
+        homeSurface(room(30f, shortcuts = 3), listOf(habit("d", 1, done = true), habit("u", 9))).widgets shouldBe
+            listOf(Placed("u", MEDIUM), Placed("d", SMALL))
+        homeSurface(room(30f, shortcuts = 3), listOf(habit("d", 1, done = true), habit("u", 9, medium = null))).widgets shouldBe
+            listOf(Placed("d", MEDIUM), Placed("u", SMALL))
+    }
+
+    @Test fun linesAreUnfinishedByUrgencyThenDone() {
+        homeSurface(room(30f, shortcuts = 0), listOf(nextUp(), habit("d", 1, done = true), habit("b", 7), habit("a", 6))).widgets shouldBe
+            listOf(Placed("next-up", MEDIUM), Placed("a", SMALL), Placed("b", SMALL), Placed("d", SMALL))
     }
 
     @Test fun shortScreenHabitShrinksToItsLineBeforeNextUpGoes() {
         // 3 shortcuts + next-up tile (1) + habit line (1) = 5; the habit tile (2) would need 6.
         val s = homeSurface(room(5f), listOf(habit(urgency = 5), nextUp(urgency = 10)))
-        s.widgets shouldBe listOf(Placed("h", SMALL), Placed("next-up", MEDIUM))
+        s.widgets shouldBe listOf(Placed("next-up", MEDIUM), Placed("h", SMALL))
         s.shortcuts shouldBe 3
     }
 
@@ -79,7 +104,7 @@ class HomeSurfaceTest {
         s.shortcuts shouldBe 6; s.widgets shouldBe listOf(Placed("h", MEDIUM))
     }
 
-    @Test fun atMostOneHabitTileOthersAsLines() {
+    @Test fun oneTileTheMostUrgentOthersAsLines() {
         val s = homeSurface(room(30f, shortcuts = 3), listOf(habit("a", 5), habit("b", 6), habit("c", 7)))
         s.widgets shouldBe listOf(Placed("a", MEDIUM), Placed("b", SMALL), Placed("c", SMALL))
     }

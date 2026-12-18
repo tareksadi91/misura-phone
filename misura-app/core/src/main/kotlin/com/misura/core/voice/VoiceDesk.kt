@@ -263,7 +263,7 @@ class VoiceDesk(
             }
             is VoiceEvent.HandOver -> calls(listOf(e), null)
             is VoiceEvent.Answer -> calls(listOf(e), null)
-            is VoiceEvent.Calls -> if (e.calls.isNotEmpty()) calls(e.calls, e.itemId)
+            is VoiceEvent.Calls -> if (e.calls.isNotEmpty()) calls(e.calls, e.itemId) else e.itemId?.let { answered(it) }
             is VoiceEvent.Said -> transcript.said(e.itemId, e.text)
             is VoiceEvent.Cancelled -> {
                 batch = batch?.let { b -> b.calls.filterNot { id(it) in e.callIds }.takeIf { it.isNotEmpty() }?.let { Batch(it, b.said, b.item) } }
@@ -304,6 +304,18 @@ class VoiceDesk(
         batch = b; counts()
         if (split || complete(b)) release()
         else { val first = id(cs.first()); scope.launch { delay(holdMs); work.trySend { if (batch?.calls?.any { id(it) == first } == true) release() } } }
+    }
+
+    /**
+     * The voice answered the owner's turn up to [item] by talking, with no call (small talk, "say that again"): those words are answered.
+     * They stay in the transcript as background and never go over with a later hand-over (18 Dec log: five words answered by talking, then
+     * an empty turn, and the next hand-over sent the five words as a fresh request). Words a held call still waits for are not this turn's.
+     */
+    private fun answered(item: String) {
+        val keys = heard.keys.toList(); val upTo = keys.indexOf(item).takeIf { it >= 0 } ?: return
+        val done = keys.subList(0, upTo + 1).filter { batch?.said?.contains(it) != true }
+        claimed += done.filter { it in open }; open -= done.toSet(); heard.keys.removeAll(done.toSet()); done.forEach { sent.remove(it); startOf.remove(it) }
+        onStep("answered by talking: ${done.size} items")
     }
 
     /** The words of these items only, in the order heard. */

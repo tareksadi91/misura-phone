@@ -149,6 +149,24 @@ class VoiceRouteTest {
         r.store.s.size shouldBe 2
         r.link.close(); advanceUntilIdle()
     }
+    /** 18 Dec log: words the voice answered by talking (no call) were sent with the next hand-over as a fresh request. */
+    @Test fun wordsTheVoiceAnsweredByTalkingNeverGoOverLater() = runTest {
+        val r = Rig(this, calls("look"), says("Playing."))
+        fun talked() { r.link.message("""{"type":"response.created"}"""); r.link.message("""{"type":"response.done","response":{"status":"completed","output":[]}}""") }
+        r.heard("how are you"); talked()
+        r.heard("play my playlist"); r.link.message("""{"type":"response.created"}"""); r.call("c1"); advanceUntilIdle()
+        r.ownerWords(r.store.s.keys.single()) shouldBe listOf("play my playlist")
+        r.link.close(); advanceUntilIdle()
+    }
+    /** The same log: answered words, then a turn with no words, then a hand-over: nothing starts, the voice asks again. */
+    @Test fun aHandOverAfterWordsAnsweredByTalkingAndAnEmptyTurnAsksAgain() = runTest {
+        val r = Rig(this)
+        r.heard("hello"); r.link.message("""{"type":"response.created"}"""); r.link.message("""{"type":"response.done","response":{"status":"completed","output":[]}}""")
+        r.link.message("""{"type":"input_audio_buffer.committed","item_id":"e"}"""); r.link.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"e","transcript":""}""")
+        r.link.message("""{"type":"response.created"}"""); r.call("c1"); advanceUntilIdle()
+        r.store.s.size shouldBe 0; r.results() shouldBe listOf("c1" to com.misura.core.voice.VoiceDesk.NO_WORDS)
+        r.link.close(); advanceUntilIdle()
+    }
     /** The voice's calls of one response (one breath): (call id, thread, words). */
     private fun Rig.calls(vararg cs: Triple<String, Int?, String?>) = link.message(buildJsonObject { put("type", "response.done"); putJsonObject("response") { put("status", "completed"); putJsonArray("output") {
         cs.forEach { (id, thread, words) -> addJsonObject { put("type", "function_call"); put("name", "do_work"); put("call_id", id)

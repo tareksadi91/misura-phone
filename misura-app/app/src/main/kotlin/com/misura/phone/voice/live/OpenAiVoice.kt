@@ -114,9 +114,10 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
                 val whole = r?.str("status") == "completed"
                 val calls = if (!whole) emptyList() else r?.arr("output").orEmpty().mapNotNull { it as? JsonObject }.filter { it.str("type") == "function_call" }
                 // A response cut short is not an answer to what the owner said last. All calls of one response are one breath: one event.
+                // A whole one with no call that answers the owner's item still goes out: the voice answered it by talking (18 Dec).
                 listOfNotNull(calls.mapNotNull { c -> val id = c.str("call_id") ?: return@mapNotNull null
                     when (c.str("name")) { DO_WORK -> handOver(id, c.str("arguments")); ANSWER -> sendArg(c.str("arguments"))?.let { VoiceEvent.Answer(id, it, wordsArg(c.str("arguments"))) }; else -> null }
-                }.wordsOnlyWhenSplit().takeIf { it.isNotEmpty() }?.let { VoiceEvent.Calls(it, answering) }).also { answering = null } + listOfNotNull(VoiceEvent.SpeechDone.takeIf { whole }) +
+                }.wordsOnlyWhenSplit().takeIf { it.isNotEmpty() || answering != null }?.let { VoiceEvent.Calls(it, answering) }).also { answering = null } + listOfNotNull(VoiceEvent.SpeechDone.takeIf { whole }) +
                     // Word-free: how the response ended (a cancelled one drops its tool calls), and what it held.
                     VoiceEvent.Status("response done ${r?.str("status")}" + (r?.obj("status_details")?.let { d -> " " + (d.str("reason") ?: d.obj("error")?.str("code")).orEmpty() }?.trimEnd().orEmpty()) +
                         " calls=${r?.arr("output").orEmpty().count { (it as? JsonObject)?.str("type") == "function_call" }}")

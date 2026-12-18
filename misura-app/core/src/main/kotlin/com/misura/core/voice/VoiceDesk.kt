@@ -209,6 +209,8 @@ class VoiceDesk(
     private val claimed = HashSet<String>()
     /** Messages a yes is sending now: not read back again meanwhile. */
     private val sending = HashSet<String>()
+    /** Sessions the owner stopped by voice: a send still finishing there does not keep the call open for what follows (Codex P2). */
+    private val stopped = HashSet<String>()
     /** Their sessions: a conversation that closes mid-send (its line dropped) owes the next one what became of them. */
     private val sendingIn = HashSet<String>()
 
@@ -296,6 +298,9 @@ class VoiceDesk(
 
     /** One response's calls. They wait for the owner's words when one of them goes on with all of them (a lone call never has its own). */
     private suspend fun calls(list: List<VoiceEvent>, item: String?) {
+        // Only stops: decided at once, apart from any call still waiting for its words (Codex P2: a held "weather" was merged away).
+        // Their own words are answered, never a later request.
+        if (list.all { it is VoiceEvent.Stop }) { list.forEach { stop(it as VoiceEvent.Stop) }; item?.let { answered(it) }; look(); return }
         val cs = list.map { c -> when (c) { is VoiceEvent.HandOver -> c.copy(words = ownWords(c)); is VoiceEvent.Answer -> c.copy(words = ownWords(c)); else -> c } }
         val split = split(cs)
         val held = batch
@@ -386,7 +391,9 @@ class VoiceDesk(
         counts()
         // A stop goes first: "cancel that, play my playlist instead" ends the old work before the new one starts.
         val stops = b.calls.filterIsInstance<VoiceEvent.Stop>(); stops.forEach { stop(it) }
-        val cs = b.calls - stops.toSet()
+        // Words for a thread stopped in this same breath are its replacement: a new thread, never the one being stopped (Codex P2).
+        val gone = stops.mapNotNull { it.thread }.toSet()
+        val cs = (b.calls - stops.toSet()).map { if (it is VoiceEvent.HandOver && it.thread in gone) it.copy(thread = null) else it }
         val head = floor.firstOrNull()
         val target = start?.front?.takeIf { it === head && cs.isNotEmpty() }
         onStep("owner turn: " + (target?.let { "${it.kind.name.lowercase()} thread ${threadOf(it.session) ?: "?"}" } ?: "none") + ", ${b.calls.size} calls")
@@ -461,7 +468,7 @@ class VoiceDesk(
             // A yes claims through the agent, in the session's own order: a correction asked before it, here or on the phone, wins (Codex P1).
             val claimed = runCatching { if (send) approve(item.session, item.msgs.map { it.taskId to it.digest }, item.revision) else { decline(item.session, item.msgs.map { it.taskId to it.digest }); true } }.getOrDefault(false)
             val line = if (!claimed) NOTHING_ASKED else runCatching { sends!!.outcome(item.msgs) }.getOrDefault(NOT_CONFIRMED)
-            work.trySend { sending -= item.msgs.map { it.taskId }.toSet(); sendingIn -= item.session; if (send && line == SENT) continuing[item.session] = null; onStep("spoken outcome"); reply(call, line); look() }
+            work.trySend { sending -= item.msgs.map { it.taskId }.toSet(); sendingIn -= item.session; if (send && line == SENT && item.session !in stopped) continuing[item.session] = null; onStep("spoken outcome"); reply(call, line); look() }
         }
     }
 
@@ -475,8 +482,9 @@ class VoiceDesk(
         if (id == null) { onStep("stop: which thread?"); reply(c.callId, WHICH + threads.entries.joinToString("; ") { (k, t) -> "$k: \"${t.second}\"" } + "."); return }
         onStep("stop thread $n")
         pending.remove(id)?.let { reply(it, STOPPED_BEFORE) }; calls = pending.size
-        owed -= id; continuing.remove(id)
-        floor.filter { it.session == id }.forEach { i -> floor.remove(i); i.call?.let { reply(it, STOPPED_BEFORE) } }
+        owed -= id; continuing.remove(id); stopped += id
+        // A call already answered (a question or readback said) is never answered twice (Codex P3).
+        floor.filter { it.session == id }.forEach { i -> floor.remove(i); if (i.given == 0) i.call?.let { reply(it, STOPPED_BEFORE) } }
         scope.launch { runCatching { stopWork(id) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; onStep("stop failed ${it.javaClass.simpleName}") } }
         reply(c.callId, STOPPED)
     }
@@ -497,7 +505,7 @@ class VoiceDesk(
                 speaker.note(NEW_THREAD.format(numberOf(new, text), text.take(LABEL_MAX)))
                 look()
             } else {
-                ours.getOrPut(id) { mutableListOf() } += text; register(id, call)
+                stopped -= id; ours.getOrPut(id) { mutableListOf() } += text; register(id, call)
                 val job = followUp(id, text, context); running += id; scope.launch { job.join(); work.trySend { running -= id; look() } }
             }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }

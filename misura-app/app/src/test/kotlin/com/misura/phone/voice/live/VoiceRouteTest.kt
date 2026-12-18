@@ -224,6 +224,39 @@ class VoiceRouteTest {
         r.store.s.values.count { it.dismissedAt != null } shouldBe 1
         gate.complete(Unit); r.link.close(); advanceUntilIdle()
     }
+    /** Codex P2: a stop while another request still waits for its transcript never merges that request away. */
+    @Test fun aStopLeavesARequestStillWaitingForItsWords() = runTest {
+        val r = Rig(this, says("Seven degrees."))
+        val gate = CompletableDeferred<Unit>().also { r.hold = it }
+        r.heard("search for flights"); r.call("c1"); runCurrent()
+        r.link.message("""{"type":"input_audio_buffer.committed","item_id":"w"}"""); r.link.message("""{"type":"response.created"}"""); r.call("c2"); runCurrent()
+        r.heard("stop the flights"); r.link.message("""{"type":"response.created"}"""); r.breath(Triple("stop_work", "s1", "{\"thread\":1}")); runCurrent()
+        r.link.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"w","transcript":"whats the weather"}"""); runCurrent()
+        r.results().toMap()["c2"] shouldBe "Seven degrees."
+        r.ownerWords(r.store.s.keys.last()) shouldBe listOf("whats the weather")
+        gate.complete(Unit); r.link.close(); advanceUntilIdle()
+    }
+    /** Codex P2: "cancel the flights and find trains instead" with the trains named on the stopped thread: they start as a new thread. */
+    @Test fun aReplacementNamedOnTheStoppedThreadStartsItsOwn() = runTest {
+        val r = Rig(this, says("Trains found."))
+        val gate = CompletableDeferred<Unit>().also { r.hold = it }
+        r.heard("search for flights"); r.call("c1"); runCurrent()
+        val first = r.store.s.keys.single()
+        r.heard("cancel the flights and find trains instead")
+        r.breath(Triple("stop_work", "s1", "{\"thread\":1}"), Triple("do_work", "c2", "{\"thread\":1,\"words\":\"find trains instead\"}")); runCurrent()
+        r.store.s[first]!!.dismissedAt shouldBe 0L; r.store.s.size shouldBe 2
+        r.ownerWords(r.store.s.keys.last()) shouldBe listOf("find trains instead"); r.results().toMap()["c2"] shouldBe "Trains found."
+        gate.complete(Unit); r.link.close(); advanceUntilIdle()
+    }
+    /** Codex P3: stopping a thread whose question was already said never answers that call twice. */
+    @Test fun stoppingAnAskedQuestionAnswersItsCallOnce() = runTest {
+        val r = Rig(this, says("Walk or bike?"))
+        r.heard("navigate to the station"); r.call("c1"); advanceUntilIdle()
+        r.results() shouldBe listOf("c1" to "Walk or bike?")
+        r.heard("cancel the navigation"); r.link.message("""{"type":"response.created"}"""); r.breath(Triple("stop_work", "s1", "{\"thread\":1}")); advanceUntilIdle()
+        r.results().count { it.first == "c1" } shouldBe 1; r.results().last() shouldBe ("s1" to com.misura.core.voice.VoiceDesk.STOPPED)
+        r.link.close(); advanceUntilIdle()
+    }
     /** The voice's calls of one response (one breath): (call id, thread, words). */
     private fun Rig.calls(vararg cs: Triple<String, Int?, String?>) = link.message(buildJsonObject { put("type", "response.done"); putJsonObject("response") { put("status", "completed"); putJsonArray("output") {
         cs.forEach { (id, thread, words) -> addJsonObject { put("type", "function_call"); put("name", "do_work"); put("call_id", id)

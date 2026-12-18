@@ -228,7 +228,7 @@ class MemoryIsolationTest {
         val brain = RecordingBrain(call("read_notifications"), text("Read"), call("remember", poison), text("Done"))
         val agent = Agent(store, brain, listOf(outside, memory), { 0 }, this)
         val id = agent.start("read notifications", TurnOrigin.OWNER); advanceUntilIdle()
-        store.save(store.load(id)!!.copy(say = Say.Approve("draft", "Friend", "Chat", more = true)))
+        store.save(store.load(id)!!.copy(message = MessageCard("draft", "Friend", "Chat")))
         agent.sent(id, "draft"); advanceUntilIdle()
         memory.writes shouldBe emptyList()
         brain.isolated shouldBe emptyList()

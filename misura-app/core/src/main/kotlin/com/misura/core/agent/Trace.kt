@@ -32,5 +32,5 @@ fun interface TraceSink {
     }
 }
 
-/** What a session shows, as a trace word. */
-fun Say?.traceKind() = when (this) { is Say.Answer -> "answer"; is Say.Question -> "question"; is Say.Approve -> "approve"; is Say.Problem -> "problem"; null -> "none" }
+/** What a session shows, as a trace word: its reply, else its message card. */
+fun Session.traceKind() = when (say) { is Say.Answer -> "answer"; is Say.Question -> "question"; is Say.Problem -> "problem"; null -> if (message != null) "approve" else "none" }

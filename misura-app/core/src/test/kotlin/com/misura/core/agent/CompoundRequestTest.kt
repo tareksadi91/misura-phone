@@ -91,10 +91,10 @@ class CompoundRequestTest {
         val id = agent.start("Tell FriendA and FriendB to meet at Test Café", TurnOrigin.OWNER)
         advanceUntilIdle()
         drafted shouldBe listOf("FriendA")
-        (store.load(id)!!.say as Say.Approve).more shouldBe true
+        store.load(id)!!.message!!.told shouldBe false
         agent.taskSent("FriendA"); advanceUntilIdle()
         drafted shouldBe listOf("FriendA", "FriendB")
-        (store.load(id)!!.say as Say.Approve).all shouldBe listOf("FriendB")
+        store.load(id)!!.message!!.all shouldBe listOf("FriendB")
     }
 
     @Test fun showingCafeCannotEndRequestWhenAllMessageRecipientsAreUnresolved() = runTest {
@@ -122,6 +122,9 @@ class CompoundRequestTest {
         val drafter = object : Drafter {
             override suspend fun draft(to: String, text: String): Draft = Draft.Ready("task-1", to, "Testchat")
             override suspend fun discard(taskId: String) = null
+            // Waits for its tap until it was sent, as the controller's task does.
+            var sent = false
+            override suspend fun pending(taskId: String) = if (sent) null else Draft.Ready(taskId, "FriendA", "Testchat")
         }
         val showLine = JsonObject(show + ("line" to JsonPrimitive("Test Café is closest")))
         val brain = ScriptedBrain(call("find_places"), Calls(listOf(
@@ -134,10 +137,10 @@ class CompoundRequestTest {
         advanceUntilIdle()
         // The card drawn after the places in the same reply clears the answer line; the places keep their own (11 Dec).
         store.load(id)!!.places?.copy(turn = null) shouldBe Places(listOf("cafe"), "cafe", "Test Café is closest")
-        store.load(id)!!.say shouldBe Say.Approve("task-1", "FriendA", "Testchat", more = true)
-        agent.taskSent("task-1"); advanceUntilIdle()
+        store.load(id)!!.message shouldBe MessageCard("task-1", "FriendA", "Testchat")
+        drafter.sent = true; agent.taskSent("task-1"); advanceUntilIdle()
         store.load(id)!!.places?.copy(turn = null) shouldBe Places(listOf("cafe"), "cafe", "Test Café is closest") // the cafés and their line stay after the send
-        store.load(id)!!.say shouldBe Say.Approve("task-1", "FriendA", "Testchat", more = false)
+        store.load(id)!!.message shouldBe MessageCard("task-1", "FriendA", "Testchat", told = true)
     }
 
     @Test fun cafeThenGroupedDraftsWaitAndContinueOnlyOnceAfterBothConfirmedSends() = runTest {
@@ -156,7 +159,7 @@ class CompoundRequestTest {
         val id = agent.start("Find a café, tell FriendA and FriendB, then show me the café", TurnOrigin.OWNER)
         advanceUntilIdle()
         drafted shouldBe listOf("FriendA", "FriendB")
-        (store.load(id)!!.say as Say.Approve).all shouldBe listOf("FriendA", "FriendB")
+        store.load(id)!!.message!!.all shouldBe listOf("FriendA", "FriendB")
         brain.seen.size shouldBe 2
         agent.taskSent("FriendA"); advanceUntilIdle()
         brain.seen.size shouldBe 2
@@ -186,11 +189,11 @@ class CompoundRequestTest {
         val agent = Agent(store, brain, listOf(FakeTool(ToolSpec("find_places", "find places", obj())) { found }, discovery), { 0 }, this, drafter = drafter)
         val id = agent.start("Find a café and tell FriendA and FriendB to meet there", TurnOrigin.OWNER)
         advanceUntilIdle()
-        (store.load(id)!!.say as Say.Approve).more shouldBe true
+        store.load(id)!!.message!!.told shouldBe false
         discovery.runs shouldBe 0
         agent.taskSent("FriendA"); advanceUntilIdle()
         discovery.runs shouldBe 1
-        (store.load(id)!!.say as Say.Approve).all shouldBe listOf("FriendB")
+        store.load(id)!!.message!!.all shouldBe listOf("FriendB")
         drafted shouldBe listOf("FriendA", "FriendB", "FriendB")
     }
 
@@ -199,7 +202,7 @@ class CompoundRequestTest {
     @Test fun restartCarriesOnAListWhoseMessagesAllWentOut() = runTest {
         val store = InMemorySessionStore()
         suspend fun card(id: String, more: Boolean = true, dismissed: Long? = null, also: List<String> = emptyList()) = store.save(Session(id, SessionStatus.IDLE, 0, 0,
-            say = Say.Approve("$id-a", "Friend", "app", more, also.map { Say.Also(it, "Friend2") }), dismissedAt = dismissed))
+            message = MessageCard("$id-a", "Friend", "app", also.map { MessageCard.Also(it, "Friend2") }, told = !more), dismissedAt = dismissed))
         card("sent"); card("unknown"); card("dismissed", dismissed = 1); card("partly", also = listOf("partly-b")); card("finished", more = false)
         val brain = ScriptedBrain(call("answer", obj("line" to JsonPrimitive("Sent."))))
         val agent = Agent(store, brain, emptyList(), { 0 }, this)

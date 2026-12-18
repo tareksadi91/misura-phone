@@ -35,7 +35,7 @@ class DismissTest {
         onHome(failed, 100 + 59 * h / 60) shouldBe true
         onHome(failed, 100 + 61 * h / 60) shouldBe false
         // A failed send may not have gone out: it keeps the day.
-        val msg = Session("m", SessionStatus.IDLE, 0, 100, say = Say.Approve("t", "Recipient", "WhatsApp"))
+        val msg = Session("m", SessionStatus.IDLE, 0, 100, message = MessageCard("t", "Recipient", "WhatsApp"))
         onHome(msg, 100 + 23 * h, HomeKind.FAILED) shouldBe true
         onHome(msg, 100 + 25 * h, HomeKind.FAILED) shouldBe false
         onHome(Session("w", SessionStatus.IDLE, 0, 100, say = Say.Question("Which?")), 100 + 23 * h) shouldBe true
@@ -77,7 +77,7 @@ class DismissTest {
     @Test fun onlyAFreshGoOnTheSameDraftResumesADismissedList() = runTest {
         val store = InMemorySessionStore()
         val agent = Agent(store, ScriptedBrain(text("Next thing")), emptyList(), { 5L }, this)
-        val s = Session("s", SessionStatus.IDLE, 0, 1, say = Say.Approve("t", "Person", "Chat", more = true), dismissedAt = 2)
+        val s = Session("s", SessionStatus.IDLE, 0, 1, message = MessageCard("t", "Person", "Chat"), dismissedAt = 2)
         store.save(s)
         agent.sent(s.id, "t").join()
         store.load(s.id)!!.dismissedAt shouldBe 2L
@@ -97,7 +97,7 @@ class DismissTest {
             override suspend fun discard(taskId: String): com.misura.core.task.Task? { discarded += taskId; return null }
         }
         val agent = Agent(store, ScriptedBrain(text("unused")), emptyList(), { 5L }, this, drafter = drafter)
-        val s = Session("s", SessionStatus.IDLE, 0, 1, say = Say.Approve("t", "Person", "Chat", also = listOf(Say.Also("t2", "Other"))))
+        val s = Session("s", SessionStatus.IDLE, 0, 1, message = MessageCard("t", "Person", "Chat", also = listOf(MessageCard.Also("t2", "Other"))))
         store.save(s); store.append(s.id, Turn("user", JsonObject(emptyMap())))
         agent.dismiss(s.id).await()
         store.load(s.id)!!.say shouldBe s.say

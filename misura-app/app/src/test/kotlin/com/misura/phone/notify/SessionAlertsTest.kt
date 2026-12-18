@@ -1,5 +1,6 @@
 package com.misura.phone.notify
 
+import com.misura.core.agent.MessageCard
 import com.misura.core.agent.Items
 import com.misura.core.agent.PICK_NOTE
 import com.misura.core.agent.Places
@@ -15,7 +16,7 @@ import kotlinx.serialization.json.put
 import org.junit.Test
 
 class SessionAlertsTest {
-    private fun s(say: Say? = null, places: Places? = null, items: Items? = null) = Session("s1", SessionStatus.IDLE, 3, 0, places = places, say = say, items = items)
+    private fun s(say: Say? = null, places: Places? = null, items: Items? = null, message: MessageCard? = null) = Session("s1", SessionStatus.IDLE, 3, 0, places = places, say = say, items = items, message = message)
     private fun user(vararg parts: String) = Turn("user", buildJsonObject { put("role", "user"); put("parts", buildJsonArray { parts.forEach { p -> add(buildJsonObject { put("text", p) }) } }) })
 
     @Test fun `an answer is a result titled with what was asked`() {
@@ -29,12 +30,17 @@ class SessionAlertsTest {
     }
 
     @Test fun `a finished list says sent`() {
-        alertFor(s(Say.Approve("t1", "Lena", "WhatsApp")), "tell Lena", allSent = true) shouldBe Alert.Result("tell Lena", "Sent.")
+        alertFor(s(message = MessageCard("t1", "Lena", "WhatsApp")), "tell Lena", allSent = true) shouldBe Alert.Result("tell Lena", "Sent.")
+    }
+
+    /** Codex P3 on step 3: a question still open beside a card that finished keeps its alert; "Sent." never replaces it. */
+    @Test fun `an open question beside a sent card keeps asking`() {
+        alertFor(s(Say.Question("Pay by card?"), message = MessageCard("t1", "Lena", "WhatsApp", told = true)), "x", allSent = true) shouldBe Alert.NeedsInput("Pay by card?")
     }
 
     @Test fun `a waiting draft needs your ok and never shows the words`() {
-        alertFor(s(Say.Approve("t1", "Lena", "WhatsApp")), "x", draftWaits = true) shouldBe Alert.NeedsOk("Message to Lena")
-        alertFor(s(Say.Approve("t1", "Lena", "WhatsApp", also = listOf(Say.Also("t2", "Ana")))), "x", draftWaits = true) shouldBe Alert.NeedsOk("Messages to 2 people")
+        alertFor(s(message = MessageCard("t1", "Lena", "WhatsApp")), "x", draftWaits = true) shouldBe Alert.NeedsOk("Message to Lena")
+        alertFor(s(message = MessageCard("t1", "Lena", "WhatsApp", also = listOf(MessageCard.Also("t2", "Ana")))), "x", draftWaits = true) shouldBe Alert.NeedsOk("Messages to 2 people")
     }
 
     @Test fun `a tool's stopped tap is an approval showing its label, not its text`() {

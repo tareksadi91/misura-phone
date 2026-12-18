@@ -12,6 +12,8 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.misura.core.agent.*
@@ -48,6 +50,8 @@ class HomePendingDraftTest {
 
     @Test fun recoveredCardSendTapUndismissesAndNotifiesAllSent() = route(masked = true, tap = true)
     @Test fun recoveredPartialGroupRetriesOnlyTheUnsentMessage() = route(masked = true, partial = true)
+    /** Codex P2 on step 3: after a restart one of two went out and one still waits; a swipe dismisses the card and retires what waits. */
+    @Test fun aMixedCardIsDismissedBySwipeAndWhatWaitsIsRetired() = route(masked = true, partial = true, mixedDismiss = true)
     @Test fun legacyDraftCannotReturnAfterItsReplacementIsSent() = route(masked = false, legacy = true)
     @Test fun failedFollowUpShowsBothProblemAndPendingCard() = route(masked = false, problem = true)
     @Test fun recoveredDraftFromFailedFollowUpCanNotifyAllSent() = route(masked = false, problem = true, tap = true)
@@ -57,32 +61,6 @@ class HomePendingDraftTest {
     @Test fun newTaskShowsThinkingBeforeItsFirstBrainCallFinishes() = workingWhileBlocked(false)
     @Test fun notificationOpenedThinkingSessionShowsWorkBeforeItsTurnFinishes() = workingWhileBlocked(true)
     @Test fun failedSendThenFollowUpEndsWithAnswerWithoutAskingForApproval() = route(masked = false, failedSend = true)
-
-    @Test fun failedRecoveryDoesNotStopOpenSessionPolling() {
-        val app = ApplicationProvider.getApplicationContext<Context>()
-        val db = Room.inMemoryDatabaseBuilder(app, MisuraDb::class.java).build()
-        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-        val sessions = RoomSessionStore(db, cipher = StorageCipher({ key }, {}))
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val attempted = java.util.concurrent.atomic.AtomicBoolean(false)
-        val drafter = object : Drafter {
-            override suspend fun draft(to: String, text: String): Draft = error("no drafting")
-            override suspend fun discard(taskId: String) = null
-            override suspend fun restore(taskIds: List<String>): List<Draft.Ready> {
-                attempted.set(true); throw StorageUnavailableException()
-            }
-        }
-        val brain = object : Brain {
-            override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply = error("no model call")
-        }
-        val agent = Agent(sessions, brain, emptyList(), System::currentTimeMillis, scope, drafter = drafter)
-        try {
-            runBlocking { sessions.save(Session("fixture", SessionStatus.IDLE, revision = 0, createdAt = System.currentTimeMillis(), say = Say.Answer("Saved answer."))) }
-            rule.setContent { HomeScreen(agent, sessions, null, OpenRequest("fixture", 1)) }
-            rule.waitUntil(5_000) { attempted.get() }
-            waitFor("Saved answer.")
-        } finally { scope.cancel(); db.close() }
-    }
 
     private fun workingWhileBlocked(notification: Boolean) {
         val app = ApplicationProvider.getApplicationContext<Context>()
@@ -116,7 +94,7 @@ class HomePendingDraftTest {
         } finally { release.complete(Unit); scope.cancel(); db.close() }
     }
 
-    private fun route(masked: Boolean, tap: Boolean = false, partial: Boolean = false, legacy: Boolean = false, problem: Boolean = false, question: Boolean = false, discard: Boolean = false, failedSend: Boolean = false) {
+    private fun route(masked: Boolean, tap: Boolean = false, partial: Boolean = false, legacy: Boolean = false, problem: Boolean = false, question: Boolean = false, discard: Boolean = false, failedSend: Boolean = false, mixedDismiss: Boolean = false) {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(app, MisuraDb::class.java).build()
         val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
@@ -167,7 +145,7 @@ class HomePendingDraftTest {
                     } } }, listOf(ToolCall(null, "ask", ask)))
                 }
                 if (retry) {
-                    if (retryAgain) check(turns.last().content.toString().contains("That last message did not go out"))
+                    if (retryAgain) check(turns.last().content.toString().contains("number 1 did not")) // that card's message, never the latest request
                     else {
                         check(turns.last().content.toString().contains("number 1 went out"))
                         check(turns.last().content.toString().contains("number 2 did not"))
@@ -194,17 +172,18 @@ class HomePendingDraftTest {
             val task = runBlocking {
                 val id = agent.start("message Recipient", TurnOrigin.OWNER)
                 withTimeout(10_000) { while (sessions.load(id)?.status != SessionStatus.IDLE) delay(10) }
-                val task = (sessions.load(id)!!.say as Say.Approve).taskId
+                val task = sessions.load(id)!!.message!!.taskId
                 if (legacy) {
                     replacing = true
                     agent.followUp(id, "replace the message").join()
                     replacing = false
-                    val b = (sessions.load(id)!!.say as Say.Approve).taskId
+                    val b = sessions.load(id)!!.message!!.taskId
                     tasks.save(tasks.load(task)!!.copy(state = TaskState.NEEDS_APPROVAL))
                     controller.approve(b, tasks.load(b)!!.payload!!.digest())!!
                     controller.execute(b)
                     agent.followUp(id, "a later question").join()
                     assertEquals(Say.Answer("A later answer."), sessions.load(id)!!.say)
+                    newAgent().recover() // drafts an older version left waiting are retired at startup (16 Dec)
                     assertEquals(TaskState.CANCELLED, tasks.load(task)!!.state)
                     assertEquals(TaskState.DONE, tasks.load(b)!!.state)
                     assertEquals(listOf("Test message"), commits.toList())
@@ -212,11 +191,11 @@ class HomePendingDraftTest {
                 }
                 if (!discard) agent.followUp(id, "a follow-up question").join()
                 if (partial) {
-                    val card = sessions.load(id)!!.say as Say.Approve
+                    val card = sessions.load(id)!!.message!!
                     tasks.save(tasks.load(card.taskId)!!.copy(state = TaskState.DONE))
-                    tasks.save(tasks.load(card.also.single().taskId)!!.copy(state = TaskState.FAILED))
+                    if (!mixedDismiss) tasks.save(tasks.load(card.also.single().taskId)!!.copy(state = TaskState.FAILED))
                 }
-                if (masked && !partial) sessions.save(sessions.load(id)!!.copy(say = Say.Answer("A later answer.")))
+                if (masked && !partial) sessions.save(sessions.load(id)!!.copy(say = Say.Answer("A later answer."), message = null)) // as a hidden card reads after migration
                 id to task
             }
             if (legacy) return
@@ -244,18 +223,25 @@ class HomePendingDraftTest {
             rule.onNodeWithText(row).performClick()
             if (partial) {
                 waitFor("Retry 1 unsent")
+                if (mixedDismiss) {
+                    rule.onNodeWithText("Retry 1 unsent").performTouchInput { swipeLeft(startX = width * .9f, endX = width * .05f, durationMillis = 300) }
+                    rule.waitUntil(10_000) { runBlocking { sessions.load(task.first)!!.message == null } }
+                    val other = runBlocking { tasks.unfinished() }.filter { it.state == TaskState.NEEDS_APPROVAL }
+                    assertEquals(emptyList<String>(), other.map { it.id }) // no approval outlives its card
+                    assertEquals(emptyList<String>(), commits.toList())
+                    return
+                }
                 retry = true
                 rule.onNodeWithText("Retry 1 unsent").performClick()
                 waitFor("“Retry message”")
                 val stored = runBlocking { sessions.load(task.first)!! }
-                val replacement = stored.say as Say.Approve
+                val replacement = stored.message!!
                 assertEquals(1, replacement.all.size)
                 assertEquals("Other", replacement.name)
                 assertEquals(emptyList<String>(), commits.toList())
-                // The next retry is after SENT_NOTE. Recover its failed card, then use Home's real Try again tap.
+                // The redrafted card fails too: it stays until resolved, and Home's real Try again redrafts that card's message.
                 runBlocking {
                     tasks.save(tasks.load(replacement.taskId)!!.copy(state = TaskState.FAILED))
-                    // Failed-only status stays actionable while stored; an answer now intentionally replaces it.
                     sessions.save(stored)
                     newAgent().recover()
                 }
@@ -263,7 +249,7 @@ class HomePendingDraftTest {
                 retryAgain = true
                 rule.onNodeWithText("Try again").performClick()
                 waitFor("“Second retry”")
-                val retried = runBlocking { sessions.load(task.first)!!.say as Say.Approve }
+                val retried = runBlocking { sessions.load(task.first)!!.message!! }
                 assertEquals("Other", retried.name)
                 assertEquals(1, retried.all.size)
                 assertEquals(emptyList<String>(), commits.toList())
@@ -277,7 +263,7 @@ class HomePendingDraftTest {
                     waitFor("Which time?")
                     rule.onNodeWithText("Morning").performClick()
                     waitFor("A later answer.")
-                    assertEquals(task.second, runBlocking { (sessions.load(task.first)!!.say as Say.Approve).taskId })
+                    assertEquals(task.second, runBlocking { sessions.load(task.first)!!.message!!.taskId })
                 }
                 else -> waitFor("A later answer.")
             }

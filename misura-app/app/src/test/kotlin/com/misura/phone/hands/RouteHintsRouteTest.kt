@@ -51,7 +51,7 @@ class RouteHintsRouteTest {
         override suspend fun append(id: String, x: Turn) { t.getOrPut(id) { mutableListOf() } += x }
         override suspend fun delete(id: String) { s -= id }
         override suspend fun recent(limit: Int) = s.values.toList()
-        fun forTask(id: String) = s.values.firstOrNull { x -> x.steps.any { it.taskId == id } || id in (x.say as? Say.Approve)?.all.orEmpty() }
+        fun forTask(id: String) = s.values.firstOrNull { x -> x.steps.any { it.taskId == id } || id in x.message?.all.orEmpty() }
     }
     private class Tasks : TaskStore {
         val tasks = HashMap<String, Task>(); val approvals = HashMap<String, Approval>(); val attempts = HashMap<String, Attempt>()
@@ -102,7 +102,7 @@ class RouteHintsRouteTest {
         val agent = Agent(store, brain, listOf(app), { 1000 }, scope, drafter = drafter)
         init { controller.onSent = { t -> scope.launch { learning.sent(t) } } } // as MisuraGraph wires it
         /** Home's Send on the card in front. */
-        suspend fun send(id: String) { val a = store.load(id)!!.say as Say.Approve; val t = tasks.load(a.taskId)!!; controller.approve(t.id, t.payload!!.digest())?.let { controller.execute(t.id) } }
+        suspend fun send(id: String) { val a = store.load(id)!!.message!!; val t = tasks.load(a.taskId)!!; controller.approve(t.id, t.payload!!.digest())?.let { controller.execute(t.id) } }
     }
 
     @Test fun aConfirmedSendTeachesTheAppAndTheNextMissNamesIt() = runTest {

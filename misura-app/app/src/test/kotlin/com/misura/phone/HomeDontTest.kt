@@ -95,20 +95,20 @@ class HomeDontTest {
         val agent = Agent(sessions, brain, emptyList(), System::currentTimeMillis, scope, drafter = drafter)
         try {
             val id = runBlocking { agent.start("message Recipient", TurnOrigin.OWNER).also { id -> withTimeout(10_000) { while (sessions.load(id)?.status != SessionStatus.IDLE) delay(10) } } }
-            val task = runBlocking { (sessions.load(id)!!.say as Say.Approve).taskId }
+            val task = runBlocking { sessions.load(id)!!.message!!.taskId }
             rule.setContent { HomeScreen(agent, sessions, null, OpenRequest(id, 1), sends = Sends(tasks, controller, scope), voice = if (go) SaysOnRelease("go") else null) }
             waitFor("“Test message”"); waitFor("Send")
             rule.onNodeWithText("Edit").assertDoesNotExist() // Edit is gone: Send and Don't
             act()
             if (go) { assertEquals(TaskState.NEEDS_APPROVAL, runBlocking { tasks.load(task)!!.state }); return }
-            waitFor(LEFT_IT)
+            rule.waitUntil(10_000) { rule.onAllNodesWithText("Send").fetchSemanticsNodes().isEmpty() } // the card leaves
             rule.onNodeWithText("Send").assertDoesNotExist()
             rule.onNodeWithText("Try again").assertDoesNotExist() // a declined card is no problem to retry
             runBlocking {
                 val t = tasks.load(task)!!
                 assertEquals(TaskState.CANCELLED, t.state)
                 assertEquals(null, controller.approve(t.id, t.payload!!.digest()))
-                assertEquals(Say.Answer(LEFT_IT), sessions.load(id)!!.say)
+                assertEquals(null, sessions.load(id)!!.message) // the reply is not touched (Codex P2 on 0ae34ac)
             }
             assertEquals(1, calls) // no model turn for Don't
             assertEquals(emptyList<String>(), commits.toList())

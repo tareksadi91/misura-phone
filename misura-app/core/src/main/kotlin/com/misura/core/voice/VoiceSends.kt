@@ -10,8 +10,6 @@ import kotlinx.coroutines.delay
 interface VoiceSends {
     /** The messages among [taskIds] still waiting for a go, from their tasks. */
     suspend fun waiting(taskIds: List<String>): List<Waiting>
-    /** Approves exactly what was read out (its digest) and sends it: Home's Send. A changed or already handled task is left alone. */
-    suspend fun send(msgs: List<Waiting>)
     /** What happened to these messages, in a few words from their tasks; waits a while for sends still running. */
     suspend fun outcome(msgs: List<Waiting>): String
 }
@@ -22,8 +20,6 @@ class ControllerVoiceSends(private val tasks: TaskStore, private val controller:
     override suspend fun waiting(taskIds: List<String>) = taskIds.mapNotNull { id -> tasks.load(id)?.takeIf { it.state == TaskState.NEEDS_APPROVAL && it.kind == "message" } }
         .mapNotNull { t -> val p = t.payload ?: return@mapNotNull null
             Waiting(t.id, p.digest(), p["name"] ?: return@mapNotNull null, p["app"] ?: return@mapNotNull null, p["content"] ?: return@mapNotNull null) }
-
-    override suspend fun send(msgs: List<Waiting>) { for (m in msgs) controller.approve(m.taskId, m.digest)?.let { controller.execute(m.taskId) } }
 
     override suspend fun outcome(msgs: List<Waiting>): String {
         val end = clock() + settleMs

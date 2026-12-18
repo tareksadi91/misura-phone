@@ -180,8 +180,6 @@ class Agent(
     private val _cantOpen = kotlinx.coroutines.flow.MutableStateFlow<Map<String, String>>(emptyMap())
     /** Web cards whose last tap could not open their page, by item id, with why (shown on the card until a tap opens it). */
     val cantOpen: kotlinx.coroutines.flow.StateFlow<Map<String, String>> = _cantOpen
-    /** Sends the model was already told about: the controller and the open screen can both report one. In memory, so after a restart the screen's report still gets a list going again. */
-    private val told: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val toolList = tools + listOfNotNull(drafter?.let { d -> object : Tool {
         override val spec = ToolSpec(DISCARD_DRAFT,
             "When the owner declines the whole card, call this instead of answering. Discards every pending message on the current card, for all recipients; never sends. If the owner declines only one recipient or part of a group, do not call this: redraft the messages they want to keep instead. Code tells the owner what happened; add nothing of your own.", schema())
@@ -195,10 +193,11 @@ class Agent(
         override suspend fun run(args: JsonObject): JsonObject {
             val id = kotlinx.coroutines.currentCoroutineContext()[RunningFor]?.session ?: return error("no current message card")
             val s = store.load(id) ?: return error("no current message card")
-            val waiting = s.latestDraftIds().filter { d.pending(it) != null }
-            if (waiting.isEmpty()) return error("no pending message draft")
+            val card = s.message?.all.orEmpty()
+            if (card.none { d.pending(it) != null }) return error("no pending message draft")
             // The whole group, not only what still waits: a member already sending or sent keeps the card (Codex review P1).
-            val (left, outcome) = decline(id, s.latestDraftIds())
+            val (left, outcome) = retire(card)
+            if (left) leftIt(id, card)
             return if (left) ok() else buildJsonObject { put(KEEPS_CARD, outcome) }
         }
     } })
@@ -298,14 +297,14 @@ class Agent(
             try {
                 val s = store.load(sessionId) ?: return@enqueue
                 if (delete) {
-                    ((s.say as? Say.Approve)?.all.orEmpty() + s.steps.mapNotNull { it.taskId }).distinct().forEach { drafter?.discard(it) }
+                    (s.message?.all.orEmpty() + s.steps.mapNotNull { it.taskId }).distinct().forEach { drafter?.discard(it) }
                     if ((s.say as? Say.Question)?.gate != null) onStopped()
                     // ponytail: controller send records remain as evidence; deleting a conversation cannot recall a dispatched send.
                     store.delete(sessionId)
                     runCatching { onSettled(s) }
                 } else {
                     val gone = s.copy(dismissedAt = clock(), status = if (s.status == SessionStatus.THINKING) SessionStatus.IDLE else s.status,
-                        say = if (s.status == SessionStatus.THINKING && s.say !is Say.Approve && s.say !is Say.Question) Say.Answer("Stopped.") else s.say, revision = s.revision + 1)
+                        say = if (s.status == SessionStatus.THINKING && s.say !is Say.Question) Say.Answer("Stopped.") else s.say, revision = s.revision + 1)
                     store.save(gone)
                     runCatching { onSettled(gone) }
                 }
@@ -313,62 +312,96 @@ class Agent(
         }
     }
 
-    /** A fresh go on a reopened draft lets its list carry on; opening it alone never does. */
-    fun resumeDraft(sessionId: String, taskId: String): Deferred<Unit> = enqueue(sessionId) {
-        val s = store.load(sessionId) ?: return@enqueue
-        if ((s.say as? Say.Approve)?.taskId == taskId && (s.dismissedAt != null || s.status == SessionStatus.FAILED))
-            store.save(s.copy(dismissedAt = null, status = if (s.status == SessionStatus.FAILED) SessionStatus.IDLE else s.status))
+    /**
+     * A fresh go on a reopened draft lets its list carry on; opening it alone never does. Only a dismissed or failed session needs that,
+     * and only then does the tap wait for the session's queue: a Send tapped while another request runs goes out at once (16 Dec).
+     */
+    fun resumeDraft(sessionId: String, taskId: String): Deferred<Unit> = scope.async {
+        fun reopens(s: Session?) = s?.message?.taskId == taskId && (s.dismissedAt != null || s.status == SessionStatus.FAILED)
+        if (!reopens(store.load(sessionId))) return@async
+        enqueue(sessionId) { store.load(sessionId)?.takeIf { reopens(it) }?.let { s ->
+            store.save(s.copy(dismissedAt = null, status = if (s.status == SessionStatus.FAILED) SessionStatus.IDLE else s.status)) } }.await()
     }
 
     /**
      * Don't, a swipe or a spoken no on the message card: the same decline as discard_draft, with no model turn. [expected] = the card the
      * owner saw (each task and its digest); a card changed or no longer waiting since then is left alone (as [choose]'s revision check).
      * True = every message on it was retired and the card says [LEFT_IT]; false = nothing done, or a Send already claimed one (the card
-     * stays and shows what happened).
+     * stays and shows what happened). The messages are retired at once through the controller, ahead of any request running in the
+     * session, so a later Send can never win over it; only the card's words wait their turn in the queue (Astra 16 Dec, 2).
      */
-    fun declineDraft(sessionId: String, expected: List<Pair<String, String>>): Deferred<Boolean> = enqueue(sessionId) {
-        val d = drafter ?: return@enqueue false
-        val card = (store.load(sessionId)?.say as? Say.Approve)?.all ?: return@enqueue false
-        if (expected.isEmpty() || d.restore(card).map { it.taskId to it.digest } != expected) return@enqueue false
-        decline(sessionId, card).first
+    fun declineDraft(sessionId: String, expected: List<Pair<String, String>>): Deferred<Boolean> = scope.async {
+        val d = drafter ?: return@async false
+        val card = store.load(sessionId)?.message?.all ?: return@async false
+        if (expected.isEmpty() || d.restore(card).map { it.taskId to it.digest } != expected) return@async false
+        val left = retire(card).first
+        if (left) enqueue(sessionId) { leftIt(sessionId, card) }.await()
+        left
     }
 
     /**
-     * Retires what still waits of the card group [ids]; [LEFT_IT] only when every member ended cancelled, else the card stays and the
-     * second value says what really happened to each. Once begun it finishes, even if new words stop the turn.
+     * Retires what still waits of the card group [ids]; true only when every member ended cancelled, else the second value says what
+     * really happened to each. Once begun it finishes, even if new words stop the turn.
      */
-    private suspend fun decline(id: String, ids: List<String>): Pair<Boolean, String> = withContext(NonCancellable) {
+    private suspend fun retire(ids: List<String>): Pair<Boolean, String> = withContext(NonCancellable) {
         val d = drafter ?: return@withContext false to ""
         val ends = ids.map { d.discard(it) }
-        val left = ends.isNotEmpty() && ends.all { it?.state == com.misura.core.task.TaskState.CANCELLED }
-        if (left) setSay(id, Say.Answer(LEFT_IT))
-        left to com.misura.core.voice.outcomeLine(ends.map { (it?.payload?.get("name") ?: "?") to it?.state })
+        (ends.isNotEmpty() && ends.all { it?.state == com.misura.core.task.TaskState.CANCELLED }) to
+            com.misura.core.voice.outcomeLine(ends.map { (it?.payload?.get("name") ?: "?") to it?.state })
+    }
+    /** The declined card [ids] leaves; a card drawn since is left alone. The reply is not touched: the card and the reply are apart, so a
+     *  request that ran meanwhile keeps its answer (Codex P2 on 0ae34ac). What the decline did is said by the voice ([LEFT_IT]) and the card's steps. */
+    private suspend fun leftIt(id: String, ids: List<String>) {
+        val s = store.load(id) ?: return
+        if (s.message?.all == ids) store.save(s.copy(message = null, revision = s.revision + 1))
+    }
+
+    /**
+     * Swipe on a card whose messages failed or may not have gone out (owner, 16 Dec: such a card stays until it is resolved): it leaves
+     * without anything being sent or drafted again. Only for the card the owner saw; any of its messages still waiting is retired first,
+     * at once through the controller, so no approval outlives its card (Codex P2 on step 3).
+     */
+    fun dismissCard(sessionId: String, card: List<String>): Deferred<Unit> = scope.async {
+        if (store.load(sessionId)?.message?.all != card) return@async
+        retire(card)
+        enqueue(sessionId) { store.load(sessionId)?.let { s -> if (s.message?.all == card) store.save(s.copy(message = null, revision = s.revision + 1)) } }.await()
+    }
+
+    /**
+     * A spoken go (Home, after its Undo window) or a spoken yes to a readback (the headset): one compare-and-claim, in the session's own order
+     * (Codex P1, round 3). It runs on the session's queue, so a correction asked before it runs first; it claims only if Misura is not working
+     * on the session, the session is still at [revision] (what was in front when the owner spoke), the card is exactly [expected] (each task
+     * and its digest) and every message still waits; the claims are made in that same step, then the messages go out, one after the other, before it returns. True = claimed.
+     * A tap is not this: Send works whatever the session is doing.
+     */
+    suspend fun approveSpoken(sessionId: String, expected: List<Pair<String, String>>, revision: Int): Boolean {
+        val d = drafter ?: return false
+        val claimed = enqueue(sessionId) {
+            val s = store.load(sessionId) ?: return@enqueue false
+            if (s.status == SessionStatus.THINKING || s.revision != revision || expected.isEmpty() || s.message?.all != expected.map { it.first }) return@enqueue false
+            if (expected.any { (id, digest) -> d.pending(id)?.digest != digest }) return@enqueue false
+            // A go on a card in a dismissed or failed session reopens it, as a tap does ([resumeDraft]), so its carry-on can run.
+            if (s.dismissedAt != null || s.status == SessionStatus.FAILED) store.save(s.copy(dismissedAt = null, status = SessionStatus.IDLE))
+            expected.map { (id, digest) -> d.claim(id, digest) }.all { it }
+        }.await()
+        // Outside the queue: a send can take a while, and the session's own work must not wait for it.
+        if (claimed) expected.forEach { d.execute(it.first) }
+        return claimed
     }
 
     /** Read controller state without joining the session queue: a status card alone is not a waiting approval. */
     suspend fun awaitingApproval(taskIds: List<String>): Boolean = taskIds.any { drafter?.pending(it) != null }
-
-    /** Persist legacy recovery on the same queue as turns and card actions. Home reads only stored state. */
-    fun restoreDraft(sessionId: String): Deferred<Unit> = enqueue(sessionId) {
-        val s = store.load(sessionId) ?: return@enqueue
-        if (s.status != SessionStatus.THINKING) restoreDraft(s)
-    }
-
-    private suspend fun restoreDraft(s: Session) {
-        val restored = withSay(s, s.say)
-        if (restored.copy(revision = s.revision) != s) store.save(restored)
-    }
 
     /** A send was confirmed. If its draft is on a card with more to do, that task carries on (from wherever the user is). */
     /** [isSent] = whether another message on the same card went out too: a card with several carries on only once all of them did. */
     suspend fun taskSent(taskId: String, isSent: suspend (String) -> Boolean = { it == taskId }) {
         // ponytail: looks through the latest 200 tasks, as far back as Home looks; a list older than that waits until it is opened.
         // Home only checks while it is in front (2 Dec), so this confirmation is what carries a list on in the background.
-        val s = store.recent(CONFIRM_LOOKBACK).firstOrNull { (it.say as? Say.Approve)?.let { a -> taskId in a.all } == true } ?: return
-        val a = s.say as Say.Approve
+        val s = store.recent(CONFIRM_LOOKBACK).firstOrNull { it.message?.all?.contains(taskId) == true } ?: return
+        val a = s.message!!
         if (!a.all.all { it == taskId || isSent(it) }) return
         // A finished card: the whole job is done, unless the user dismissed it or new work is running on it.
-        if (a.more) sent(s.id, a.taskId) else if (s.dismissedAt == null && s.status == SessionStatus.IDLE) runCatching { onAllSent(s) }
+        if (!a.told) sent(s.id, a.taskId) else if (s.dismissedAt == null && s.status == SessionStatus.IDLE) runCatching { onAllSent(s) }
     }
 
     /** A choice tap on a question card. Refused when the card changed since the user saw it (design-system §9.2). */
@@ -376,7 +409,7 @@ class Agent(
     fun choose(sessionId: String, index: Int, seenRevision: Int): Deferred<Boolean> = enqueue(sessionId) {
         val s = store.load(sessionId) ?: return@enqueue false
         if (s.revision != seenRevision) return@enqueue false
-        val q = (s.say as? Say.Question) ?: (s.approvalAside as? Say.Question) ?: return@enqueue false
+        val q = s.say as? Say.Question ?: return@enqueue false
         val label = q.choices.getOrNull(index) ?: return@enqueue false
         onChoose(q, index)
         // The stopped step is answered now: yes runs it again as a new step, no means it never happens. Either way its will line goes.
@@ -447,20 +480,17 @@ class Agent(
     fun sent(sessionId: String, taskId: String): Job = enqueue(sessionId) {
         val s = store.load(sessionId) ?: return@enqueue
         if (s.dismissedAt != null) return@enqueue
-        val a = s.say as? Say.Approve ?: return@enqueue
-        if (a.taskId != taskId || !a.more || !told.add(taskId)) return@enqueue
-        // No name in here: the chat's name is outside data and this goes in as the user.
-        turn(sessionId, userText(SENT_GO, SENT_NOTE), TurnOrigin.APP)
+        val a = s.message ?: return@enqueue
+        if (a.taskId != taskId || a.told) return@enqueue
+        // No name in here: the chat's name is outside data and this goes in as the user. The card is told in the same write as these words
+        // go in (one transaction), so a restart neither loses the carry-on nor says it twice (Astra 16 Dec, 6).
+        turn(sessionId, userText(SENT_GO, SENT_NOTE), TurnOrigin.APP, mark = { it.copy(message = it.message?.copy(told = true)) })
     }
 
     /** Try again after a problem: the last thing the user said goes in again, exactly as it was (incl. any "Looking at" note). */
     fun retry(sessionId: String): Job = enqueue(sessionId) {
         val last = store.turns(sessionId).lastOrNull { t -> t.role == "user" && (t.content["parts"] as? JsonArray).orEmpty().any { (it as? JsonObject)?.containsKey("text") == true } }
             ?: return@enqueue
-        // A send further down a list failed: the last word the model got was "sent" (about the one before). Saying that again would be a lie
-        // and could skip this one, so it hears what happened instead (Codex P2).
-        if (SENT_NOTE in Turn("user", last.content).texts() && store.load(sessionId)?.say is Say.Approve)
-            return@enqueue turn(sessionId, userText("That last message did not go out. Draft it again, then go on with what is left.", SENT_NOTE), TurnOrigin.APP)
         // Only the words: said while a step worked, they share a turn with that step's results, which must not be sent twice (Codex P2).
         val texts = (last.content["parts"] as JsonArray).filter { (it as? JsonObject)?.containsKey("text") == true }
         // The same words keep the same origin: a saved prompt tried again is still not the owner's words (legacy null stays null).
@@ -478,18 +508,26 @@ class Agent(
     suspend fun recover(isSent: suspend (String) -> Boolean = { false }) {
         val now = clock()
         // Each fix goes through the session's own queue and re-reads first, so it never overwrites a newer answer.
-        store.recent(500).filter { it.id !in live }.map { s0 -> enqueue(s0.id) {
-            val s = store.load(s0.id) ?: return@enqueue
+        // Start waits for each session's check, never for a turn that runs again (that is the session's own work, in its queue).
+        store.recent(500).filter { it.id !in live }.map { s0 -> val checked = CompletableDeferred<Unit>(); enqueue(s0.id) { try {
+            val s = store.load(s0.id)?.let { recoverCard(it) } ?: return@enqueue
+            // The process died after a turn's words went in and before the model answered: nothing ran yet, so the turn simply runs now
+            // (a carry-on's "Sent." is not lost, nor said twice: Codex P2 on step 3). Checked and run in this one queue entry, so words
+            // that arrive meanwhile come after it and are never read as part of it (Codex P2 on 895be5b).
+            val last = store.turns(s.id).lastOrNull()
+            if (s.status == SessionStatus.THINKING && s.pendingCalls == null && last?.role == "user" && last.texts().isNotEmpty()) {
+                checked.complete(Unit); run(s.id, last.content, last.origin, last.deny, last.voice); return@enqueue
+            }
             if (s.status == SessionStatus.THINKING) {
                 closeOpenCalls(s.id, "interrupted")
                 store.save(withSay(s.copy(status = SessionStatus.FAILED,
                     pendingCalls = null, steps = s.steps.closeRunning("Interrupted", now)), Say.Problem("Misura stopped mid-answer. Ask again.")))
-            } else restoreDraft(s)
-        } }.awaitAll()
+            }
+        } finally { checked.complete(Unit) } }; checked }.awaitAll()
         // ponytail: the latest CONFIRM_LOOKBACK tasks, as far back as a live confirm looks; [sent] says it only once per task.
         for (s in store.recent(CONFIRM_LOOKBACK)) {
-            val a = s.say as? Say.Approve ?: continue
-            if (a.more && s.dismissedAt == null && s.status != SessionStatus.THINKING && a.all.all { isSent(it) }) sent(s.id, a.taskId)
+            val a = s.message ?: continue
+            if (!a.told && s.dismissedAt == null && s.status != SessionStatus.THINKING && a.all.all { isSent(it) }) sent(s.id, a.taskId)
         }
     }
 
@@ -497,14 +535,21 @@ class Agent(
 
     private class TooManySteps : Exception()
 
-    private suspend fun turn(id: String, content: JsonObject, origin: TurnOrigin?, limit: Set<String> = emptySet(), direct: (suspend (String, Int) -> Unit)? = null, voice: Boolean = false) {
+    /** [mark] changes the session in the same write that puts these words in (see [SessionStore.begin]). */
+    private suspend fun turn(id: String, content: JsonObject, origin: TurnOrigin?, limit: Set<String> = emptySet(), direct: (suspend (String, Int) -> Unit)? = null, voice: Boolean = false,
+        mark: (Session) -> Session = { it }) {
         if (queues[id]?.stopping == true) return
-        store.load(id)?.let { store.save(it.copy(status = SessionStatus.THINKING, dismissedAt = null, approvalAnswer = null, approvalAside = null)) } ?: return
+        val s0 = store.load(id) ?: return
         // A tap on the card goes on with the owner's last request, so that request's limit goes with it (Codex P2).
         val deny = if (origin == TurnOrigin.APP) store.turns(id).lastOrNull { it.origin == TurnOrigin.OWNER }?.deny.orEmpty() else limit
         // Same for the modality: a card tap goes on as the owner's last request was said.
         val via = if (origin == TurnOrigin.APP) store.turns(id).lastOrNull { it.origin == TurnOrigin.OWNER }?.voice == true else voice
-        store.append(id, Turn("user", content, origin, deny, via))
+        store.begin(mark(s0.copy(status = SessionStatus.THINKING, dismissedAt = null)), Turn("user", content, origin, deny, via))
+        run(id, content, origin, deny, via, direct)
+    }
+
+    /** The turn whose words are in the thread: its model calls, ended as an answer, a card or a problem. Also a turn the process died in before any model reply ([recover]). */
+    private suspend fun run(id: String, content: JsonObject, origin: TurnOrigin?, deny: Set<String>, via: Boolean, direct: (suspend (String, Int) -> Unit)? = null) {
         val chars = (content["parts"] as? JsonArray).orEmpty().sumOf { ((it as? JsonObject)?.get("text") as? JsonPrimitive)?.content?.length ?: 0 }
         val turnNo = turnNumber(store.turns(id))
         onStep("session $id user turn ($chars chars)") // never the text itself: logs end up in bug reports
@@ -709,7 +754,10 @@ class Agent(
                     var quiet = false
                     var unfinishedWork = false
                     val doneLines = mutableMapOf<Int, String>() // call index → the line code says for a hand-over
-                    var drafts = 0 // drafts in this one reply: the first takes the card, the rest join it
+                    // This reply's messages: one card, published in one write once the reply is done (16 Dec).
+                    val group = mutableListOf<Draft.Ready>()
+                    // The card goes up first, so a line or question in the same reply stands beside it, whatever order the calls came in.
+                    fun draft(d: Draft.Ready) { if (group.isEmpty()) pending.add(0) { setCard(id, turnNo, group) }; group += d }
                     val results = reply.calls.mapIndexed { index, c ->
                         if (finishing) {
                             if (c.name !in FINAL_VIEWS || index >= 2) throw TooManySteps()
@@ -735,10 +783,10 @@ class Agent(
                             "answer" -> if (reply.calls.any { tools[it.name]?.handsOver == true }) error("not shown: answer on its own, once you see what was handed over; never say it is set")
                             else if ((c.args["quiet"] as? JsonPrimitive)?.content == "true") {
                                 // Nothing left after a send: the card stays as it is, now finished, and no line is added (11 Dec).
-                                val card = store.load(id)?.say as? Say.Approve
+                                val card = store.load(id)?.message
                                 val afterSend = store.turns(id).lastOrNull { it.role == "user" && it.texts().isNotEmpty() }?.let { SENT_GO in it.texts() } == true
-                                if (card == null || !card.more || !afterSend) error("quiet only right after a message went out; answer with a line")
-                                else view { quiet = true; pending += { store.load(id)!!.let { s -> (s.say as? Say.Approve)?.let { a -> store.save(s.copy(say = a.copy(more = false))) } } } }
+                                if (card == null || !card.told || !afterSend) error("quiet only right after a message went out; answer with a line")
+                                else view { quiet = true }
                             } else {
                                 val records = if ("lookup_id" in c.args) sourcedLookups(store.turns(id)) else emptyMap()
                                 var sourced: Say.Answer? = null
@@ -758,7 +806,7 @@ class Agent(
                                     to == null || body == null -> view { throw ViewError("draft_message needs \"to\" and \"text\"") }
                                     appArg != null && (app == null || !DRAFT_APP.matches(app)) -> error("draft_message app must be an exact package name")
                                     else -> when (val d = drafter.draft(to, body, app).also { outside = true }) {
-                                        is Draft.Ready -> view { val first = drafts++ == 0; pending += { setDraft(id, turnNo, d, first = first) } }
+                                        is Draft.Ready -> view { draft(d) }
                                         // Not a view error: the model can ask who they mean, or try the name as the chat shows it.
                                         is Draft.NoChat -> { unfinishedWork = true; JsonObject(error(missLine(d, body, app)) + (QUICK_REPLY_MISS to JsonPrimitive(d.to))) }
                                     }
@@ -794,8 +842,7 @@ class Agent(
                                 ?.also { r -> (r[KEEPS_CARD] as? JsonPrimitive)?.content?.let { line -> pending += { besideCard(id, line) }; ended = true; asking = true } }
                                 // A message the tool typed and stopped before Send is a task of its own (foundation step 1): its card is a
                                 // draft's, drawn from the task, never from the result's words. Nothing later in this reply runs.
-                                ?.also { r -> preparedTask(r)?.let { tid -> drafter?.pending(tid) }?.let { d -> val first = drafts++ == 0
-                                    pending += { setDraft(id, turnNo, d, first = first) }; ended = true; asking = true } }
+                                ?.also { r -> preparedTask(r)?.let { tid -> drafter?.pending(tid) }?.let { d -> draft(d); ended = true; asking = true } }
                                 ?: error("unknown tool ${c.name}")
                         }
                         tools[c.name]?.takeIf { it.ownerRequest && it.ownerAction(c.args) != null }?.let {
@@ -842,11 +889,12 @@ class Agent(
                     if (said.isNotEmpty()) turnNo = turnNumber(store.turns(id))
                     // A line or cards drawn up before the model knew your new words are not shown: it goes again, knowing them.
                     // A step's own question card stays: that step had the words when it stopped ([Tool.steer]).
-                    val awaitingUser = drafts > 0 || asking || results.any { (call, result) -> call.name == "ask" && result.containsKey("ok") }
+                    val awaitingUser = group.isNotEmpty() || asking || results.any { (call, result) -> call.name == "ask" && result.containsKey("ok") }
                     if (ended && (said.isEmpty() || asking) && (!unfinishedWork || awaitingUser)) {
                         idle(id)
-                        // A quiet end finished the card: the all-sent alert comes now, as it did when a card had nothing more to do.
-                        if (quiet) store.load(id)?.takeIf { it.dismissedAt == null }?.let { runCatching { onAllSent(it) } }
+                        // A quiet end finished the card: the all-sent alert comes now, only for a card that is told (a card drafted in this same
+                        // reply is not, and still needs its tap: Codex P2 on step 2).
+                        if (quiet) store.load(id)?.takeIf { it.dismissedAt == null && it.message?.told == true }?.let { runCatching { onAllSent(it) } }
                         return
                     }
                 }
@@ -865,72 +913,70 @@ class Agent(
         store.load(id)?.let { store.save(it.copy(items = Items(found.take(MAX_ITEMS)), places = null)) }
     }
     private suspend fun setItems(id: String, i: Items, line: String?) { val s = store.load(id)!!; store.save(withSay(s, line?.let { Say.Answer(it) }).copy(items = i, places = null)) }
-    /** The draft's card plus its will step. A replaced draft's step hides at render ([shownSteps]); the saved step stays. */
-    /** [first] = the first draft of a model reply: it takes the card (what was there is retired). Later drafts of the same reply join it. */
-    /** Every message card carries on once sent (more = true): the model then says what is left or ends quietly; code no longer trusts it to remember (11 Dec). */
-    private suspend fun setDraft(id: String, turnNo: Int, d: Draft.Ready, first: Boolean = true) {
+    /**
+     * A model reply's messages become the card in one write, each with its will step, so a screen reading between saves never
+     * sees part of the group (16 Dec). The card that was there is retired, and so is the reply it stood beside: a line or question
+     * from this same reply comes after. A replaced draft's step hides at render ([shownSteps]); the saved step stays.
+     * Every message card carries on once sent: the model then says what is left or ends quietly (11 Dec).
+     */
+    private suspend fun setCard(id: String, turnNo: Int, group: List<Draft.Ready>) {
         val s = store.load(id)!!
-        val recovered = pendingDraft(s)
-        val old = s.say as? Say.Approve ?: recovered
-        val will = Step(UUID.randomUUID().toString(), turnNo, "Send to ${d.name}", StepState.WILL, null, clock(), taskId = d.taskId, app = d.pkg,
-            draftGroup = if (first || old == null) d.taskId else old.taskId)
-        val say = if (first || old == null) { old?.all?.filter { it != d.taskId }?.forEach { drafter?.discard(it) }; Say.Approve(d.taskId, d.name, d.app, more = true) }
-            else old.copy(more = true, also = old.also + Say.Also(d.taskId, d.name))
-        store.save(s.copy(say = say, approvalAnswer = null, approvalAside = null, steps = s.steps + will, revision = s.revision + 1))
+        val head = group.first(); val ids = group.map { it.taskId }
+        s.message?.all?.filter { it !in ids }?.forEach { drafter?.discard(it) }
+        val wills = group.map { d -> Step(UUID.randomUUID().toString(), turnNo, "Send to ${d.name}", StepState.WILL, null, clock(), taskId = d.taskId, app = d.pkg, draftGroup = head.taskId) }
+        val card = MessageCard(head.taskId, head.name, head.app, group.drop(1).map { MessageCard.Also(it.taskId, it.name) })
+        store.save(s.copy(message = card, say = null, steps = s.steps + wills, revision = s.revision + 1))
     }
 
     /**
      * Try again on a card with several messages where some went out and some did not. Asking again as before would draft
      * all of them a second time; the model is told which went out, so only the rest is drafted. Not speech: no echo.
      */
-    fun retryRest(sessionId: String, went: List<Int>, failed: List<Int>): Job = enqueue(sessionId) {
-        if (store.load(sessionId)?.say !is Say.Approve || failed.isEmpty()) return@enqueue
+    fun retrySend(sessionId: String, card: List<String>, went: List<Int>, failed: List<Int>): Job = enqueue(sessionId) {
+        // Only for the card the owner saw: Try again redrafts that card's messages, never the latest request (Astra 16 Dec).
+        if (store.load(sessionId)?.message?.all != card || failed.isEmpty()) return@enqueue
         // By their place on the card (the order you drafted them), never by name: chat names are outside data and this goes in as the user.
         fun nos(l: List<Int>) = l.joinToString(", ") { "number ${it + 1}" }
-        turn(sessionId, userText("Of the messages you drafted on the card, ${if (went.isEmpty()) "none went out" else nos(went) + " went out"} and ${nos(failed)} did not. Draft again only the ones that did not go out, with the same words, all in one reply; never the ones that went out.", SENT_NOTE), TurnOrigin.APP)
+        // What each of them was, as saved with its task (a message typed in an app has its words only there: Codex P2 on step 3). Chat names
+        // are outside data, so they go as the app's note, never as the owner's words.
+        val saved = drafter?.saved(failed.mapNotNull { card.getOrNull(it) }).orEmpty()
+        val note = failed.zip(saved).joinToString("; ") { (n, line) -> "number ${n + 1} $line" }.takeIf { it.isNotEmpty() }
+        val ask = userText("Of the messages you drafted on the card, ${if (went.isEmpty()) "none went out" else nos(went) + " went out"} and ${nos(failed)} did not. Draft again only the ones that did not go out, with the same words, all in one reply; never the ones that went out.", SENT_NOTE)
+        turn(sessionId, if (note == null) ask else buildJsonObject { put("role", "user"); put("parts", JsonArray((ask["parts"] as JsonArray) + buildJsonObject { put("text", "(the app, as saved: $note)") })) }, TurnOrigin.APP)
     }
     /** The line of the card that ends this turn becomes [line]; a step's own gated question (its OK is asked on the phone) and a draft keep theirs. */
     private suspend fun replaceLine(id: String, line: String) {
         val s = store.load(id) ?: return
-        s.approvalAnswer?.takeIf { s.say is Say.Approve }?.let { setSay(id, it.copy(line = line)); return }
         val say = when (val now = s.say) {
             is Say.Question -> if (now.gate != null) now else now.copy(line = line)
-            is Say.Approve, is Say.Problem -> now
+            is Say.Problem -> now
             is Say.Answer, null -> Say.Answer(line)
         }
         if (say != s.say) store.save(s.copy(say = say, revision = s.revision + 1))
     }
-    /** An answer cannot retire a send waiting for a tap. Recover older masked drafts from this session's steps too. */
-    private suspend fun pendingDraft(s: Session): Say.Approve? {
-        val d = drafter ?: return null
-        val latest = s.latestDraftIds().toSet()
-        (s.steps.mapNotNull { it.taskId } + (s.say as? Say.Approve)?.all.orEmpty()).distinct()
-            .filter { it !in latest }.forEach { if (d.pending(it) != null) d.discard(it) }
-        return s.pendingDraft(d::restore)
-    }
-    private suspend fun withSay(s: Session, say: Say?): Session {
-        val draft = if (say !is Say.Question || say.gate == null) pendingDraft(s)?.takeIf {
-            say is Say.Approve || awaitingApproval(it.all)
-        } else null
-        // An already stored card keeps sent/failed status and its continuation even when none is pending now.
-        val kept = draft ?: (say as? Say.Approve)?.takeIf { it.all == s.latestDraftIds() }
-        return s.copy(say = kept ?: if (say is Say.Approve) s.approvalAnswer else say,
-            approvalAnswer = if (kept != null) (say as? Say.Answer) ?: s.approvalAnswer.takeIf { say is Say.Approve } else null,
-            approvalAside = if (kept == null) null else when (say) {
-                is Say.Question, is Say.Problem -> say
-                is Say.Approve -> s.approvalAside
-                else -> null
-            }, revision = s.revision + 1)
+    /**
+     * A new reply replaces the old one. The card beside it stays until it is resolved: declined, replaced by a new card, dismissed, or
+     * told (its messages went out and Misura heard so) when a newer reply comes. A failed card stays until the owner resolves it (16 Dec).
+     */
+    private fun withSay(s: Session, say: Say?): Session = s.copy(say = say, message = s.message?.takeUnless { it.told }, revision = s.revision + 1)
+    /**
+     * At start, for rows stored before the card left [Say] (16 Dec): a card an answer or a step's question hid comes back from the steps
+     * (the latest group, while any member needs attention), a card still waiting is never counted as finished (before 11 Dec an unsent
+     * card could have more = false), and any other draft still waiting in the steps is retired, so no approval is left without its card.
+     */
+    private suspend fun recoverCard(s: Session): Session {
+        val d = drafter ?: return s
+        val card = (s.message ?: s.draftGroup(d::restore)?.takeIf { g -> g.all.any { d.pending(it) != null } })
+            ?.let { c -> if (c.told && c.all.any { d.pending(it) != null }) c.copy(told = false) else c }
+        s.steps.mapNotNull { it.taskId }.distinct().filter { it !in card?.all.orEmpty() && d.pending(it) != null }.forEach { d.discard(it) }
+        return if (card == s.message) s else s.copy(message = card, revision = s.revision + 1).also { store.save(it) }
     }
     private suspend fun setSay(id: String, say: Say) { store.save(withSay(store.load(id)!!, say)) }
     /** [line] beside the card, which stays as it is (its tasks show their own states). */
-    private suspend fun besideCard(id: String, line: String) {
-        val s = store.load(id)!!
-        if (s.say is Say.Approve) store.save(s.copy(approvalAnswer = Say.Answer(line), approvalAside = null, revision = s.revision + 1)) else setSay(id, Say.Answer(line))
-    }
+    private suspend fun besideCard(id: String, line: String) { val s = store.load(id)!!; store.save(s.copy(say = Say.Answer(line), revision = s.revision + 1)) }
     private suspend fun idle(id: String) {
         val s = store.load(id)!!.copy(status = SessionStatus.IDLE); store.save(s)
-        trace.record(TraceEvent.TurnEnd(id, clock(), "idle", s.say.traceKind()))
+        trace.record(TraceEvent.TurnEnd(id, clock(), "idle", s.traceKind()))
         runCatching { onSettled(s) } // after persistence; an alert failing never fails the turn
     }
     /** A model step whose calls never got answers (the turn failed midway) gets error answers, so the next turn's history is valid. */
@@ -1010,7 +1056,7 @@ class Agent(
         store.save(failed)
         runCatching { onStopped() }
         onStep("session $id failed: $line")
-        trace.record(TraceEvent.TurnEnd(id, clock(), "failed", failed.say.traceKind()))
+        trace.record(TraceEvent.TurnEnd(id, clock(), "failed", failed.traceKind()))
         runCatching { onProblem(failed, line) }
         runCatching { onSettled(failed) }
     }

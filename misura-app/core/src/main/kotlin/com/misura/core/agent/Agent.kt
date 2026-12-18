@@ -54,6 +54,9 @@ val SYSTEM_PROMPT = systemPrompt()
 
 /** Second text part of a turn that was a tap on a card's choice, not something the user said: the screen never echoes it. */
 const val PICK_NOTE = "(tapped this choice on the card)"
+/** Words typed after a card's Change (the pick card): a change to that card. Only its own turn carries it to the model ([forModel]). */
+const val CHANGE_NOTE = "(A change to the card in front: the "
+fun changeNote(card: String) = "$CHANGE_NOTE$card.)"
 /** Second text part of the turn code adds once a draft with more left to do went out. Not speech: never echoed, and it stays in the same turn on screen. */
 /** The calls that put something on screen and end the turn; only these can be "not shown". */
 private val VIEWS = setOf("show_places", "show_items", "ask", "answer", DRAFT_MESSAGE)
@@ -87,7 +90,14 @@ fun splitMixed(turns: List<Turn>): List<Turn> = turns.flatMap { t ->
 /** The history as the model reads it: no photo references, and review texts only from the current exchange (after the owner's last words). */
 fun forModel(history: List<Turn>): List<Turn> {
     val current = history.indexOfLast { it.role == "user" && it.texts().let { x -> x.isNotEmpty() && SENT_NOTE !in x } }
-    return history.mapIndexed { i, t -> withoutPhotos(t, keepReviews = i > current) }
+    return history.mapIndexed { i, t -> withoutPhotos(if (i < current) withoutChangeNote(t) else t, keepReviews = i > current) }
+}
+
+/** A card change note belongs to the turn it came with: on later turns the model reads the owner's words without it (Codex P2, 18 Dec). */
+private fun withoutChangeNote(t: Turn): Turn {
+    val parts = (t.content["parts"] as? JsonArray) ?: return t
+    val kept = parts.filterNot { (((it as? JsonObject)?.get("text") as? JsonPrimitive)?.content)?.startsWith(CHANGE_NOTE) == true }
+    return if (kept.size == parts.size) t else t.copy(content = buildJsonObject { t.content.forEach { (k, v) -> if (k != "parts") put(k, v) }; put("parts", JsonArray(kept)) })
 }
 
 fun turnNumber(turns: List<Turn>) = turns.count { t -> t.role == "user" && t.texts().let { it.isNotEmpty() && SENT_NOTE !in it } }
@@ -263,7 +273,9 @@ class Agent(
     /** Said while Misura is still working: that work stops (its step reads stopped, nothing half-done is shown) and these words go next. A send already tapped is the controller's and carries on. */
     /** Unless the step that is running can take the words itself (a hand at work in an app): then nothing stops, it adjusts from where it is, and the words join the thread when that step ends. */
     /** [context] = background as in [start]; words a running step takes keep it until they join the thread. */
-    fun followUp(sessionId: String, text: String, lookingAt: Looking? = null, deny: Set<String> = emptySet(), voice: Boolean = false, context: String? = null): Job {
+    fun followUp(sessionId: String, text: String, lookingAt: Looking? = null, deny: Set<String> = emptySet(), voice: Boolean = false, context: String? = null,
+                 /** The card these words change (after its Change tap), e.g. "widget card"; the turn carries [changeNote]. */
+                 change: String? = null): Job {
         val q = queues[sessionId]
         // Only when no other task is in the same tool right now: the tool could not tell whose words they are (Codex P1).
         // Words join a running turn only under the same limit: otherwise they stop it and start their own (limited words must not run unlimited,
@@ -279,7 +291,7 @@ class Agent(
         // Each message's state as it is now goes along: a send by a spoken yes or a tap never told the model (5 Dec walk: "Tap Send" after it went out).
         return enqueue(sessionId) {
             val messages = drafter?.let { d -> store.load(sessionId)?.let { s -> d.status(s.steps.mapNotNull { it.taskId }.distinct()) } }
-            turn(sessionId, userText(text, lookingAt?.let { "(Looking at: ${it.kind} id ${it.id})" }, messages, context), TurnOrigin.OWNER, deny, voice = voice)
+            turn(sessionId, userText(text, lookingAt?.let { "(Looking at: ${it.kind} id ${it.id})" }, change?.let(::changeNote), messages, context), TurnOrigin.OWNER, deny, voice = voice)
         }
     }
 
@@ -1107,7 +1119,9 @@ fun toolQuestion(result: JsonObject): Say.Question? {
     val a = result["askUser"] as? JsonObject ?: return null
     val line = a.text("line") ?: a.text("title") ?: return null
     val choices = (a["choices"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.takeIf { c -> c.isNotEmpty() } }
-    return Say.Question(line, choices.take(2).ifEmpty { listOf("Go ahead", "Don't") }, gate = a.text("id") ?: "?", label = a.text("label"), title = a.text("title"))
+    // A pick card (make_widget) carries its description and one choice per size; every other card has a yes and a no.
+    val widget = a.text("widget")
+    return Say.Question(line, choices.take(if (widget != null) 3 else 2).ifEmpty { listOf("Go ahead", "Don't") }, gate = a.text("id") ?: "?", label = a.text("label"), title = a.text("title"), widget = widget)
 }
 
 private fun JsonObject.text(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }

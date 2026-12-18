@@ -16,9 +16,11 @@ class MisuraListener : NotificationListenerService() {
         // What is already in the shade when the listener (re)connects, after an update or a restart mid-trip, goes through the same checks
         // to [onShown] (trip facts), never to the inbox router: those were routed when they were posted.
         onShown?.let { shown -> runCatching { activeNotifications.toList() }.getOrDefault(emptyList()).forEach { sbn -> capture(sbn)?.let { shown(sbn, it) } } }
+        // Media sessions are read through this same access (habit widgets, 18 Dec): their initial state is read now.
+        onConnection?.invoke(true)
     }
-    override fun onListenerDisconnected() { if (instance === this) instance = null }
-    override fun onDestroy() { if (instance === this) instance = null; super.onDestroy() }
+    override fun onListenerDisconnected() { if (instance === this) { instance = null; onConnection?.invoke(false) } }
+    override fun onDestroy() { if (instance === this) { instance = null; onConnection?.invoke(false) }; super.onDestroy() }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val c = capture(sbn) ?: return
@@ -54,5 +56,7 @@ class MisuraListener : NotificationListenerService() {
         @Volatile var onCaptured: ((StatusBarNotification, Captured) -> Unit)? = null
         /** Every notification that is in the shade: each new post, and on connect the ones already there (trip facts). */
         @Volatile var onShown: ((StatusBarNotification, Captured) -> Unit)? = null
+        /** The listener's binding came (true) or went (false): media sessions can be read only while it holds. */
+        @Volatile var onConnection: ((Boolean) -> Unit)? = null
     }
 }

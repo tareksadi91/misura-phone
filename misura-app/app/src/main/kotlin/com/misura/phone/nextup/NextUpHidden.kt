@@ -9,6 +9,11 @@ import android.content.Context
 class NextUpHidden(ctx: Context) {
     private val prefs = ctx.applicationContext.getSharedPreferences("next-up-hidden", Context.MODE_PRIVATE)
 
+    /** Settings → Widgets (18 Dec): off = no next-up tile at all, until switched on again. */
+    var on: Boolean
+        get() = prefs.getBoolean(ON, true)
+        set(v) { prefs.edit().putBoolean(ON, v).commit() }
+
     fun all(): Set<String> = synchronized(LOCK) { prefs.getStringSet(KEY, null)?.toSet().orEmpty() }
 
     fun hide(eventId: Long, begin: Long, now: Long = System.currentTimeMillis()) = synchronized(LOCK) {
@@ -20,6 +25,7 @@ class NextUpHidden(ctx: Context) {
     companion object {
         fun key(eventId: Long, begin: Long) = "$eventId:$begin"
         private const val KEY = "hidden"
+        private const val ON = "on"
         private const val KEEP_MS = 2 * 24 * 3_600_000L
         private val LOCK = Any()
     }

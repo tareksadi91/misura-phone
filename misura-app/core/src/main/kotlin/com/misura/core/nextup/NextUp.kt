@@ -26,6 +26,9 @@ data class NextUp(
     val action: String, val open: NextOpen, val fallbackPkg: String?,
     /** The trip facts line (platform · section · coach · seat, gate · seat); null = none, the tile is as without facts. */
     val facts: String? = null,
+    /** The estimated departure and end (trip facts' delays included; a broken end = start + 30 min), as [nextUp] already works them out:
+     *  exposed for Home's urgency order only (18 Dec), never read by the pick. */
+    val estimatedBegin: Long = begin, val estimatedEnd: Long = begin,
 )
 
 const val LOOK_BACK_MS = 12 * 3_600_000L
@@ -143,7 +146,8 @@ private fun build(raw: CalEvent, e: CalEvent, kind: NextKind, now: Long, install
         else -> short
     }
     val progress = if (onTheWay) ((now - e.begin).toDouble() / (e.end - e.begin)).toFloat() else null
-    return NextUp(raw.id, raw.begin, kind, onTheWay, label, title, detail, progress, action, open, fallback, factsLine(kind, onTheWay, f))
+    return NextUp(raw.id, raw.begin, kind, onTheWay, label, title, detail, progress, action, open, fallback, factsLine(kind, onTheWay, f),
+        estimatedBegin = e.begin, estimatedEnd = if (e.validEnd()) e.end else e.begin + BROKEN_END_MS)
 }
 
 /** The one event to show now, or null. Open windows only; the earliest upcoming wins (same minute: trip, then call, then place), else the latest-started ongoing one.

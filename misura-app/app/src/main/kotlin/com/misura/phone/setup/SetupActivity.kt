@@ -180,6 +180,8 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                             }))
                     }
                 }
+                // Home widgets (18 Dec): one row; the page behind it lists every widget with an on/off switch (off = kept, never shows).
+                Group(null) { WidgetsRow(activity) { page = Page.WIDGETS } }
                 // A phone whose side key Misura has seen (the Essential Key on Nothing phones): hold talks, a double press runs one kept shortcut.
                 if (com.misura.phone.hidden.SideKey.seen) {
                     val kept = remember { runCatching { com.misura.phone.MisuraGraph.shortcuts.all() }.getOrDefault(emptyList()) }
@@ -209,6 +211,7 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                 MButton("Done", Kind.Secondary, Modifier.fillMaxWidth(), enabled = saved.configured && !saving, onClick = onDone)
             }
             Page.YOU -> SettingsPage("You", "Settings", { page = Page.MAIN }) { YouPage(activity) }
+            Page.WIDGETS -> SettingsPage("Widgets", "Settings", { page = Page.MAIN }) { WidgetsPage(activity) { m -> message = m } }
             Page.PHONE -> SettingsPage("Phone access", "Settings", { page = Page.MAIN }) {
                 Group(null) {
                     SRow("Notification access", value = if (phone.notificationOn) "On" else null, needsYou = !phone.notificationOn, chevron = true,
@@ -340,14 +343,46 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
     }
 }
 
-private enum class Page { MAIN, YOU, PHONE, APPS, MODEL }
+private enum class Page { MAIN, YOU, WIDGETS, PHONE, APPS, MODEL }
 
 @Composable
-private fun SwitchRow(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
-    SRow(label, modifier = Modifier.toggleable(on, role = Role.Switch, onValueChange = onChange), trailing = {
+private fun SwitchRow(label: String, on: Boolean, modifier: Modifier = Modifier, onChange: (Boolean) -> Unit) {
+    SRow(label, modifier = modifier.toggleable(on, role = Role.Switch, onValueChange = onChange), trailing = {
         Switch(on, onCheckedChange = null, colors = SwitchDefaults.colors(checkedThumbColor = M.ink, checkedTrackColor = M.orange,
             uncheckedThumbColor = M.text2, uncheckedTrackColor = M.sunk))
     })
+}
+
+/** Settings' one "Widgets" row: how many are on (Next up and each habit), and the page behind it. */
+@Composable
+private fun WidgetsRow(activity: ComponentActivity, onOpen: () -> Unit) {
+    val w = com.misura.phone.MisuraGraph.widgets
+    val nextUpOn = remember { com.misura.phone.nextup.NextUpHidden(activity).on }
+    val tick by w.store.changes.collectAsState()
+    val habits by produceState(emptyList<com.misura.core.widget.HabitRecord>(), tick) { value = runCatching { w.store.all() }.getOrDefault(value) }
+    val on = habits.count { it.enabled } + if (nextUpOn) 1 else 0
+    SRow("Widgets", value = if (on > 0) "$on on" else null, chevron = true, onClick = onOpen)
+}
+
+/** Settings → Widgets: Next up (a switch only, it can't be removed) and each habit (a switch; swipe the row to remove it, as "What Misura learned"). */
+@Composable
+private fun WidgetsPage(activity: ComponentActivity, onMessage: (String) -> Unit) {
+    val w = com.misura.phone.MisuraGraph.widgets
+    val nextUp = remember { com.misura.phone.nextup.NextUpHidden(activity) }
+    var nextUpOn by remember { mutableStateOf(nextUp.on) }
+    val tick by w.store.changes.collectAsState()
+    val habits by produceState(emptyList<com.misura.core.widget.HabitRecord>(), tick) { value = runCatching { w.store.all() }.getOrDefault(value) }
+    val scope = rememberCoroutineScope()
+    fun save(block: suspend () -> Unit) = scope.launch { if (runCatching { block() }.isFailure) onMessage("Could not save the widget.") }
+    Group("Widgets", note = if (habits.isEmpty()) null else "Swipe a widget to remove it.") {
+        SwitchRow("Next up", nextUpOn) { on -> nextUp.on = on; nextUpOn = on }
+        habits.forEach { h -> key(h.id) { // each row keeps its own swipe state: a removed row's collapse never passes to the next
+            // A failed write throws inside SwipeTaskLine: the row springs back and the widget stays.
+            com.misura.phone.screen.SwipeTaskLine("Remove", onRemove = { try { w.remove(h.id) } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; onMessage("Could not save the widget."); throw e } }, bleed = 0.dp) { m ->
+                SwitchRow(h.spec.title, h.enabled, modifier = m) { on -> save { w.store.update(h.id) { it.copy(enabled = on) } } }
+            }
+        } }
+    }
 }
 
 /** "About you" (the briefing Misura reads on every call) and the facts it learned (read-only here: swipe to forget, correct by talking). */

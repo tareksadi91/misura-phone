@@ -150,7 +150,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import com.misura.core.widget.hide
+import com.misura.core.widget.markDone
 import com.misura.core.widget.urgency
+import com.misura.phone.widget.minutes
 import java.text.DateFormat
 import java.util.Date
 
@@ -223,7 +226,9 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     nextUpCalendar: com.misura.phone.nextup.NextUpCalendar? = null, installedApps: (() -> Set<String>)? = null, openEvent: ((Long) -> Unit)? = null,
     nextUpHidden: com.misura.phone.nextup.NextUpHidden? = null,
     /** The kept trip facts (platform, coach, seat, delay) for the tile; null = none, the tile as without facts. */
-    tripFacts: com.misura.phone.store.RoomTripFactStore? = null, openApp: (String) -> Unit = {}) {
+    tripFacts: com.misura.phone.store.RoomTripFactStore? = null,
+    /** Home's habit widgets (18 Dec); null = none (tests, previews). */
+    widgets: com.misura.phone.widget.Widgets? = null, openApp: (String) -> Unit = {}) {
     // Every shortcut mutation goes through the keeper; a Home built with only a store (tests, previews) gets one with no pin work.
     val keeper = shortcutKeeper ?: remember(shortcutStore) { shortcutStore?.let { com.misura.phone.shortcut.ShortcutKeeper(it, pins = null) } }
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -382,13 +387,22 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     val factsTick by remember(tripFacts) { tripFacts?.changes ?: kotlinx.coroutines.flow.MutableStateFlow(0) }.collectAsState()
     val nextUp by produceState<com.misura.core.nextup.NextUp?>(null, now / 60_000, calendarTick, hiddenTick, factsTick, resumed, calendar) {
         if (!resumed) return@produceState
-        value = withContext(Dispatchers.IO) {
+        value = if (!hiddenStore.on) null else withContext(Dispatchers.IO) {
             val hiddenKeys = hiddenStore.all()
             val events = calendar.events(now).filterNot { com.misura.phone.nextup.NextUpHidden.key(it.id, it.begin) in hiddenKeys }
             // Trip facts (16 Dec) are kept as the trip app's notifications arrive (TripFactReader); here they are only read.
             val facts = tripFacts?.let { runCatching { it.read(now) }.getOrNull() }.orEmpty()
             com.misura.core.nextup.nextUp(events, now, installedNow(), java.time.ZoneId.systemDefault(), facts)
         }
+    }
+    // Habit widgets (18 Dec): read on the minute, on every store write and on new evidence (a media state change, a cover), while resumed.
+    // Reading records today's done once the minutes are reached, so the tile ticks without a tap.
+    val widgetTick by remember(widgets) { widgets?.store?.changes ?: kotlinx.coroutines.flow.MutableStateFlow(0) }.collectAsState()
+    val evidenceTick by remember(widgets) { widgets?.evidence ?: kotlinx.coroutines.flow.MutableStateFlow(0) }.collectAsState()
+    LaunchedEffect(resumed, widgets) { if (resumed) widgets?.watcher?.refresh() }
+    val habits by produceState(emptyList<com.misura.phone.widget.HabitNow>(), now / 60_000, widgetTick, evidenceTick, resumed, widgets) {
+        if (!resumed || widgets == null) return@produceState
+        value = runCatching { widgets.current(System.currentTimeMillis(), java.time.ZoneId.systemDefault()) }.getOrDefault(value)
     }
     LaunchedEffect(openId, lifecycle) {
         var lastPlaces: List<String>? = null
@@ -517,6 +531,30 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             } finally { startingShortcut = false }
         }
     }
+    // A habit's Play (or its line) only opens: its target, else its app.
+    fun openHabit(target: com.misura.core.shortcut.Target) {
+        if (startingShortcut || android.os.SystemClock.uptimeMillis() < directUntil || sheet.moving || sheet.engaged || sheet.searching || openId != null) return
+        startingShortcut = true
+        scope.launch {
+            try {
+                suspend fun tryOpen(t: com.misura.core.shortcut.Target) =
+                    try { withContext(Dispatchers.IO) { openTarget(t) } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
+                val opened = tryOpen(target) || (target.pkg?.let { tryOpen(com.misura.core.shortcut.Target.App(it)) } ?: false)
+                if (opened) directUntil = android.os.SystemClock.uptimeMillis() + android.view.ViewConfiguration.getDoubleTapTimeout()
+            } finally { startingShortcut = false }
+        }
+    }
+    val habitActions = widgets?.let { w ->
+        val zone = java.time.ZoneId.systemDefault()
+        com.misura.phone.widget.HabitActions(
+            open = { h -> openHabit(h.record.spec.target) },
+            hide = { h -> w.store.update(h.record.id) { it.hide(System.currentTimeMillis(), zone) } },
+            rename = { h, title -> w.store.update(h.record.id) { it.copy(spec = it.spec.copy(title = title)) } },
+            size = { h, size -> w.store.update(h.record.id) { it.copy(spec = it.spec.copy(size = size)) } },
+            markDone = { h -> w.store.update(h.record.id) { it.markDone(System.currentTimeMillis(), zone, h.minutes) } },
+            remove = { h -> w.remove(h.record.id) },
+        )
+    }
     fun startShortcut(sc: com.misura.core.shortcut.Shortcut) {
         if (startingShortcut || android.os.SystemClock.uptimeMillis() < directUntil || sheet.moving || sheet.engaged || sheet.searching || openId != null) return
         startingShortcut = true; lineNote = null
@@ -622,6 +660,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                     translationY = p * 130.dp.toPx()
                 }) {
                     if (!requestKeyboard) Home(rows, now, Modifier.fillMaxSize(), shortcuts, nextUp = nextUp, onNextUp = { nextUp?.let { openNextUp(it) } },
+                        habits = habits, habitActions = habitActions, habitCover = { p -> widgets?.art?.load(p) }, coverTick = evidenceTick,
                         onHideNextUp = { nextUp?.let { n -> withContext(Dispatchers.IO) { hiddenStore.hide(n.eventId, n.begin) }; hiddenTick++ } },
                         renameId = renameId, onEdit = { renameId = it; if (it != null) lineNote = null },
                         onRenameShortcut = { sc, title ->
@@ -1097,6 +1136,8 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
     onMoveShortcut: suspend (com.misura.core.shortcut.Shortcut, com.misura.core.shortcut.Shortcut) -> Unit = { _, _ -> },
     note: Pair<String, String>? = null, menuFor: String? = null, onMenu: (String?) -> Unit = {}, onNote: (Pair<String, String>?) -> Unit = {}, onEarlier: (() -> Unit)? = null, onNotes: (() -> Unit)? = null, onDismiss: suspend (List<String>) -> Unit = {},
     nextUp: com.misura.core.nextup.NextUp? = null, onNextUp: () -> Unit = {}, onHideNextUp: suspend () -> Unit = {},
+    habits: List<com.misura.phone.widget.HabitNow> = emptyList(), habitActions: com.misura.phone.widget.HabitActions? = null,
+    habitCover: (String) -> android.graphics.Bitmap? = { null }, coverTick: Int = 0,
     hint: @Composable () -> Unit = {}, onOpen: (String) -> Unit) = androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth()) {
     val density = LocalDensity.current
     val drag = remember { LineDrag() }
@@ -1123,6 +1164,7 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
         heightOf(if (allOpen > 0) "Earlier · $allOpen still open ›" else EARLIER, ST.nav) + 32.dp)
     val rowHeight = maxOf(48.dp, (yoursAll + failedAll).map { heightOf(it.name, ST.step, 1) }
         .plus(shortcuts.map { heightOf(it.title, ST.step, 1) })
+        .plus(habits.map { heightOf(it.record.spec.title, ST.step, 1) })
         .plus(heightOf(runningName, ST.step, 1)).maxOrNull()!! + 24.dp)
     val cueHeight = maxOf(14.u, heightOf("Swipe down for apps", ST.date,
         width = (contentWidth - with(density) { 22.u.roundToPx() }).coerceAtLeast(1)))
@@ -1177,20 +1219,41 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
     }
     val tail = earlierReserve + (if (noteShown) heightOf(note!!.second, ST.step) else 0.dp) + (if (open.isEmpty() && shortcuts.isEmpty()) cueHeight else 0.dp) +
         (if (headlineFits) heightOf("What should we do?", ST.home) + 24.u else 0.dp)
+    // A habit tile has the next-up tile's anatomy (label, title, one line beside the button), large adds the week's row.
+    fun habitHeight(h: com.misura.phone.widget.HabitNow, large: Boolean): androidx.compose.ui.unit.Dp {
+        val button = heightOf(com.misura.phone.screen.HABIT_PLAY, com.misura.phone.cards.T.btn, 1) + com.misura.phone.screen.TILE_BUTTON_PAD
+        val label = maxOf(16.u, heightOf(h.record.spec.title, com.misura.phone.cards.T.src, 1))
+        val title = heightOf(h.record.spec.title, com.misura.phone.cards.T.who, 1)
+        val line = heightOf(h.record.spec.title, com.misura.phone.screen.detail(), 1) // one line, whatever it says
+        val week = if (large) 4.u + com.misura.phone.screen.WEEK_GAP + heightOf("M", com.misura.phone.cards.T.src, 1) +
+            com.misura.phone.screen.WEEK_LABEL_GAP + com.misura.phone.screen.WEEK_DOT else 0.dp
+        return 12.u + 24.u + label + title + week + 6.u + maxOf(line, button) + 8.u
+    }
+    val shownHabits = if (onEarlier == null || habitActions == null) emptyList() else habits.filter { it.today.shows }
     val candidates = listOfNotNull(nextUp?.takeIf { onEarlier != null }?.let {
         com.misura.core.widget.Candidate(NEXT_UP_ID, com.misura.core.widget.CandidateKind.NEXT_UP, it.urgency(now), done = false,
             tiles = mapOf(com.misura.core.widget.Size.MEDIUM to nextUpHeight(it).value), line = false)
-    })
+    }) + shownHabits.map { h ->
+        val chosen = h.record.spec.size
+        com.misura.core.widget.Candidate(widgetKey(h), com.misura.core.widget.CandidateKind.HABIT, h.today.urgency, h.today.done,
+            tiles = buildMap {
+                if (chosen >= com.misura.core.widget.Size.MEDIUM) put(com.misura.core.widget.Size.MEDIUM, habitHeight(h, false).value)
+                if (chosen >= com.misura.core.widget.Size.LARGE) put(com.misura.core.widget.Size.LARGE, habitHeight(h, true).value)
+            }, line = true)
+    }
     val besideFloor = noted ?: renamed
     val surface = com.misura.core.widget.homeSurface(com.misura.core.widget.HomeRoom(space = (maxHeight - header - tail).value, row = rowHeight.value,
         margin = 16.u.value, tasks = yours.size + failed.size + (if (showRunning) 1 else 0), shortcuts = fitShortcuts.size,
         floor = shortcutFloor(fitShortcuts, besideFloor)), candidates)
     val shownShortcuts = keepShortcuts(fitShortcuts, besideFloor, surface.shortcuts)
     val tileShown = surface.widgets.any { it.id == NEXT_UP_ID }
+    val placedHabits = surface.widgets.mapNotNull { p -> shownHabits.firstOrNull { widgetKey(it) == p.id }?.let { it to p.size } }
+    val habitTiles = placedHabits.filter { it.second != com.misura.core.widget.Size.SMALL }
+    val habitLines = placedHabits.filter { it.second == com.misura.core.widget.Size.SMALL }
     val tileFacts = tileShown && nextUp?.facts?.let { heightOf(it, com.misura.phone.screen.factsStyle(), 1) + 4.u <= surface.spare.dp } == true
     // A menu or a rename belongs to a line that is on screen: when its line is gone (a task took its place) the state goes with it,
     // so nothing stays open that cannot be seen (the menu popup, the hidden question bar, the disabled sheet swipe).
-    val shownIds = shownShortcuts.map { it.id }
+    val shownIds = shownShortcuts.map { it.id } + placedHabits.map { widgetKey(it.first) }
     LaunchedEffect(shownIds, menuFor, renameId) {
         if (menuFor != null && menuFor !in shownIds) onMenu(null)
         if (renameId != null && renameId !in shownIds) onEdit(null)
@@ -1219,6 +1282,10 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = androidx.compose.ui.Alignment.Center) { hint() }
+        // A habit tile sits above the lines (the approved mockup); its 12 u gap is below it, toward the lines.
+        if (habitActions != null) habitTiles.forEach { (h, size) -> key(widgetKey(h)) { Box(Modifier.padding(bottom = 12.u)) {
+            HomeHabit(h, size, now, habitActions, menuFor == widgetKey(h), renameId == widgetKey(h), onMenu, onEdit, { renameField.rect = it }, habitCover, coverTick)
+        } } }
         if (headlineFits) Text("What should we do?", style = ST.home, modifier = Modifier.padding(bottom = 24.u))
         if (onEarlier == null) rows.forEach { r -> TaskLine(r.line, maxLines = 2) { onOpen(r.id) } }
         else {
@@ -1233,6 +1300,10 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
                     { onNote(sc.id to it) }, { renameField.rect = it })
                 note?.takeIf { noteShown && it.first == sc.id }?.let { Text(it.second, style = ST.step, color = M.text2, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
             } } }
+            // Habit lines come after the shortcuts: unfinished first, then done ticks (the allocator's order).
+            if (habitActions != null) habitLines.forEach { (h, size) -> key(widgetKey(h)) {
+                HomeHabit(h, size, now, habitActions, menuFor == widgetKey(h), renameId == widgetKey(h), onMenu, onEdit, { renameField.rect = it }, habitCover, coverTick)
+            } }
             // Notes (debug builds) sits beside Earlier as the same small link: no new tile, nothing else on Home changes.
             if (rows.isNotEmpty() || onNotes != null) Row(Modifier.fillMaxWidth()) {
                 if (rows.isNotEmpty()) Text(if (hidden > 0) "Earlier · $hidden still open ›" else EARLIER, style = ST.nav, color = if (hidden > 0) M.text else M.text2,

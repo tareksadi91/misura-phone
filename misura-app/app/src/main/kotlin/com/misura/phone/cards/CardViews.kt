@@ -100,6 +100,9 @@ object M {
     /** The next-up tile's label: text-2 in Misura's look, the accent red in Nothing's (its widget header, §13). */
     val tileLabel get() = look(Color(0xFFADAAA8), Color(0xFFD71921))
     val barOff get() = look(Color(0xFF504E4C), Color(0xFF4A4A4A))
+    /** Text over a picture (a habit tile's cover, 18 Dec), and the black its fade and text shadow are made of. Same in both looks. */
+    val onImage get() = look(Color(0xFFF2F2F2), Color(0xFFF2F2F2))
+    val scrim get() = look(Color(0xFF000000), Color(0xFF000000))
     val rowMeta get() = look(Color(0xFF5F5D5B), Color(0xFF5E5E5E))
     /** Nothing look only: grey pills (secondary buttons) and empty photo slots on a card's surface. */
     val chip get() = look(Color(0xFF262423), Color(0xFF2A2A2A))

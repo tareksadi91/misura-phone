@@ -55,7 +55,7 @@ class HomeActivity : ComponentActivity() {
                 sheetHome = com.misura.phone.screen.SheetHome(g.shortcutKeeper, g.shortcuts, g.shortcutTargets),
                 // Debug builds only (both are null otherwise): Home's "Notes ›" link and screens.
                 notebook = if (BuildConfig.DEBUG) g.notebook else null, referenceStatus = { g.references?.status() },
-                openTarget = { t -> runCatching { g.openTarget(this@HomeActivity, t) }.getOrDefault(false) }, navEpoch = navEpoch, changes = changes, tripFacts = g.tripFacts,
+                openTarget = { t -> runCatching { g.openTarget(this@HomeActivity, t) }.getOrDefault(false) }, navEpoch = navEpoch, changes = changes, tripFacts = g.tripFacts, widgets = g.widgets,
                 onOpenSettings = { startActivity(Intent(this, com.misura.phone.setup.SetupActivity::class.java)) }) { pkg ->
                 g.scope.launch { g.openTarget(this@HomeActivity, com.misura.core.shortcut.Target.App(pkg)) }
             }

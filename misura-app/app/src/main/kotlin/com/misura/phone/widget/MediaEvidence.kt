@@ -38,6 +38,8 @@ class MediaTallies(ctx: Context, private val cipher: StorageCipher = StorageCiph
         next != old && prefs.putSecret(pkg, tallyJson.encodeToString(MediaTally.serializer(), next), cipher)
     }
 
+    fun forget(pkg: String) = synchronized(prefs) { prefs.edit().remove(pkg).commit(); Unit }
+
     fun open(): Set<String> = synchronized(prefs) { prefs.all.keys.filter { get(it).since != null }.toSet() }
 
     fun playedToday(pkg: String, now: Long, zone: ZoneId): Long = get(pkg).playedOn(accountingDay(now, zone), now, zone)

@@ -39,6 +39,14 @@ class Widgets(val store: RoomWidgetStore, val tallies: MediaTallies, val art: Co
         return null
     }
 
+    /** Removes habit [id]; its app's cover and listened time go too when no other habit watches that app. */
+    suspend fun remove(id: String) {
+        val all = store.all()
+        val app = all.firstOrNull { it.id == id }?.spec?.app
+        store.remove(id)
+        if (app != null && all.none { it.id != id && it.spec.app == app }) { art.forget(app); tallies.forget(app) }
+    }
+
     suspend fun current(now: Long, zone: ZoneId): List<HabitNow> {
         val all = store.all()
         val apps = all.filter { it.enabled && it.spec.done.media != null }.mapNotNull { it.spec.app }.toSet()
@@ -51,3 +59,12 @@ class Widgets(val store: RoomWidgetStore, val tallies: MediaTallies, val art: Co
         }
     }
 }
+
+/** Minutes listened today, for a mark made by hand on a media habit; null for a tap habit. */
+val HabitNow.minutes: Int? get() = if (record.spec.done.media != null) (playedMs / 60_000L).toInt() else null
+
+/** What Home can do to a habit: open its target, hide it until its next window, rename, change size, mark done, remove. */
+class HabitActions(
+    val open: (HabitNow) -> Unit, val hide: suspend (HabitNow) -> Unit, val rename: suspend (HabitNow, String) -> Unit,
+    val size: suspend (HabitNow, com.misura.core.widget.Size) -> Unit, val markDone: suspend (HabitNow) -> Unit, val remove: suspend (HabitNow) -> Unit,
+)

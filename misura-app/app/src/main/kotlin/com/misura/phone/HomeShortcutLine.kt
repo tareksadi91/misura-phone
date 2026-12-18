@@ -178,7 +178,7 @@ internal fun ShortcutLine(
                 val p = m.measure(Constraints.fixed(c.maxWidth + 2 * extra, c.maxHeight))
                 layout(c.maxWidth, c.maxHeight) { p.place(-extra, 0) }
             }.then(if (held) Modifier.shadow(18.dp, LINE_CARD) else Modifier).background(M.surface, LINE_CARD))
-            if (renaming) RenameLine(sc, onField) { title ->
+            if (renaming) RenameLine(sc.title, { ShortcutSign(sc.app) }, "Shortcut name", onField) { title ->
                 onEdit(null)
                 if (title.isNotEmpty() && title != sc.title) scope.launch {
                     try { onRename(title) } catch (e: CancellationException) { throw e } catch (_: Exception) { onFail("Couldn't rename. Try again.") }
@@ -199,18 +199,18 @@ internal fun ShortcutLine(
     }
 }
 
-/** The line as a one-line text field in the line's own place and type: the title selected, the keyboard up; Done hands over the trimmed text. */
+/** A line as a one-line text field in the line's own place and type: the title selected, the keyboard up; Done hands over the trimmed text. Shortcuts and habit widgets. */
 @Composable
-private fun RenameLine(sc: Shortcut, onField: (Rect) -> Unit, onDone: (String) -> Unit) {
-    val state = rememberTextFieldState(sc.title, TextRange(0, sc.title.length))
+internal fun RenameLine(title: String, sign: @Composable () -> Unit, label: String, onField: (Rect) -> Unit, onDone: (String) -> Unit) {
+    val state = rememberTextFieldState(title, TextRange(0, title.length))
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(Unit) { focus.requestFocus(); keyboard?.show() }
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).onGloballyPositioned { onField(it.boundsInWindow()) }.padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.u)) {
-        Box(Modifier.width(14.u), contentAlignment = Alignment.Center) { ShortcutSign(sc.app) }
+        Box(Modifier.width(14.u), contentAlignment = Alignment.Center) { sign() }
         CompositionLocalProvider(LocalTextSelectionColors provides TextSelectionColors(M.orange, M.orange.copy(alpha = .45f))) {
-            BasicTextField(state, Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = "Shortcut name" },
+            BasicTextField(state, Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = label },
                 textStyle = ST.step, cursorBrush = SolidColor(M.orange), lineLimits = TextFieldLineLimits.SingleLine,
                 inputTransformation = InputTransformation { if (length > Shortcut.MAX_TITLE) revertAllChanges() },
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),

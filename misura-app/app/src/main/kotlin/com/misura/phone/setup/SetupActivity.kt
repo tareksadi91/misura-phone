@@ -180,6 +180,8 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                             }))
                     }
                 }
+                // Home widgets (18 Dec): every widget with an on/off switch (off = kept, never shows) and Remove, so nothing is lost by accident.
+                WidgetsGroup(activity) { m -> message = m }
                 // A phone whose side key Misura has seen (the Essential Key on Nothing phones): hold talks, a double press runs one kept shortcut.
                 if (com.misura.phone.hidden.SideKey.seen) {
                     val kept = remember { runCatching { com.misura.phone.MisuraGraph.shortcuts.all() }.getOrDefault(emptyList()) }
@@ -348,6 +350,31 @@ private fun SwitchRow(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
         Switch(on, onCheckedChange = null, colors = SwitchDefaults.colors(checkedThumbColor = M.ink, checkedTrackColor = M.orange,
             uncheckedThumbColor = M.text2, uncheckedTrackColor = M.sunk))
     })
+}
+
+/** Settings → Widgets: next-up (its switch only) and each habit (switch, and Remove from the "Remove a widget" menu, as "Block an app"). */
+@Composable
+private fun WidgetsGroup(activity: ComponentActivity, onMessage: (String) -> Unit) {
+    val w = com.misura.phone.MisuraGraph.widgets
+    val nextUp = remember { com.misura.phone.nextup.NextUpHidden(activity) }
+    var nextUpOn by remember { mutableStateOf(nextUp.on) }
+    val tick by w.store.changes.collectAsState()
+    val habits by produceState(emptyList<com.misura.core.widget.HabitRecord>(), tick) { value = runCatching { w.store.all() }.getOrDefault(value) }
+    val scope = rememberCoroutineScope()
+    fun save(block: suspend () -> Unit) = scope.launch { if (runCatching { block() }.isFailure) onMessage("Could not save the widget.") }
+    Group("Widgets") {
+        SwitchRow("Next up", nextUpOn) { on -> nextUp.on = on; nextUpOn = on }
+        habits.forEach { h -> SwitchRow(h.spec.title, h.enabled) { on -> save { w.store.update(h.id) { it.copy(enabled = on) } } } }
+        if (habits.isNotEmpty()) {
+            var removeOpen by remember { mutableStateOf(false) }
+            Box {
+                SRow("Remove a widget", value = "choose", chevron = true, onClick = { removeOpen = true })
+                DropdownMenu(removeOpen, onDismissRequest = { removeOpen = false }) {
+                    habits.forEach { h -> DropdownMenuItem(text = { Text(h.spec.title) }, onClick = { removeOpen = false; save { w.remove(h.id) } }) }
+                }
+            }
+        }
+    }
 }
 
 /** "About you" (the briefing Misura reads on every call) and the facts it learned (read-only here: swipe to forget, correct by talking). */

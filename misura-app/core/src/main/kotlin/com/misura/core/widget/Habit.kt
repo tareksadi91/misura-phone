@@ -23,9 +23,18 @@ import java.time.format.DateTimeParseException
 /** When the habit shows, as local "HH:mm" inside the 04:00 accounting day; `until = "04:00"` is the next day's 04:00 (all day). */
 @Serializable data class HabitWindow(val from: String, val until: String)
 
-@Serializable data class MediaRule(val minutes: Int)
-/** Exactly one of [media] (audio from the habit's app played N minutes today) or [tap] = true (the owner marks it). */
-@Serializable data class DoneRule(val media: MediaRule? = null, val tap: Boolean = false)
+/**
+ * Exactly one of [finish] = true (a session of the habit's app was played to the end today: one item's playing time today reached 90 % of
+ * its length) or [tap] = true (the owner marks it). [legacyMedia] only reads descriptions from before 18 Dec ("media": {"minutes": N}):
+ * [migrated] turns them into [finish]; no minutes rule remains.
+ */
+@Serializable data class DoneRule(val finish: Boolean = false, val tap: Boolean = false,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class) @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    @SerialName("media") val legacyMedia: kotlinx.serialization.json.JsonElement? = null)
+
+/** A description from before the finish rule, read as today's: a minutes rule becomes [DoneRule.finish]. */
+fun HabitSpec.migrated(): HabitSpec =
+    if (done.legacyMedia == null) this else copy(done = DoneRule(finish = done.finish || done.legacyMedia !is kotlinx.serialization.json.JsonNull, tap = done.tap))
 
 /**
  * A habit widget's rules (spec §6): what the model (Phase 2) or the developer (Phase 1, debug loader) writes. Never holds state:
@@ -44,8 +53,6 @@ private val json = Json { ignoreUnknownKeys = false; encodeDefaults = true }
 fun parseHabit(text: String): HabitSpec = json.decodeFromString(HabitSpec.serializer(), text)
 fun HabitSpec.encode(): String = json.encodeToString(HabitSpec.serializer(), this)
 
-const val MIN_MINUTES = 1
-const val MAX_MINUTES = 180
 private const val DAY_MIN = 24 * 60
 /** The accounting day starts at 04:00 local for every habit, so a session after midnight counts for the evening before. */
 private val DAY_START: LocalTime = LocalTime.of(4, 0)
@@ -71,8 +78,8 @@ fun HabitSpec.refusal(installed: (String) -> Boolean): String? {
     val pkg = app ?: return "the target must be an app or a link inside one"
     if (!installed(pkg)) return "$pkg is not installed"
     (target as? Target.Link)?.let { if (it.template.uri(it.param) == null) return "the link is not valid for ${it.template}" }
-    if ((done.media != null) == done.tap) return "done must be exactly one of media {minutes} or tap: true"
-    done.media?.let { if (it.minutes !in MIN_MINUTES..MAX_MINUTES) return "minutes must be $MIN_MINUTES to $MAX_MINUTES" }
+    val d = migrated().done
+    if (d.finish == d.tap) return "done must be exactly one of finish: true (a session played to the end) or tap: true"
     if (offsets() == null) return "the window must be from and until as HH:mm, until after from (04:00 = the end of the day)"
     return null
 }
@@ -92,8 +99,7 @@ fun HabitSpec.window(day: LocalDate, zone: ZoneId): Span {
     return Span(startOf(day, zone, f), startOf(day, zone, u))
 }
 
-fun HabitSpec.isDone(playedMs: Long, marked: Boolean): Boolean =
-    marked || done.media?.let { playedMs >= it.minutes * 60_000L } == true
+fun HabitSpec.isDone(evidence: Evidence, marked: Boolean): Boolean = marked || (done.finish && evidence.finished)
 
 /** Inside today's window, and either not done yet or set to show a tick until the window ends. */
 fun HabitSpec.shows(now: Long, zone: ZoneId, done: Boolean): Boolean =
@@ -128,38 +134,84 @@ fun week(doneDays: Set<LocalDate>, today: LocalDate, firstDay: DayOfWeek, since:
 /** The done line's parts: the local time already formatted by the app (locale), and minutes when there were any. */
 data class DoneLine(val time: String, val minutes: Int?)
 
-/** The tile's one line, generated from the rule: done → when and how long; large → the week; else what today asks. */
-fun HabitSpec.line(size: Size, done: DoneLine?, week: Week?): String = when {
-    done != null -> "Done today at ${done.time}" + (done.minutes?.let { " · $it min" } ?: "")
-    // Short enough to sit beside Play on a narrow tile at large text (phone round, 18 Dec).
-    // No day to count yet (its first day): the day's own line, never "0 of 0".
+/** Text for a playing item with no length: it can't tick by itself (Mark done still works). */
+const val NO_AUTO_TICK = "Can't tick this one by itself"
+
+/**
+ * The tile's one line, generated from the rule, short enough to sit beside Play on a narrow tile: done → when and how long; large → the
+ * week (once there is a day to count); a finish habit → "Today's session" before any play, then "N of M min" (played today of the current
+ * or last item's length), or [NO_AUTO_TICK] for an item without a length; a tap habit → "Today".
+ */
+fun HabitSpec.line(size: Size, done: DoneLine?, week: Week?, evidence: Evidence? = null): String = when {
+    done != null -> "Done at ${done.time}" + (done.minutes?.let { " · $it min" } ?: "")
     size == Size.LARGE && week != null && week.of > 0 -> "${week.done} of ${week.of} days"
-    this.done.media != null -> "${this.done.media.minutes} min today"
+    this.done.finish && evidence?.played == true -> evidence.durationMs?.let { d -> "${evidence.playedMs / 60_000L} of ${(d + 59_999L) / 60_000L} min" } ?: NO_AUTO_TICK
+    this.done.finish -> "Today's session"
     else -> "Today"
 }
 
-/**
- * Listened time for one app (spec §4): callbacks only report state changes, so a playing interval starts at [since] and is closed by the
- * next change; an open interval is counted up to "now" when read. Time is kept per accounting day (ISO date → ms), split at 04:00.
- */
-@Serializable data class MediaTally(val days: Map<String, Long> = emptyMap(), val since: Long? = null) {
-    fun playing(at: Long): MediaTally = if (since != null) this else copy(since = at)
-    fun stopped(at: Long, zone: ZoneId): MediaTally = since?.let { MediaTally(add(days, it, at, zone), null) } ?: this
-    fun playedOn(day: LocalDate, now: Long, zone: ZoneId): Long =
-        (since?.let { add(days, it, now, zone) } ?: days)[day.toString()] ?: 0L
-    /** Keeps the last seven accounting days (the large tile's week needs no more). */
-    fun pruned(today: LocalDate): MediaTally = copy(days = days.filterKeys { runCatching { LocalDate.parse(it) }.getOrNull()?.let { d -> d > today.minusDays(7) } == true })
+/** What today's playback of one app says: finished (when, and that item's minutes), else the current or last item's progress. */
+data class Evidence(val finishedAt: Long? = null, val finishedMs: Long = 0, val playedMs: Long = 0, val durationMs: Long? = null, val played: Boolean = false) {
+    val finished: Boolean get() = finishedAt != null
 }
 
-/** Adds the playing interval [from, to) to [days], split at each 04:00. */
-private fun add(days: Map<String, Long>, from: Long, to: Long, zone: ZoneId): Map<String, Long> {
-    val out = days.toMutableMap()
+/** An item counts as finished once its playing time in one accounting day reaches this share of its length. */
+const val FINISH_SHARE = 0.9
+
+/**
+ * Played time per item of one app (spec §4, 18 Dec: "finished a session"). Items are keyed by a hash the app side makes (the media id, else
+ * title + length; never a title itself). Callbacks report changes only: an interval opens on PLAYING for the [current] item at [since] and
+ * closes at the next change, also when the item changes while playing (the time is split between them); an open interval is counted up to
+ * "now" when read. Time is per accounting day (split at 04:00); the moment an item's day reaches [FINISH_SHARE] of its length is kept with
+ * it, so a finish stays even after the next item starts. Seeking adds nothing: only time spent playing counts.
+ */
+@Serializable data class ItemTally(val items: Map<String, Item> = emptyMap(), val current: String? = null, val since: Long? = null) {
+    @Serializable data class Item(val durationMs: Long? = null, val days: Map<String, Long> = emptyMap(), val finishedAt: Map<String, Long> = emptyMap(), val lastAt: Long = 0)
+
+    fun playing(item: String, durationMs: Long?, at: Long, zone: ZoneId): ItemTally {
+        if (since != null && current == item) return durationMs?.let { d -> copy(items = items + (item to items.getValue(item).copy(durationMs = d))) } ?: this
+        val closed = stopped(at, zone)
+        val it = (closed.items[item] ?: Item()).let { i -> i.copy(durationMs = durationMs ?: i.durationMs, lastAt = at) }
+        return closed.copy(items = closed.items + (item to it), current = item, since = at)
+    }
+
+    fun stopped(at: Long, zone: ZoneId): ItemTally {
+        val c = current; val s = since
+        if (c == null || s == null) return copy(current = null, since = null)
+        return ItemTally(items + (c to add(items[c] ?: Item(), s, at, zone)), null, null)
+    }
+
+    fun today(day: LocalDate, now: Long, zone: ZoneId): Evidence {
+        val view = if (since != null) stopped(now, zone).items else items
+        val key = day.toString()
+        view.values.mapNotNull { i -> i.finishedAt[key]?.let { at -> Evidence(at, i.days[key] ?: 0L) } }.minByOrNull { it.finishedAt!! }?.let { return it }
+        val last = view.values.filter { (it.days[key] ?: 0L) > 0L }.maxByOrNull { it.lastAt } ?: return Evidence()
+        return Evidence(playedMs = last.days[key] ?: 0L, durationMs = last.durationMs, played = true)
+    }
+
+    /** Keeps the last seven accounting days; items with nothing left go (the open one stays). */
+    fun pruned(today: LocalDate): ItemTally {
+        fun recent(k: String) = runCatching { LocalDate.parse(k) }.getOrNull()?.let { d -> d > today.minusDays(7) } == true
+        val kept = items.mapValues { (_, i) -> i.copy(days = i.days.filterKeys(::recent), finishedAt = i.finishedAt.filterKeys(::recent)) }
+            .filter { (k, i) -> i.days.isNotEmpty() || k == current }
+        return copy(items = kept)
+    }
+}
+
+/** Adds the playing interval [from, to) to [item], split at each 04:00, noting when a day's time first reached the finish share. */
+private fun add(item: ItemTally.Item, from: Long, to: Long, zone: ZoneId): ItemTally.Item {
+    val days = item.days.toMutableMap(); val finished = item.finishedAt.toMutableMap()
     var t = from
     while (t < to) {
-        val day = accountingDay(t, zone)
-        val end = minOf(to, startOf(day.plusDays(1), zone))
-        out[day.toString()] = (out[day.toString()] ?: 0L) + (end - t)
+        val day = accountingDay(t, zone).toString()
+        val end = minOf(to, startOf(accountingDay(t, zone).plusDays(1), zone))
+        val before = days[day] ?: 0L
+        days[day] = before + (end - t)
+        item.durationMs?.let { d ->
+            val need = (d * FINISH_SHARE).toLong()
+            if (day !in finished && before < need && before + (end - t) >= need) finished[day] = t + (need - before)
+        }
         t = end
     }
-    return out
+    return item.copy(days = days, finishedAt = finished, lastAt = maxOf(item.lastAt, to))
 }

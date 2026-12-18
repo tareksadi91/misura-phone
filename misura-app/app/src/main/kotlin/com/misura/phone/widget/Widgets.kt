@@ -4,14 +4,15 @@ import com.misura.core.widget.HabitRecord
 import com.misura.core.widget.HabitToday
 import com.misura.core.widget.app
 import com.misura.core.widget.refusal
+import com.misura.core.widget.migrated
 import com.misura.core.widget.today
 import com.misura.core.widget.withEvidence
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.time.ZoneId
 
-/** A habit as Home shows it now: the kept record, how it stands today, and today's listened time. */
-data class HabitNow(val record: HabitRecord, val today: HabitToday, val playedMs: Long)
+/** A habit as Home shows it now: the kept record, how it stands today, and what today's playback says. */
+data class HabitNow(val record: HabitRecord, val today: HabitToday, val evidence: com.misura.core.widget.Evidence)
 
 /**
  * Home's habit widgets: the store, the listened time and the covers in one place. [current] is the one read: it records today's done once
@@ -29,7 +30,7 @@ class Widgets(val store: RoomWidgetStore, val tallies: MediaTallies, val art: Co
 
     private fun rewatch(all: List<HabitRecord>) {
         keptApps = all.mapNotNull { it.spec.app }.toSet()
-        val apps = all.filter { it.enabled && it.spec.done.media != null }.mapNotNull { it.spec.app }.toSet()
+        val apps = all.filter { it.enabled && it.spec.done.finish }.mapNotNull { it.spec.app }.toSet()
         if (apps != watching) { watching = apps; watcher?.refresh() }
     }
 
@@ -47,7 +48,8 @@ class Widgets(val store: RoomWidgetStore, val tallies: MediaTallies, val art: Co
      */
     suspend fun keep(spec: com.misura.core.widget.HabitSpec, id: String, now: Long, installed: (String) -> Boolean): String? {
         spec.refusal(installed)?.let { return it }
-        if (store.all().any { it.id == id }) store.update(id) { it.copy(spec = spec) } else store.put(HabitRecord(id, spec, createdAt = now))
+        val kept = spec.migrated()
+        if (store.all().any { it.id == id }) store.update(id) { it.copy(spec = kept) } else store.put(HabitRecord(id, kept, createdAt = now))
         return null
     }
 
@@ -63,16 +65,16 @@ class Widgets(val store: RoomWidgetStore, val tallies: MediaTallies, val art: Co
         val all = store.all()
         rewatch(all) // the first read after start; later changes arrive through the store
         return all.map { r ->
-            val played = r.spec.app?.takeIf { r.spec.done.media != null }?.let { tallies.playedToday(it, now, zone) } ?: 0L
-            val kept = r.withEvidence(played, now, zone)
-            if (kept != r) store.update(r.id) { it.withEvidence(played, now, zone) }
-            HabitNow(kept, kept.today(played, now, zone), played)
+            val evidence = r.spec.app?.takeIf { r.spec.done.finish }?.let { tallies.evidence(it, now, zone) } ?: com.misura.core.widget.Evidence()
+            val kept = r.withEvidence(evidence, now, zone)
+            if (kept != r) store.update(r.id) { it.withEvidence(evidence, now, zone) }
+            HabitNow(kept, kept.today(evidence, now, zone), evidence)
         }
     }
 }
 
-/** Minutes listened today, for a mark made by hand on a media habit; null for a tap habit. */
-val HabitNow.minutes: Int? get() = if (record.spec.done.media != null) (playedMs / 60_000L).toInt() else null
+/** Minutes played today of the current or last item, for a mark made by hand on a finish habit; null for a tap habit or before any play. */
+val HabitNow.minutes: Int? get() = if (record.spec.done.finish && evidence.played) (evidence.playedMs / 60_000L).toInt() else null
 
 /** What Home can do to a habit: open its target, hide it until its next window, rename, change size, mark done, remove. */
 class HabitActions(

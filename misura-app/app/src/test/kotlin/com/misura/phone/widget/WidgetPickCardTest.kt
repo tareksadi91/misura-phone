@@ -10,7 +10,6 @@ import com.misura.core.shortcut.Target
 import com.misura.core.widget.DoneRule
 import com.misura.core.widget.HabitSpec
 import com.misura.core.widget.HabitWindow
-import com.misura.core.widget.MediaRule
 import com.misura.core.widget.Size
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -23,7 +22,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35], application = Application::class, qualifiers = "w411dp-h891dp")
 class WidgetPickCardTest {
     @get:org.junit.Rule val rule = androidx.compose.ui.test.junit4.createComposeRule()
-    private val spec = HabitSpec(title = "Daily practice", target = Target.App("com.example.audio"), window = HabitWindow("04:00", "04:00"), done = DoneRule(media = MediaRule(10)))
+    private val spec = HabitSpec(title = "Daily practice", target = Target.App("com.example.audio"), window = HabitWindow("04:00", "04:00"), done = DoneRule(finish = true))
 
     @Test fun opensOnTheSuggestedSizeAndAddsTheOneInFront() {
         var added: Size? = null

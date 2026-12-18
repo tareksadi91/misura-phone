@@ -11,7 +11,7 @@ class WidgetGateTest {
     private var now = 0L
     private val gate = WidgetGate({ now })
     private val kept = mutableListOf<HabitSpec>()
-    private val spec = HabitSpec(title = "Daily practice", target = Target.App("com.example.audio"), window = HabitWindow("04:00", "12:00"), done = DoneRule(media = MediaRule(10)))
+    private val spec = HabitSpec(title = "Daily practice", target = Target.App("com.example.audio"), window = HabitWindow("04:00", "12:00"), done = DoneRule(finish = true))
     private fun offer(s: HabitSpec = spec, session: String = "s1") = gate.offer(s, session) { kept += it; "Added ${it.title}, ${it.size.name.lowercase()}" }
 
     @Test fun addKeepsTheShownDescriptionAtTheChosenSize() {

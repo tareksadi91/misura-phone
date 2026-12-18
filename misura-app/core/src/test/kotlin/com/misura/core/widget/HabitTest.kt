@@ -18,15 +18,15 @@ class HabitTest {
     private val zone = ZoneId.of("Europe/Berlin")
     private val app = "com.example.audio"
     private fun at(d: Int, h: Int, m: Int = 0) = ZonedDateTime.of(2026, 12, d, h, m, 0, 0, zone).toInstant().toEpochMilli()
-    private fun spec(from: String = "04:00", until: String = "12:00", done: DoneRule = DoneRule(media = MediaRule(10)), whenDone: WhenDone = WhenDone.TICK) =
+    private fun spec(from: String = "04:00", until: String = "12:00", done: DoneRule = DoneRule(finish = true), whenDone: WhenDone = WhenDone.TICK) =
         HabitSpec(title = "Daily practice", target = Target.App(app), window = HabitWindow(from, until), done = done, whenDone = whenDone)
     private val installed = { p: String -> p == app }
 
     // The description (spec §6)
     @Test fun parsesTheSpecShape() {
         val h = parseHabit("""{ "kind": "habit", "title": "Daily practice", "target": {"type": "app", "pkg": "$app"},
-            "window": { "from": "04:00", "until": "12:00" }, "done": { "media": { "minutes": 10 } }, "whenDone": "tick", "size": "medium" }""")
-        h.title shouldBe "Daily practice"; h.app shouldBe app; h.done.media shouldBe MediaRule(10); h.size shouldBe Size.MEDIUM
+            "window": { "from": "04:00", "until": "12:00" }, "done": { "finish": true }, "whenDone": "tick", "size": "medium" }""")
+        h.title shouldBe "Daily practice"; h.app shouldBe app; h.done.finish shouldBe true; h.size shouldBe Size.MEDIUM
         h.refusal(installed) shouldBe null
         parseHabit("""{ "kind": "habit", "title": "Stretch", "target": {"type": "app", "pkg": "$app"},
             "window": { "from": "18:00", "until": "04:00" }, "done": { "tap": true }, "whenDone": "hide", "size": "small" }""").let {
@@ -37,10 +37,8 @@ class HabitTest {
     @Test fun refusesWithAReason() {
         spec().copy(target = Target.App("not.installed")).refusal(installed)!! shouldContain "installed"
         spec().copy(target = Target.Settings(SettingsPage.WIFI)).refusal(installed)!! shouldContain "app"
-        spec(done = DoneRule(media = MediaRule(0))).refusal(installed)!! shouldContain "1"
-        spec(done = DoneRule(media = MediaRule(181))).refusal(installed)!! shouldContain "180"
         spec(done = DoneRule()).refusal(installed)!! shouldContain "one"
-        spec(done = DoneRule(media = MediaRule(10), tap = true)).refusal(installed)!! shouldContain "one"
+        spec(done = DoneRule(finish = true, tap = true)).refusal(installed)!! shouldContain "one"
         spec(from = "25:00").refusal(installed)!! shouldContain "window"
         spec(from = "10:00", until = "10:00").refusal(installed)!! shouldContain "window"
         spec().copy(title = " ").refusal(installed)!! shouldContain "title"
@@ -82,34 +80,20 @@ class HabitTest {
     }
 
     // Done
-    @Test fun doneByMinutesListenedOrByTheMark() {
-        spec().isDone(playedMs = 9.min, marked = false) shouldBe false
-        spec().isDone(playedMs = 10.min, marked = false) shouldBe true
-        spec().isDone(playedMs = 0, marked = true) shouldBe true
-        spec(done = DoneRule(tap = true)).isDone(playedMs = 60.min, marked = false) shouldBe false
+    @Test fun doneByAFinishedSessionOrByTheMark() {
+        spec().isDone(Evidence(playedMs = 9.min, durationMs = 10.min, played = true), marked = false) shouldBe false
+        spec().isDone(Evidence(finishedAt = 1, finishedMs = 9.min), marked = false) shouldBe true
+        spec().isDone(Evidence(), marked = true) shouldBe true
+        spec(done = DoneRule(tap = true)).isDone(Evidence(finishedAt = 1), marked = false) shouldBe false
     }
 
-    // Media minutes: playing intervals from state changes
-    @Test fun minutesSumAcrossPausesAndSessions() {
-        val t = MediaTally().playing(at(18, 7)).stopped(at(18, 7, 4), zone).playing(at(18, 7, 10)).playing(at(18, 7, 12)).stopped(at(18, 7, 16), zone)
-        t.playedOn(LocalDate.of(2026, 12, 18), at(18, 8), zone) shouldBe 10.min
-    }
-
-    @Test fun anOpenIntervalCountsAtRefresh() {
-        val t = MediaTally().playing(at(18, 7))
-        t.playedOn(LocalDate.of(2026, 12, 18), at(18, 7, 11), zone) shouldBe 11.min
-        t.stopped(at(18, 7, 30), zone).stopped(at(18, 9), zone).playedOn(LocalDate.of(2026, 12, 18), at(18, 10), zone) shouldBe 30.min
-    }
-
-    @Test fun anIntervalAcrossFourSplitsBetweenDays() {
-        val t = MediaTally().playing(at(18, 3, 50)).stopped(at(18, 4, 20), zone)
-        t.playedOn(LocalDate.of(2026, 12, 17), at(18, 5), zone) shouldBe 10.min
-        t.playedOn(LocalDate.of(2026, 12, 18), at(18, 5), zone) shouldBe 20.min
-    }
-
-    @Test fun tallyKeepsAWeekOnly() {
-        val t = MediaTally(days = mapOf("2026-12-01" to 5.min, "2026-12-17" to 3.min)).pruned(LocalDate.of(2026, 12, 18))
-        t.days.keys shouldBe setOf("2026-12-17")
+    // A description from before 18 Dec: the minutes rule becomes "finished a session"
+    @Test fun aMinutesDescriptionMigratesToFinish() {
+        val old = parseHabit("""{ "kind": "habit", "title": "Daily practice", "target": {"type": "app", "pkg": "$app"},
+            "window": { "from": "04:00", "until": "12:00" }, "done": { "media": { "minutes": 10 } }, "whenDone": "tick", "size": "medium" }""")
+        old.refusal(installed) shouldBe null
+        old.migrated().done shouldBe DoneRule(finish = true)
+        parseHabit(old.migrated().encode()).migrated() shouldBe old.migrated()
     }
 
     // The large tile's week
@@ -124,10 +108,12 @@ class HabitTest {
 
     // The one line, generated from the rule
     @Test fun lineFromTheRule() {
-        spec().line(Size.MEDIUM, done = null, week = null) shouldBe "10 min today"
+        spec().line(Size.MEDIUM, done = null, week = null) shouldBe "Today's session"
+        spec().line(Size.MEDIUM, done = null, week = null, evidence = Evidence(playedMs = 12.min + 30_000, durationMs = 20.min - 10_000, played = true)) shouldBe "12 of 20 min"
+        spec().line(Size.MEDIUM, done = null, week = null, evidence = Evidence(playedMs = 3.min, durationMs = null, played = true)) shouldBe NO_AUTO_TICK
         spec(done = DoneRule(tap = true)).line(Size.MEDIUM, done = null, week = null) shouldBe "Today"
         spec().line(Size.LARGE, done = null, week = Week(emptyList(), 3, 4)) shouldBe "3 of 4 days"
-        spec().line(Size.MEDIUM, done = DoneLine("7:40", 12), week = null) shouldBe "Done today at 7:40 · 12 min"
-        spec().line(Size.LARGE, done = DoneLine("7:40", null), week = Week(emptyList(), 4, 5)) shouldBe "Done today at 7:40"
+        spec().line(Size.MEDIUM, done = DoneLine("7:40", 12), week = null) shouldBe "Done at 7:40 · 12 min"
+        spec().line(Size.LARGE, done = DoneLine("7:40", null), week = Week(emptyList(), 4, 5)) shouldBe "Done at 7:40"
     }
 }

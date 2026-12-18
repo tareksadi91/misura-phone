@@ -17,9 +17,9 @@ private const val KEEP_DONE = 14
 /** The habit right now: done today (and the mark that says when), whether it shows, and its urgency. */
 data class HabitToday(val done: Boolean, val mark: DoneMark?, val shows: Boolean, val urgency: Long)
 
-fun HabitRecord.today(playedMs: Long, now: Long, zone: ZoneId): HabitToday {
+fun HabitRecord.today(evidence: Evidence, now: Long, zone: ZoneId): HabitToday {
     val mark = done.lastOrNull { it.day == accountingDay(now, zone).toString() }
-    val isDone = spec.isDone(playedMs, mark != null)
+    val isDone = spec.isDone(evidence, mark != null)
     return HabitToday(isDone, mark, enabled && now >= hiddenUntil && spec.shows(now, zone, isDone), spec.urgency(now, zone))
 }
 
@@ -29,10 +29,10 @@ fun HabitRecord.markDone(at: Long, zone: ZoneId, minutes: Int? = null): HabitRec
     return copy(done = (done.filter { it.day != day } + DoneMark(day, at, minutes)).takeLast(KEEP_DONE))
 }
 
-/** Records today's done once the listened time reaches the rule (at the moment Misura sees it); unchanged otherwise. */
-fun HabitRecord.withEvidence(playedMs: Long, now: Long, zone: ZoneId): HabitRecord {
-    val t = today(playedMs, now, zone)
-    return if (t.mark == null && spec.isDone(playedMs, false)) markDone(now, zone, (playedMs / 60_000L).toInt()) else this
+/** Records today's done once a session was finished: at the moment it reached the finish share, with that item's minutes; unchanged otherwise. */
+fun HabitRecord.withEvidence(evidence: Evidence, now: Long, zone: ZoneId): HabitRecord {
+    val t = today(evidence, now, zone)
+    return if (t.mark == null && spec.isDone(evidence, false)) markDone(evidence.finishedAt!!, zone, ((evidence.finishedMs + 30_000L) / 60_000L).toInt()) else this
 }
 
 /** Swiped away: hidden until its next window. */
@@ -43,4 +43,5 @@ fun HabitRecord.week(now: Long, zone: ZoneId, firstDay: DayOfWeek): Week =
     week(done.mapNotNull { runCatching { LocalDate.parse(it.day) }.getOrNull() }.toSet(), accountingDay(now, zone), firstDay, accountingDay(createdAt, zone))
 
 /** The tile's line at its chosen size, today. */
-fun HabitRecord.line(now: Long, zone: ZoneId, firstDay: DayOfWeek, done: DoneLine?): String = spec.line(spec.size, done, week(now, zone, firstDay))
+fun HabitRecord.line(now: Long, zone: ZoneId, firstDay: DayOfWeek, done: DoneLine?, evidence: Evidence? = null): String =
+    spec.line(spec.size, done, week(now, zone, firstDay), evidence)

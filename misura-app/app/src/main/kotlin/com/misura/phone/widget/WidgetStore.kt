@@ -1,6 +1,7 @@
 package com.misura.phone.widget
 
 import com.misura.core.widget.HabitRecord
+import com.misura.core.widget.migrated
 import com.misura.phone.store.MisuraDb
 import com.misura.phone.store.StorageCipher
 import com.misura.phone.store.StorageUnavailableException
@@ -26,7 +27,9 @@ class RoomWidgetStore(db: MisuraDb, private val cipher: StorageCipher = StorageC
     @Volatile var committed: (suspend () -> Unit)? = null
 
     suspend fun all(): List<HabitRecord> = withContext(Dispatchers.IO) {
+        // A description from before the finish rule reads as today's (migrated: minutes → finish); it is written so on its next change.
         dao.widgets().mapNotNull { r -> cipher.decrypt(r.json)?.let { runCatching { codec.decodeFromString(HabitRecord.serializer(), it) }.getOrNull() } }
+            .map { it.copy(spec = it.spec.migrated()) }
             .sortedBy { it.createdAt }
     }
 
@@ -37,7 +40,7 @@ class RoomWidgetStore(db: MisuraDb, private val cipher: StorageCipher = StorageC
     suspend fun update(id: String, f: (HabitRecord) -> HabitRecord) = write {
         val old = dao.widget(id)?.json ?: return@write false
         val plain = cipher.decrypt(old) ?: throw StorageUnavailableException()
-        val r = codec.decodeFromString(HabitRecord.serializer(), plain)
+        val r = codec.decodeFromString(HabitRecord.serializer(), plain).let { it.copy(spec = it.spec.migrated()) }
         val next = f(r)
         if (next != r) dao.upsertWidget(WidgetRow(id, seal(next)))
         next != r

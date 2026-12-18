@@ -45,13 +45,13 @@ One pure allocator decides Home's room, from measured heights **and** the six-li
 
 The phone already reports what plays: an audio app's media session (title, how far in, playing or paused), which Misura can read through the notification access it already has (`MediaSessionManager.getActiveSessions` with the listener component). Rules, per kind of evidence, never per app:
 
-- **Listened** (`media`): audio from the habit's app played for at least N minutes today (elapsed time while any session of that app is in the playing state, summed across pauses and sessions). v1. No end-of-item rule (Astra: seeking to the end, resuming yesterday's recording or a short unrelated clip would tick it falsely).
+- **Finished a session** (`finish`, owner decision 18 Dec after the phone run and an Astra check; replaces the minutes rule, whose length did not fit sessions of varying length): one item of the habit's app was played to the end today, i.e. that item's playing time in today's accounting day reached 90 % of its length. Items are told apart per app by a hash of the media id, else of (title, length); hashes only, in the sealed store. Only time spent playing counts: seeking to the end adds nothing; half yesterday and half today is not a finish; switching items while playing splits the time between them; a finish stays when the next item starts. An item without a length can't tick by itself (the tile says so; Mark done works). Not refused at creation for missing metadata (an idle app may have no session to look at).
 - **Tapped** (`tap`): the owner ticks it on the tile (long-press menu "Mark done"). v1, the fallback for anything the phone can't see.
 - Later, only when a real habit needs it: app open for N minutes (needs usage access), a notification from the app with given words.
 
-Counting: callbacks report state changes only, never periodically, so the counter stores when a playing interval began and closes it at the next state change; an open interval is evaluated on Home's refresh and on state changes (no polling service). Initial state is read when the listener connects. Kept per app per **accounting day** in app-private storage (never media titles). The accounting day is one fixed boundary for all habits, 04:00 local, so a session after midnight counts for the evening before; a habit's window is separate (when it shows), and "all day" means 04:00–04:00.
+Counting: callbacks report changes only, never periodically, so the counter stores which item began playing and when, and closes the interval at the next change (a pause, a stop, or another item); an open interval is evaluated on Home's refresh and on changes (no polling service). Initial state is read when the listener connects. Kept per app per item per **accounting day** in app-private storage (item hashes, never media titles). The accounting day is one fixed boundary for all habits, 04:00 local, so a session after midnight counts for the evening before; a habit's window is separate (when it shows), and "all day" means 04:00–04:00.
 
-Accepted limits (v1): **playback proves playback, not the habit** (any audio from that app counts; Mark done and swipe stay). An app that doesn't publish a media session can't be "listened"; use tap. Verified on the owner's phone 18 Dec: the meditation app publishes a session with title, position and playing/paused state. Audio left playing in a pocket counts. If Misura's listener is disconnected (after an update), time is counted from when it reconnects.
+Accepted limits (v1): **playback proves playback, not the habit** (a short clip from the same app played to its end ticks it; Mark done and swipe stay). Replaying half of an item twice in one day also ticks it. An app that doesn't publish a media session, or an item without a length, can't tick by itself; use tap or Mark done. Audio left playing in a pocket counts. If Misura's listener is disconnected (after an update), time is counted from when it reconnects. Descriptions written with the old minutes rule are read as `finish`.
 
 ## 5. Gestures and Settings
 
@@ -70,11 +70,11 @@ The description (both phases):
 
 ```json
 { "kind": "habit", "title": "Daily meditation", "target": <a shortcut Target: the app, or a link inside it>,
-  "window": { "from": "04:00", "until": "12:00" }, "done": { "media": { "minutes": 10 } },
+  "window": { "from": "04:00", "until": "12:00" }, "done": { "finish": true },
   "whenDone": "tick", "size": "medium" }
 ```
 
-`target` reuses the existing shortcut `Target`; the app is derived from it (one app identity). `done` is exactly one of `media {minutes}` or `"tap": true` (18 Dec review: a boolean, not an empty object, so the model's schema can state it). `whenDone` is `tick` or `hide`. `window.until` may be `"04:00"` of the next day (all day). Validation: an installed app, minutes 1–180; anything else is refused with a reason (Phase 2: the model hears it and asks again). Stable id, on/off, hidden-until, done history and the week's dots live in storage, never in the model-written description.
+`target` reuses the existing shortcut `Target`; the app is derived from it (one app identity). `done` is exactly one of `"finish": true` (a session played to the end) or `"tap": true` (18 Dec review: a boolean, not an empty object, so the model's schema can state it). `whenDone` is `tick` or `hide`. `window.until` may be `"04:00"` of the next day (all day). Validation: an installed app, minutes 1–180; anything else is refused with a reason (Phase 2: the model hears it and asks again). Stable id, on/off, hidden-until, done history and the week's dots live in storage, never in the model-written description.
 
 ## 7. Structure
 

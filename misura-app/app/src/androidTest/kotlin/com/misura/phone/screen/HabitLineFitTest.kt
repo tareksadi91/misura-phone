@@ -11,7 +11,6 @@ import com.misura.core.shortcut.Target
 import com.misura.core.widget.DoneRule
 import com.misura.core.widget.HabitSpec
 import com.misura.core.widget.HabitWindow
-import com.misura.core.widget.MediaRule
 import com.misura.core.widget.Size
 import com.misura.core.widget.Week
 import com.misura.core.widget.line
@@ -23,11 +22,12 @@ import org.junit.Test
 /** Real text measurement (Robolectric has none). Phone round (task 71): the tile's one line fits beside Play on a narrow tile (310 dp: a pick card page on a 411 dp phone, previews scaled only in drawing), both tile sizes, both looks. */
 class HabitLineFitTest {
     @get:org.junit.Rule val rule = androidx.compose.ui.test.junit4.createAndroidComposeRule<androidx.activity.ComponentActivity>()
-    private val spec = HabitSpec(title = "Daily meditation", target = Target.App("com.example.audio"), window = HabitWindow("04:00", "04:00"), done = DoneRule(media = MediaRule(10)))
+    private val spec = HabitSpec(title = "Daily meditation", target = Target.App("com.example.audio"), window = HabitWindow("04:00", "04:00"), done = DoneRule(finish = true))
 
     private fun fits(size: Size) {
         val week = Week(List(7) { com.misura.core.widget.Dot.EMPTY }, 3, 4)
-        val face = HabitFace(spec.title, "Audio", spec.line(size, null, week), false, week, List(7) { "M" }, null, null)
+        val face = HabitFace(spec.title, "Audio", spec.line(size, null, week.copy(of = if (size == Size.LARGE) 4 else 0),
+            com.misura.core.widget.Evidence(playedMs = 12 * 60_000L, durationMs = 20 * 60_000L, played = true)), false, week, List(7) { "M" }, null, null)
         rule.setContent { com.misura.phone.cards.MisuraSurface { 
             // The phone's default text size.
             androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides

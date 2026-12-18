@@ -42,7 +42,6 @@ import com.misura.core.widget.DoneRule
 import com.misura.core.widget.HabitRecord
 import com.misura.core.widget.HabitSpec
 import com.misura.core.widget.HabitWindow
-import com.misura.core.widget.MediaRule
 import com.misura.core.widget.Size
 import com.misura.core.widget.nextWindowStart
 import com.misura.phone.HomeScreen
@@ -86,7 +85,7 @@ class HomeHabitTest {
     private val zone = ZoneId.systemDefault()
     private val pkg get() = ctx.packageName
     private fun spec(size: Size = Size.MEDIUM) = HabitSpec(title = "Daily practice", target = Target.App(pkg), window = HabitWindow("04:00", "04:00"),
-        done = DoneRule(media = MediaRule(10)), size = size)
+        done = DoneRule(finish = true), size = size)
 
     @Before fun open() {
         for (p in listOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)) inst.uiAutomation.grantRuntimePermission(ctx.packageName, p)
@@ -150,19 +149,19 @@ class HomeHabitTest {
         keep(); home()
         waitFor(tile)
         rule.onNodeWithText("Daily practice").assertExists()
-        rule.onNodeWithText("10 min today").assertExists()
+        rule.onNodeWithText("Today's session").assertExists()
         rule.onNodeWithText(HABIT_PLAY).performClick(); settle()
         opened.toList() shouldBe listOf<Target>(Target.App(pkg))
     }
 
-    @Test fun listenedMinutesTickItWithoutATap() {
+    @Test fun aFinishedSessionTicksItWithoutATap() {
         keep(); home()
         waitFor(tile)
         val now = System.currentTimeMillis()
-        widgets.tallies.update(pkg) { it.playing(now - 12 * 60_000).stopped(now, zone) }
+        widgets.tallies.update(pkg) { it.playing("session", 12 * 60_000L, now - 12 * 60_000, zone).stopped(now, zone) } // a 12-minute session played through
         widgets.evidenceChanged()
         waitFor(hasTestTag("habit-done"))
-        waitFor(hasText("Done today at", substring = true))
+        waitFor(hasText("Done at", substring = true))
         count(hasText(HABIT_PLAY)) shouldBe 0
         runBlocking { widgets.store.all() }.single().done.single().minutes shouldBe 12
     }

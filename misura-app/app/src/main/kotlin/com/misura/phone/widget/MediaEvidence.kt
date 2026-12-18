@@ -11,7 +11,8 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
-import com.misura.core.widget.MediaTally
+import com.misura.core.widget.Evidence
+import com.misura.core.widget.ItemTally
 import com.misura.core.widget.accountingDay
 import androidx.core.graphics.drawable.toBitmap
 import com.misura.phone.store.StorageCipher
@@ -25,27 +26,32 @@ import java.time.ZoneId
 private val tallyJson = Json { ignoreUnknownKeys = true }
 
 /**
- * Listened time per app (spec §4). Only closed time is kept: every app's days in one sealed preference value (fail closed; no package name
- * in a plain key, never a title). An open playing interval lives in this object's memory only, so a process death mid-playback loses that
- * interval instead of counting up to whenever Misura runs again (review round 1); the watcher starts a new one when it sees playback.
+ * Played time per item per app (spec §4, finish rule 18 Dec). Only closed time is kept: every app's items in one sealed preference value
+ * (fail closed; no package name in a plain key; items only as hashes, never a title). The open playing interval (which item, since when)
+ * lives in this object's memory only, so a process death mid-playback loses that interval instead of counting up to whenever Misura runs
+ * again (review round 1); the watcher starts a new one when it sees playback.
  */
 class MediaTallies(ctx: Context, private val cipher: StorageCipher = StorageCipher.shared) {
     private val prefs = ctx.applicationContext.getSharedPreferences("media-tally", Context.MODE_PRIVATE)
-    private val live = HashMap<String, Long>()
-    private val codec = kotlinx.serialization.builtins.MapSerializer(kotlinx.serialization.serializer<String>(), MediaTally.serializer())
+    private val live = HashMap<String, Pair<String, Long>>()
+    private val codec = kotlinx.serialization.builtins.MapSerializer(kotlinx.serialization.serializer<String>(), ItemTally.serializer())
 
-    private fun stored(): Map<String, MediaTally> =
+    private fun stored(): Map<String, ItemTally> =
         prefs.privateString(KEY, cipher)?.let { runCatching { tallyJson.decodeFromString(codec, it) }.getOrNull() }.orEmpty()
 
-    fun get(pkg: String): MediaTally = synchronized(prefs) { (stored()[pkg] ?: MediaTally()).copy(since = live[pkg]) }
+    private fun withLive(pkg: String, t: ItemTally) = live[pkg]?.let { (item, since) -> t.copy(current = item, since = since) } ?: t.copy(current = null, since = null)
+
+    fun get(pkg: String): ItemTally = synchronized(prefs) { withLive(pkg, stored()[pkg] ?: ItemTally()) }
 
     /** True when the tally changed. Closed time is written only when it changed; a failed sealed write keeps the old value. */
-    fun update(pkg: String, f: (MediaTally) -> MediaTally): Boolean = synchronized(prefs) {
+    fun update(pkg: String, f: (ItemTally) -> ItemTally): Boolean = synchronized(prefs) {
         val all = stored()
-        val old = (all[pkg] ?: MediaTally()).copy(since = live[pkg]); val next = f(old)
+        val old = withLive(pkg, all[pkg] ?: ItemTally()); val next = f(old)
         if (next == old) return@synchronized false
-        if (next.since != null) live[pkg] = next.since!! else live.remove(pkg)
-        if (next.days != old.days) prefs.putSecret(KEY, tallyJson.encodeToString(codec, all + (pkg to next.copy(since = null))), cipher)
+        val c = next.current; val s = next.since
+        if (c != null && s != null) live[pkg] = c to s else live.remove(pkg)
+        val closed = next.copy(current = null, since = null)
+        if (closed != old.copy(current = null, since = null)) prefs.putSecret(KEY, tallyJson.encodeToString(codec, all + (pkg to closed)), cipher)
         true
     }
 
@@ -58,9 +64,23 @@ class MediaTallies(ctx: Context, private val cipher: StorageCipher = StorageCiph
 
     fun open(): Set<String> = synchronized(prefs) { live.keys.toSet() }
 
-    fun playedToday(pkg: String, now: Long, zone: ZoneId): Long = get(pkg).playedOn(accountingDay(now, zone), now, zone)
+    /** What today's playback of [pkg] says (finished, or the current/last item's progress). */
+    fun evidence(pkg: String, now: Long, zone: ZoneId): Evidence = get(pkg).today(accountingDay(now, zone), now, zone)
 
     private companion object { const val KEY = "tallies" }
+}
+
+/**
+ * The item a session is playing, as a key that never holds a title: a hash of its media id, else of (title, length); null without
+ * metadata. With its length in ms when the session gives one.
+ */
+internal fun itemOf(c: MediaController): Pair<String, Long?>? {
+    val m = c.metadata ?: return null
+    val duration = m.getLong(MediaMetadata.METADATA_KEY_DURATION).takeIf { it > 0 }
+    val id = m.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)?.takeIf { it.isNotEmpty() }
+    val title = m.getString(MediaMetadata.METADATA_KEY_TITLE) ?: m.description?.title?.toString()
+    val basis = id?.let { "id:$it" } ?: title?.let { "t:$it|${duration ?: 0}" } ?: return null
+    return MessageDigest.getInstance("SHA-256").digest(basis.toByteArray()).joinToString("") { "%02x".format(it) }.take(16) to duration
 }
 
 /**
@@ -126,9 +146,9 @@ class CoverArt(ctx: Context, private val cipher: StorageCipher = StorageCipher.s
 }
 
 /**
- * Counts listened time from the phone's media sessions (spec §4), through the notification access Misura already has
- * (`getActiveSessions` with the listener component). Callbacks report state changes only: a playing interval opens when any session of
- * the app plays and closes at the next change; Home reads an open interval up to now (no polling). Only apps a habit watches are
+ * Counts played time per item from the phone's media sessions (spec §4), through the notification access Misura already has
+ * (`getActiveSessions` with the listener component). Callbacks report changes only: a playing interval opens when a session of the app
+ * plays an item and closes at the next change (a pause, a stop, or another item); Home reads an open interval up to now (no polling). Only apps a habit watches are
  * counted ([wanted]), while the last cover of every app that plays is kept (so a first widget's pick card and tile have it at once); a disconnect closes open intervals, so time is counted again from the reconnect (accepted limit).
  */
 class MediaWatcher(
@@ -171,7 +191,8 @@ class MediaWatcher(
         list.filter { c -> watched.keys.none { it.sessionToken == c.sessionToken } }.forEach { c ->
             val cb = object : MediaController.Callback() {
                 override fun onPlaybackStateChanged(state: PlaybackState?) = evaluate(setOf(c.packageName))
-                override fun onMetadataChanged(metadata: MediaMetadata?) = keepArt(c)
+                // Another item while playing: the old item's interval closes and the new one's opens (time is split between them).
+                override fun onMetadataChanged(metadata: MediaMetadata?) { keepArt(c); evaluate(setOf(c.packageName)) }
                 override fun onSessionDestroyed() { watched.remove(c)?.let(c::unregisterCallback); evaluate(setOf(c.packageName)) }
             }
             c.registerCallback(cb, main); watched[c] = cb
@@ -183,8 +204,10 @@ class MediaWatcher(
     private fun evaluate(pkgs: Set<String>) {
         val want = wanted(); val now = clock(); val z = zone()
         val changed = pkgs.filter { it in want || it in tallies.open() }.fold(false) { any, pkg ->
-            val playing = watched.keys.any { it.packageName == pkg && it.playbackState?.state == PlaybackState.STATE_PLAYING } && pkg in want && allowed(pkg)
-            tallies.update(pkg) { t -> (if (playing) t.playing(now) else t.stopped(now, z)).pruned(accountingDay(now, z)) } || any
+            val player = watched.keys.firstOrNull { it.packageName == pkg && it.playbackState?.state == PlaybackState.STATE_PLAYING }?.takeIf { pkg in want && allowed(pkg) }
+            // A playing session without metadata still counts as playing something (an unnamed item, no length: it can't tick by itself).
+            val item = player?.let { itemOf(it) ?: ("unknown" to null) }
+            tallies.update(pkg) { t -> (if (item != null) t.playing(item.first, item.second, now, z) else t.stopped(now, z)).pruned(accountingDay(now, z)) } || any
         }
         if (changed) onChange()
     }

@@ -5,12 +5,11 @@ import com.misura.core.agent.Tool
 import com.misura.core.agent.ToolSpec
 import com.misura.core.widget.HabitRecord
 import com.misura.core.widget.HabitSpec
-import com.misura.core.widget.MAX_MINUTES
-import com.misura.core.widget.MIN_MINUTES
 import com.misura.core.widget.Size
 import com.misura.core.widget.WidgetGate
 import com.misura.core.widget.app
 import com.misura.core.widget.encode
+import com.misura.core.widget.migrated
 import com.misura.core.widget.parseHabit
 import com.misura.core.widget.refusal
 import kotlinx.serialization.json.JsonArray
@@ -33,7 +32,7 @@ private val DESCRIPTION_SCHEMA = obj("description" to obj(
     "title" to type("STRING"),
     "target" to obj("type" to type("STRING"), "pkg" to type("STRING"), "template" to type("STRING"), "param" to type("STRING"), required = listOf("type")),
     "window" to obj("from" to type("STRING"), "until" to type("STRING"), required = listOf("from", "until")),
-    "done" to obj("media" to obj("minutes" to type("INTEGER"), required = listOf("minutes")), "tap" to type("BOOLEAN")),
+    "done" to obj("finish" to type("BOOLEAN"), "tap" to type("BOOLEAN")),
     "whenDone" to type("STRING"), "size" to type("STRING"),
     required = listOf("title", "target", "window", "done")), required = listOf("description"))
 
@@ -54,10 +53,10 @@ class MakeWidgetTool(
 ) : Tool {
     override val spec = ToolSpec("make_widget",
         "Make a Home widget for a daily habit the user asks for (\"a widget for my daily meditation\"). First ask at most two questions, one at a time with ask and short choices, " +
-            "only for what you can't infer: when it counts as done, the minutes inside the choices (\"10 min of listening\", \"20 min of listening\", \"Tick it off myself\"), and when it should show (a time window, or all day). " +
+            "only for what you can't infer: \"Tick it when you finish a session, or tick it yourself?\" and \"When should it show?\" (a time window, or all day). " +
             "Then call this with description, a JSON object: {\"title\": short name without the app's name, \"target\": {\"type\":\"app\",\"pkg\": the app's package}, " +
             "\"window\": {\"from\":\"HH:mm\",\"until\":\"HH:mm\"} (the day runs 04:00 to 04:00; all day = 04:00 to 04:00), " +
-            "\"done\": {\"media\":{\"minutes\":N}} ($MIN_MINUTES-$MAX_MINUTES) or {\"tap\":true}, \"whenDone\": \"tick\" or \"hide\", \"size\": \"small\", \"medium\" or \"large\"}. " +
+            "\"done\": {\"finish\":true} or {\"tap\":true}, \"whenDone\": \"tick\" or \"hide\", \"size\": \"small\", \"medium\" or \"large\"}. " +
             "This shows the user the sizes on a card; their tap adds it, and the app tells you what the tap did: say only that, in two or three words. " +
             "Words that come with a note that they change the widget card are a change to it: call again with the whole changed description, and the card is replaced.",
         DESCRIPTION_SCHEMA)
@@ -78,12 +77,12 @@ class MakeWidgetTool(
             ?: return err("description required (a JSON object)")
         val spec = runCatching { parseHabit(text) }.getOrElse { return err("not a widget description (${it.message?.lineSequence()?.firstOrNull()?.take(160)})") }
         spec.refusal(installed)?.let { return err(it) }
-        val r = gate.offer(spec, coroutineContext[RunningFor]?.session) { chosen -> keep(chosen) }
+        val r = gate.offer(spec.migrated(), coroutineContext[RunningFor]?.session) { chosen -> keep(chosen) }
         return when (r) {
             is WidgetGate.Result.Done -> buildJsonObject { put("summary", r.summary) }
             is WidgetGate.Result.Ask -> buildJsonObject {
                 put("askUser", buildJsonObject {
-                    put("id", r.id); put("title", "Pick a size"); put("widget", spec.encode())
+                    put("id", r.id); put("title", "Pick a size"); put("widget", spec.migrated().encode())
                     put("choices", JsonArray(PICK_CHOICES.map { JsonPrimitive(it) }))
                 })
             }

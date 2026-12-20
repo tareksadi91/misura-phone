@@ -2,6 +2,7 @@ package com.misura.phone.hands
 
 import com.misura.core.agent.Brain
 import com.misura.core.agent.RunningFor
+import kotlinx.coroutines.asContextElement
 import com.misura.core.agent.BrainError
 import com.misura.core.agent.blip
 import com.misura.core.agent.ToolCall
@@ -444,7 +445,11 @@ class UseApp(
     /** Before anything final (done, a question card): true = words came in that the model has not seen, so go round again. Otherwise no more words are taken. */
     private fun heardMore(mine: MutableList<String>, shown: Int): Boolean = synchronized(lock) { if (mine.size > shown) true else { if (added === mine) added = null; false } }
 
-    override suspend fun run(args: JsonObject, note: suspend (String) -> Unit): JsonObject {
+    // The session this run belongs to, on whichever thread runs it: the trace files its step lines under that session (log review, 20 Dec).
+    override suspend fun run(args: JsonObject, note: suspend (String) -> Unit): JsonObject =
+        kotlinx.coroutines.withContext(HAND_SESSION.asContextElement(coroutineContext[RunningFor]?.session)) { runFor(args, note) }
+
+    private suspend fun runFor(args: JsonObject, note: suspend (String) -> Unit): JsonObject {
         val t0 = System.nanoTime()
         // A near_user run (not a card tap): its fix is read once, when work() launches the app, and used for the city, the pins and the dot.
         val near = if ((args["near_user"] as? JsonPrimitive)?.booleanOrNull == true && args.str("item") == null)
@@ -454,12 +459,14 @@ class UseApp(
             withTimeoutOrNull(budgetMs + SAFETY_MS) {
                 hiddenOperation.withLock {
                     val pkg = args.str("app")
+                    // How long this run waited for another app run to finish (runs go one at a time): queue time, not work.
+                    log("use_app $pkg: start waited=${(System.nanoTime() - t0) / 1_000_000}ms")
                     withHiddenPackage(pkg) {
                         try { flat = FlatTaps(); work(pkg, args, note, near).also { if (it["error"] != null) stopped() } }
                         catch (e: kotlinx.coroutines.CancellationException) { stopped(); throw e }
                     }
                 }
-            } ?: err("took longer than ${(budgetMs + SAFETY_MS) / 1000} s; stopped"), near)
+            } ?: JsonObject(err("took longer than ${(budgetMs + SAFETY_MS) / 1000} s; stopped") + (com.misura.core.agent.ERROR_CODE to JsonPrimitive("timeout"))), near)
         logEnd(args.str("app"), r)
         if (near != null) {
             val ids = (r["items"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.str("id") }.orEmpty()
@@ -769,7 +776,7 @@ class UseApp(
         suspend fun go(): JsonObject = play().also { r ->
             val reason = ended ?: when { "prepared" in r || "askUser" in r -> "gate-stop"; "result" in r -> "done"; else -> "error" }
             log("use_app $pkg: end reason=$reason goal=${if (sends) "send" else "other"}")
-        }
+        }.let { r -> if (r["error"] != null && com.misura.core.agent.ERROR_CODE !in r) JsonObject(r + (com.misura.core.agent.ERROR_CODE to JsonPrimitive(ended ?: "error"))) else r }
 
         private suspend fun play(): JsonObject {
         if (use != null) { runCatching { hidden.again(s) }; log("use_app $pkg: resumed kind=${use.kind} age_ms=${use.ageMs}") }
@@ -1238,6 +1245,8 @@ class UseApp(
     private fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
 
     companion object {
+        /** The session of the app run on this thread ([run] sets it): the trace's step lines carry it. Null outside a run. */
+        val HAND_SESSION = ThreadLocal<String?>()
         /** The goal wording the agent is told to use for a message (Agent.kt, draft_message's "can't be reached" reply). */
         /** Text copied off an app's screen, as one plain line: control characters and line breaks become spaces, runs of whitespace one space, cut at [max]. */
         internal fun oneLine(x: String, max: Int) = x.map { if (Character.isISOControl(it) || it == '\u2028' || it == '\u2029') ' ' else it }.joinToString("").replace(Regex("\\s+"), " ").trim().take(max).trim()

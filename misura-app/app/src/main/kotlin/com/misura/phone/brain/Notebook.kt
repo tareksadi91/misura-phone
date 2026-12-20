@@ -124,7 +124,7 @@ class NoteTool(private val notebook: Notebook) : Tool {
     override val ownerRequest = true
     override val spec = ToolSpec(
         "note",
-        "Keep, find, change or delete the owner's notes. Use it only when the owner asks to note, save or drop something, or to find or change a note. These are the owner's notes: for any note, use this tool instead of opening a notes app (Keep or another), unless the owner names that app. text = one short, precise note in plain words, from what the owner asked to keep (the conversation can be the source); no preamble, no filler; at most two sentences. If it is unclear which point the owner means, ask one short question instead. When the owner asks you to remember something and remember is not available, save it as a note and say: Saved as a note. project = a project name only if the owner named one.",
+        "Keep, find, change or delete the owner's notes. Use it only when the owner asks to note, save or drop something, or to find or change a note. These are the owner's notes: for any note, use this tool instead of opening a notes app (Keep or another), unless the owner names that app. action = add, find, edit or delete (always one of these four words). text = one short, precise note in plain words, from what the owner asked to keep (the conversation can be the source); no preamble, no filler; at most two sentences and at most $NOTE_MAX characters. edit and delete need the id from a find. If it is unclear which point the owner means, ask one short question instead. When the owner asks you to remember something and remember is not available, save it as a note and say: Saved as a note. project = a project name only if the owner named one.",
         schema("action" to "string", "text" to "string", "project" to "string", "id" to "string", "query" to "string", required = listOf("action")),
     )
     private fun JsonObject.s(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
@@ -138,22 +138,22 @@ class NoteTool(private val notebook: Notebook) : Tool {
     override fun summary(result: JsonObject) = result.s("noted")?.let { "Noted: $it" } ?: result.s("deleted")?.let { "Deleted a note" }
         ?: (result["notes"] as? kotlinx.serialization.json.JsonArray)?.let { if (it.isEmpty()) "No notes found" else "${it.size} found" }
 
-    private fun error(msg: String) = buildJsonObject { put("error", msg) }
+    private fun error(msg: String, code: String) = buildJsonObject { put("error", msg); put(com.misura.core.agent.ERROR_CODE, code) }
     private val unreadable = "notes temporarily unreadable; nothing changed"
     private val notSaved = "not saved: the note could not be stored securely; nothing changed"
 
     override suspend fun run(args: JsonObject): JsonObject {
-        val action = args.s("action") ?: return error("note needs an action: add, find, edit or delete")
-        if (notebook.all() == null) return error(unreadable)
+        val action = args.s("action") ?: return error("note needs an action: add, find, edit or delete", "no_action")
+        if (notebook.all() == null) return error(unreadable, "unreadable")
         val text = args.s("text")
         if (action in setOf("add", "edit")) {
-            if (text == null) return error("note $action needs text")
-            if (text.length > NOTE_MAX) return error("text is ${text.length} characters, over the $NOTE_MAX limit: nothing saved. Say it shorter, in at most two sentences.")
+            if (text == null) return error("note $action needs text", "no_text")
+            if (text.length > NOTE_MAX) return error("text is ${text.length} characters, over the $NOTE_MAX limit: nothing saved. Say it shorter, in at most two sentences.", "too_long")
         }
         return when (action) {
             "add" -> {
                 val via = if (args.s(NOTE_VIA) == "voice") "voice" else "typed"
-                val note = notebook.add(text!!, via, args.s("project")?.take(PROJECT_MAX)) ?: return error(if (notebook.all() == null) unreadable else notSaved)
+                val note = notebook.add(text!!, via, args.s("project")?.take(PROJECT_MAX)) ?: return error(if (notebook.all() == null) unreadable else notSaved, "not_saved")
                 buildJsonObject { put("noted", note.text); put("id", note.id) }
             }
             "find" -> buildJsonObject {
@@ -161,18 +161,18 @@ class NoteTool(private val notebook: Notebook) : Tool {
                     add(buildJsonObject { put("id", n.id); put("text", n.spoken); n.project?.let { put("project", it) } }) } })
             }
             "edit" -> {
-                val id = args.s("id") ?: return error("note edit needs the id")
-                if (notebook.all()!!.none { it.id == id }) return error("no note with that id")
-                if (!notebook.edit(id, text!!)) return error(notSaved)
+                val id = args.s("id") ?: return error("note edit needs the id", "no_id")
+                if (notebook.all()!!.none { it.id == id }) return error("no note with that id", "unknown_id")
+                if (!notebook.edit(id, text!!)) return error(notSaved, "not_saved")
                 buildJsonObject { put("noted", text); put("id", id) }
             }
             "delete" -> {
-                val id = args.s("id") ?: return error("note delete needs the id")
-                if (notebook.all()!!.none { it.id == id }) return error("no note with that id")
-                if (!notebook.delete(id)) return error(notSaved)
+                val id = args.s("id") ?: return error("note delete needs the id", "no_id")
+                if (notebook.all()!!.none { it.id == id }) return error("no note with that id", "unknown_id")
+                if (!notebook.delete(id)) return error(notSaved, "not_saved")
                 buildJsonObject { put("deleted", id) }
             }
-            else -> error("note action must be add, find, edit or delete")
+            else -> error("note action must be add, find, edit or delete", "bad_action")
         }
     }
 }

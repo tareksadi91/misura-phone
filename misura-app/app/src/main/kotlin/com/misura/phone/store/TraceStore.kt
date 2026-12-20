@@ -69,8 +69,8 @@ class TraceStore(
             put("v", 1); put("at", e.at); e.session?.let { put("session", it) }
             when (e) {
                 is TraceEvent.TurnIn -> { put("kind", "turn"); put("turn", e.turn); put("origin", e.origin); put("voice", e.voice); put("chars", e.chars); if (e.steering) put("steering", true) }
-                is TraceEvent.Call -> { put("kind", "call"); put("turn", e.turn); put("index", e.index); put("name", e.name); put("outcome", JsonArray(e.outcome.map(::JsonPrimitive))) }
-                is TraceEvent.TurnEnd -> { put("kind", "end"); put("status", e.status); put("say", e.say) }
+                is TraceEvent.Call -> { put("kind", "call"); put("turn", e.turn); put("index", e.index); put("name", e.name); put("outcome", JsonArray(e.outcome.map(::JsonPrimitive))); e.code?.let { put("code", it) } }
+                is TraceEvent.TurnEnd -> { put("kind", "end"); put("status", e.status); put("say", e.say); e.why?.let { put("why", it) } }
                 is TraceEvent.Hand -> { put("kind", "hand"); put("line", e.line) }
             }
         }

@@ -24,6 +24,20 @@ class TraceStoreTest {
         scope.cancel()
     }
 
+    /** Log review (20 Dec): a failed call's and a failed turn's code words, and a step line's session, reach the readable lines. */
+    @Test fun codesAndStepSessionsAreKept() {
+        val d = dir(); val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val t = TraceStore(d, StorageCipher({ key }, {}), scope)
+        t.record(TraceEvent.Call("s1", 1_000, 1, 0, "note", listOf("error", "errorCode"), "too_long"))
+        t.record(TraceEvent.Hand("s1", 1_001, "use_app x: start waited=3ms")); t.record(TraceEvent.TurnEnd("s1", 1_002, "failed", "problem", "view"))
+        settle(t, 3, d)
+        val lines = t.read("s1")
+        lines.size shouldBe 3
+        lines[0].contains("\"code\":\"too_long\"") shouldBe true
+        lines[2].contains("\"why\":\"view\"") shouldBe true
+        scope.cancel()
+    }
+
     @Test fun aLineThatCannotBeSealedIsNeverWritten() {
         val d = dir(); val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val t = TraceStore(d, StorageCipher({ error("no key") }, {}), scope)

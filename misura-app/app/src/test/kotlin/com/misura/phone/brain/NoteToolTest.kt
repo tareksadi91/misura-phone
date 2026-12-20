@@ -92,6 +92,34 @@ class NoteToolTest {
         assertTrue(r.askTurns.single().content.toString().contains("Make a note of that idea"))
     }
 
+    /** 20 Dec log loop: "make a note" ran use_app in Keep (out of steps, then asked). The model must read that notes live here. */
+    @Test fun theModelIsToldNotesGoHereNotIntoANotesApp() = runTest {
+        var offered = emptyList<ToolSpec>()
+        val seen = object : Brain {
+            override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
+                if (offered.isEmpty() && tools.any { it.name == "note" }) offered = tools
+                return if (tools.size == 1 && tools.single().name == OWNER_ASKED_TOOL) calls(OWNER_ASKED_TOOL, buildJsonObject { put("asked", true) }) else addOnce("Buy oat milk.")(turns)
+            }
+        }
+        Agent(Store(), seen, listOf(NoteTool(notebook)), { now }, this).start("Make a note: buy oat milk", TurnOrigin.OWNER); advanceUntilIdle()
+        val d = offered.single { it.name == "note" }.description
+        assertTrue(d, d.contains("instead of opening a notes app"))
+        assertTrue(d, d.contains("unless the owner names that app"))
+    }
+
+    /** 20 Dec log: 3 of 5 note-writing turns failed their first call. The model is told the four actions and the limit; each failure says why. */
+    @Test fun theNoteToolNamesItsActionsAndLimitAndEachFailureHasACode() = runTest {
+        val t = NoteTool(notebook)
+        assertTrue(t.spec.description, t.spec.description.contains("action = add, find, edit or delete"))
+        assertTrue(t.spec.description, t.spec.description.contains("at most $NOTE_MAX characters"))
+        fun code(r: JsonObject) = (r[ERROR_CODE] as JsonPrimitive).content
+        assertEquals("no_action", code(t.run(buildJsonObject { })))
+        assertEquals("no_text", code(t.run(noteArgs("add"))))
+        assertEquals("too_long", code(t.run(noteArgs("add", "x".repeat(NOTE_MAX + 1)))))
+        assertEquals("bad_action", code(t.run(noteArgs("save", "milk"))))
+        assertEquals("unknown_id", code(t.run(noteArgs("delete", id = "nope"))))
+    }
+
     @Test fun textOver400IsRefusedNotCut() = runTest {
         val r = Rig(script = addOnce("x".repeat(401)))
         val id = r.agent(this).start("note this", TurnOrigin.OWNER); advanceUntilIdle()

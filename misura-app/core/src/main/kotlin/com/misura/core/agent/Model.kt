@@ -131,6 +131,9 @@ interface Tool {
     fun appFor(args: JsonObject): String? = app
     /** This tool hands things over that nobody can confirm ([doneLine]): an answer in the same model reply was written before the outcome and is not shown. */
     val handsOver: Boolean get() = false
+    /** Does work in an app on the owner's behalf (use_app, open_app, the clock, directions): once it succeeded after a look_up, the answer says what was
+     *  done and need not be the sourced web answer. A read (calendar, contacts) is not this: the web answer and its links still show. */
+    val acts: Boolean get() = false
     /** Set when [result] handed something over that nobody can confirm: code says this line, the model never words it, and the same call is refused for the rest of the turn. */
     fun doneLine(result: JsonObject): String? = null
     /** What makes two calls the same hand-over, however the model wrote them. */

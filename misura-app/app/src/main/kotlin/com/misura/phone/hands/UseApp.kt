@@ -355,7 +355,7 @@ class UseApp(
     /** The hand's type step. */
     private suspend fun typeInto(s: DisplaySession, e: Seen, text: String): String = when {
         !e.editable -> "${e.line} is not a field"
-        HiddenInput.setTextAt(s, e.bounds, text) -> { val t = Typed(text, e.bounds.toList(), topWords(s)); synchronized(typedOn) { typedOn[s] = t }; "typed \"$text\" into ${e.line}" }
+        HiddenInput.setTextAt(s, e.bounds, text, paste = !e.search) -> { val t = Typed(text, e.bounds.toList(), topWords(s)); synchronized(typedOn) { typedOn[s] = t }; "typed \"$text\" into ${e.line}" }
         else -> "typing into ${e.line} failed"
     }
     /** Your tap on the card. A no also lets the waiting screen go; a yes keeps it for the follow-up run. */

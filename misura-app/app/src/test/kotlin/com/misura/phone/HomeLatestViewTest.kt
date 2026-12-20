@@ -33,7 +33,10 @@ import javax.crypto.KeyGenerator
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class HomeLatestViewTest {
-    @get:Rule val rule = createComposeRule()
+    // Outer rule: scope and database close only after Home's composition is gone, so no read of Home's lands on a closed database.
+    @get:Rule(order = 0) val closeLast = object : org.junit.rules.ExternalResource() { override fun after() { closers.forEach { it() } } }
+    @get:Rule(order = 1) val rule = createComposeRule()
+    private val closers = mutableListOf<() -> Unit>()
     private fun waitFor(text: String) = rule.waitUntil(10_000) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
     private fun carousel() = rule.onAllNodesWithTag(CAROUSEL_TAG).fetchSemanticsNodes().isNotEmpty()
 
@@ -41,7 +44,7 @@ class HomeLatestViewTest {
     private val said = mutableListOf<String>()
     private var gate: CompletableDeferred<Unit>? = null
     private val LOOKUP = "11111111-2222-3333-4444-555555555555"
-    private class Env(val agent: Agent, val id: String, val close: () -> Unit)
+    private class Env(val agent: Agent, val id: String)
 
     private fun env(): Env {
         val app = ApplicationProvider.getApplicationContext<Context>()
@@ -88,11 +91,12 @@ class HomeLatestViewTest {
             id
         }
         rule.setContent { HomeScreen(agent, sessions, null, OpenRequest(id, 1)) }
-        return Env(agent, id) { scope.cancel(); db.close() }
+        closers += { scope.cancel(); db.close() }
+        return Env(agent, id)
     }
 
     @Test fun aLaterAnswerIsInFrontAndTheCardsAreOneTapBackWithThePicksReason() {
-        val (agent, id, close) = env().let { Triple(it.agent, it.id, it.close) }
+        val (agent, id) = env().let { it.agent to it.id }
         waitFor("Test Café has the best flat white.")
         waitFor("Big tables, but loud")
         assert(carousel())
@@ -104,7 +108,6 @@ class HomeLatestViewTest {
         waitFor("Test Café has the best flat white.")
         assert(carousel())
         rule.onAllNodesWithText("Opens at 8.").assertCountEquals(0) // the answer never sits on a card
-        close()
     }
 
     private fun ask(text: String) {
@@ -131,7 +134,6 @@ class HomeLatestViewTest {
         ask("and again")
         rule.waitUntil(5_000) { said.size == 3 }
         said[2].contains("(Looking at:") shouldBe true // back on the cards
-        e.close()
     }
 
     // 14 Dec review: back to the cards, ask about one: the running turn shows its working card; the previous answer must not jump in front.
@@ -151,7 +153,6 @@ class HomeLatestViewTest {
         rule.onNodeWithText("‹ 2 places").performClick()
         waitFor("Test Café has the best flat white.")
         assert(carousel())
-        e.close()
     }
 
     // 14 Dec review: a sourced answer is a later view like any other: cards one tap back, and the hidden cards are never "it".
@@ -171,6 +172,5 @@ class HomeLatestViewTest {
         ask("and again")
         rule.waitUntil(5_000) { said.size == 2 }
         said[1].contains("(Looking at:") shouldBe true
-        e.close()
     }
 }

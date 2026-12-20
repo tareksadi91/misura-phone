@@ -190,9 +190,10 @@ object MisuraGraph {
         val shortcutTool = com.misura.phone.shortcut.ShortcutTool(shortcuts, shortcutKeeper,
             com.misura.phone.shortcut.controllerSteps(sessions, tasks::load, controller::isChecking), appLabel,
             targets = shortcutLauncher, ownerWords = { id -> com.misura.core.agent.ownerUtterances(sessions.turns(id)) }, installedApps = { apps },
-            // One read per capture, through the shell user (Shizuku): "<set at>\n<text>".
+            // One read per capture, through the shell user (Shizuku): "<set at>\n<text>". What Misura itself pasted is not a copy (HiddenInput.pasted).
             copied = { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.misura.phone.hidden.ShizukuBridge.bind(app).readClip() }
-                ?.let { c -> c.substringBefore('\n').toLongOrNull()?.let { com.misura.phone.shortcut.ShortcutTool.Copied(c.substringAfter('\n'), it) } } })
+                ?.let { c -> c.substringBefore('\n').toLongOrNull()?.let { com.misura.phone.shortcut.ShortcutTool.Copied(c.substringAfter('\n'), it) } }
+                ?.takeIf { it.text != com.misura.phone.hidden.HiddenInput.pasted } })
         // Home widgets phase 2 (18 Dec): make_widget offers a pick card; its Add tap keeps the habit in the widget store.
         val widgetStore = com.misura.phone.widget.RoomWidgetStore(db)
         val makeWidget = com.misura.phone.widget.MakeWidgetTool(widgetStore, installed = { p -> runCatching { app.packageManager.getPackageInfo(p, 0) }.isSuccess })

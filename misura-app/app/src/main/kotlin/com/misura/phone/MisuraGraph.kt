@@ -146,7 +146,7 @@ object MisuraGraph {
         // The run trace (debug builds, SYSTEM.md 11 Dec): the agent's turn and call events plus the hand's reviewed, word-free step lines, sealed on disk for 7 days.
         val trace = if (BuildConfig.DIAGNOSTICS) com.misura.phone.store.TraceStore(java.io.File(app.filesDir, "trace"), com.misura.phone.store.StorageCipher.shared, scope).also { traceStore = it } else null
         val useApp = com.misura.phone.hands.UseApp(hidden, ConfiguredHandBrain, { apps }, log = { line -> if (BuildConfig.DEBUG || BuildConfig.DIAGNOSTICS) android.util.Log.i("MisuraAgent", line)
-            if (line.startsWith("use_app ")) trace?.record(com.misura.core.agent.TraceEvent.Hand(com.misura.phone.hands.UseApp.HAND_SESSION.get(), System.currentTimeMillis(), line)) }, filesDir = app.filesDir, scope = scope,
+            if (line.startsWith("use_app ")) trace?.record(com.misura.core.agent.TraceEvent.Hand(com.misura.phone.hands.UseApp.HAND_SESSION.get(), System.currentTimeMillis(), com.misura.phone.hands.UseApp.traceLine(line))) }, filesDir = app.filesDir, scope = scope,
             // One location read per near run (a fresh warm fix when Misura was opened, else one read): its city, the pins and the map's dot.
             here = { com.misura.phone.brain.PhoneLocation.now(app) }, whereNow = { at -> at?.let { com.misura.phone.brain.PhoneLocation.city(app, it) } },
             // Item 7: map pins for near-me finds through the turn's own Google route (as find_places); no Google access = no lookup.

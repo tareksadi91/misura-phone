@@ -108,6 +108,7 @@ class Clock(
     override fun summary(result: JsonObject): String? = null
     override fun appFor(args: JsonObject): String? = runCatching { clockHandler(ctx.packageManager, parseClock(args).intent()).getOrNull()?.packageName }.getOrNull()
     override val handsOver get() = true
+    override val acts get() = true
     override fun doneLine(result: JsonObject): String? = if (handed(result)) "Sent to Clock." else null
     override fun effectKey(args: JsonObject): String = runCatching { parseClock(args).toString() }.getOrDefault(args.toString())
     override fun effectApp(result: JsonObject): String? = (result["app"] as? JsonPrimitive)?.content?.takeIf { handed(result) }

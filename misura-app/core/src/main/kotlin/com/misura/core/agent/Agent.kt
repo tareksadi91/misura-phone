@@ -842,10 +842,10 @@ class Agent(
                                             if ((c.args["more"] as? JsonPrimitive)?.content != "true") { doneLines[index] = line; t.effectApp(result)?.let { handedApps += it } }
                                         }
                                         if (!t.userOnly) outside = true
-                                        // A web answer must be shown as sourced; once a later step did the work (Settings opened, 19 Dec log),
-                                        // the answer is what was done, and a plain line is right (log review, 20 Dec).
+                                        // A web answer must be shown as sourced; once a later step did work in an app (Settings opened, 19 Dec
+                                        // log), the answer is what was done, and a plain line is right (log review, 20 Dec). A read keeps the rule.
                                         if (c.name == "look_up") { if (result.sourcedAnswer() != null) sourcedThisTurn = true }
-                                        else if (result["error"] == null) sourcedThisTurn = false
+                                        else if (t.acts && result["error"] == null) sourcedThisTurn = false
                                     }
                                 }
                             }

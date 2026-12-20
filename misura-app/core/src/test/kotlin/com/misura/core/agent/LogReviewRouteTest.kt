@@ -33,13 +33,24 @@ class LogReviewRouteTest {
     /** 19 Dec log: a look-up for Settings steps, then the app opened Settings; the answer saying so was refused for lacking the lookup_id. */
     @Test fun anAnswerAfterAnAppStepIsShownAfterALookUp() = runTest {
         val store = InMemorySessionStore()
-        val lookup = buildJsonObject {
-            put("status", "complete"); put("lookup_id", "l1"); put("provider", "OpenAI"); put("answer", "Open Settings, then Display.")
-            put("citations", Json.encodeToJsonElement(listOf(Citation("Help", "https://example.org/help"))))
-        }
-        val tools = listOf(FakeTool(ToolSpec("look_up", "Search", schema())) { lookup }, FakeTool(ToolSpec("use_app", "app", schema())) { obj("result" to JsonPrimitive("opened")) })
-        val brain = ScriptedBrain(call("look_up"), call("use_app"), call("answer", obj("line" to JsonPrimitive("Display settings are open."))), text("Display settings are open."))
-        val id = Agent(store, brain, tools, { 0L }, this).start("make the screen dimmer", TurnOrigin.OWNER); advanceUntilIdle()
+        val id = Agent(store, brain("use_app", "Display settings are open."), tools(acts = true), { 0L }, this).start("make the screen dimmer", TurnOrigin.OWNER); advanceUntilIdle()
         store.load(id)!!.say shouldBe Say.Answer("Display settings are open.")
     }
+
+    /** Codex: "when does the strike start, and am I free then?" reads the calendar after the look-up; the web answer keeps its sources. */
+    @Test fun aReadAfterALookUpStillShowsTheSourcedAnswer() = runTest {
+        val store = InMemorySessionStore()
+        val id = Agent(store, brain("calendar", "Monday, and you're free."), tools(acts = false, name = "calendar"), { 0L }, this).start("strike and free?", TurnOrigin.OWNER); advanceUntilIdle()
+        (store.load(id)!!.say == Say.Answer("Monday, and you're free.")) shouldBe false
+    }
+
+    private val lookup = buildJsonObject {
+        put("status", "complete"); put("lookup_id", "l1"); put("provider", "OpenAI"); put("answer", "Open Settings, then Display.")
+        put("citations", Json.encodeToJsonElement(listOf(Citation("Help", "https://example.org/help"))))
+    }
+    private fun tools(acts: Boolean, name: String = "use_app"): List<Tool> {
+        val second = FakeTool(ToolSpec(name, name, schema())) { obj("result" to JsonPrimitive("done")) }
+        return listOf(FakeTool(ToolSpec("look_up", "Search", schema())) { lookup }, object : Tool by second { override val acts = acts })
+    }
+    private fun brain(second: String, line: String) = ScriptedBrain(call("look_up"), call(second), call("answer", obj("line" to JsonPrimitive(line))), text(line), text(line))
 }

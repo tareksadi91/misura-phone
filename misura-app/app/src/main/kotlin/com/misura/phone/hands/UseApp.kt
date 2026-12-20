@@ -287,6 +287,7 @@ class UseApp(
     /** Null: the done step keeps its label; the outcome itself is Misura's answer, so it isn't said twice. */
     override fun summary(result: JsonObject): String? = null
     override fun appFor(args: JsonObject) = args.str("app")
+    override val acts get() = true
 
     override suspend fun run(args: JsonObject): JsonObject = run(args) {}
 
@@ -1247,6 +1248,14 @@ class UseApp(
     companion object {
         /** The session of the app run on this thread ([run] sets it): the trace's step lines carry it. Null outside a run. */
         val HAND_SESSION = ThreadLocal<String?>()
+        private val PACKAGE = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+")
+        /** A step line as the trace keeps it: the app slot ("use_app <app> …") only when it is a package name, never words the model put there. */
+        fun traceLine(line: String): String {
+            val rest = line.removePrefix("use_app ")
+            if (rest.startsWith("near ")) return line
+            val app = rest.substringBefore(':').substringBefore(" #")
+            return if (PACKAGE.matches(app)) line else "use_app app" + rest.substring(app.length)
+        }
         /** The goal wording the agent is told to use for a message (Agent.kt, draft_message's "can't be reached" reply). */
         /** Text copied off an app's screen, as one plain line: control characters and line breaks become spaces, runs of whitespace one space, cut at [max]. */
         internal fun oneLine(x: String, max: Int) = x.map { if (Character.isISOControl(it) || it == '\u2028' || it == '\u2029') ' ' else it }.joinToString("").replace(Regex("\\s+"), " ").trim().take(max).trim()

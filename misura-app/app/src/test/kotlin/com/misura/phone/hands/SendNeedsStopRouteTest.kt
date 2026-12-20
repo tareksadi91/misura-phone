@@ -153,6 +153,14 @@ class SendNeedsStopRouteTest {
         assertNull(UseApp.HAND_SESSION.get())
     }
 
+    /** Codex: the app slot of a step line is whatever the model put in `app`; the trace keeps it only when it is a package name. */
+    @Test fun theTraceKeepsOnlyPackageNamesInStepLines() {
+        assertEquals("use_app com.spotify.music #3: tap screen=4ms", UseApp.traceLine("use_app com.spotify.music #3: tap screen=4ms"))
+        assertEquals("use_app app: start waited=0ms", UseApp.traceLine("use_app my secret notes: start waited=0ms"))
+        assertEquals("use_app app #2: tap screen=1ms", UseApp.traceLine("use_app Secret App #2: tap screen=1ms"))
+        assertEquals("use_app near total=5ms", UseApp.traceLine("use_app near total=5ms"))
+    }
+
     /** A send that runs out of steps is a failure, as before; the reason says budget. */
     @Test fun aSendOutOfStepsFails() = runBlocking {
         val h = hand(Script())

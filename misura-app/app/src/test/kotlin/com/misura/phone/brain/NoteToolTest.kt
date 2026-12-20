@@ -92,6 +92,21 @@ class NoteToolTest {
         assertTrue(r.askTurns.single().content.toString().contains("Make a note of that idea"))
     }
 
+    /** 20 Dec log loop: "make a note" ran use_app in Keep (out of steps, then asked). The model must read that notes live here. */
+    @Test fun theModelIsToldNotesGoHereNotIntoANotesApp() = runTest {
+        var offered = emptyList<ToolSpec>()
+        val seen = object : Brain {
+            override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
+                if (offered.isEmpty() && tools.any { it.name == "note" }) offered = tools
+                return if (tools.size == 1 && tools.single().name == OWNER_ASKED_TOOL) calls(OWNER_ASKED_TOOL, buildJsonObject { put("asked", true) }) else addOnce("Buy oat milk.")(turns)
+            }
+        }
+        Agent(Store(), seen, listOf(NoteTool(notebook)), { now }, this).start("Make a note: buy oat milk", TurnOrigin.OWNER); advanceUntilIdle()
+        val d = offered.single { it.name == "note" }.description
+        assertTrue(d, d.contains("instead of opening a notes app"))
+        assertTrue(d, d.contains("unless the owner names that app"))
+    }
+
     @Test fun textOver400IsRefusedNotCut() = runTest {
         val r = Rig(script = addOnce("x".repeat(401)))
         val id = r.agent(this).start("note this", TurnOrigin.OWNER); advanceUntilIdle()

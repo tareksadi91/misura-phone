@@ -124,7 +124,7 @@ class NoteTool(private val notebook: Notebook) : Tool {
     override val ownerRequest = true
     override val spec = ToolSpec(
         "note",
-        "Keep, find, change or delete the owner's notes. Use it only when the owner asks to note, save or drop something, or to find or change a note. text = one short, precise note in plain words, from what the owner asked to keep (the conversation can be the source); no preamble, no filler; at most two sentences. If it is unclear which point the owner means, ask one short question instead. When the owner asks you to remember something and remember is not available, save it as a note and say: Saved as a note. project = a project name only if the owner named one.",
+        "Keep, find, change or delete the owner's notes. Use it only when the owner asks to note, save or drop something, or to find or change a note. These are the owner's notes: for any note, use this tool instead of opening a notes app (Keep or another), unless the owner names that app. text = one short, precise note in plain words, from what the owner asked to keep (the conversation can be the source); no preamble, no filler; at most two sentences. If it is unclear which point the owner means, ask one short question instead. When the owner asks you to remember something and remember is not available, save it as a note and say: Saved as a note. project = a project name only if the owner named one.",
         schema("action" to "string", "text" to "string", "project" to "string", "id" to "string", "query" to "string", required = listOf("action")),
     )
     private fun JsonObject.s(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }

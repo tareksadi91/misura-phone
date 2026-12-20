@@ -1253,8 +1253,9 @@ class UseApp(
         fun traceLine(line: String): String {
             val rest = line.removePrefix("use_app ")
             if (rest.startsWith("near ")) return line
+            // A slot that is not a package name: the rest of the line may hold the model's words too, so none of it is kept (Codex re-check).
             val app = rest.substringBefore(':').substringBefore(" #")
-            return if (PACKAGE.matches(app)) line else "use_app app" + rest.substring(app.length)
+            return if (PACKAGE.matches(app)) line else "use_app app: not a package"
         }
         /** The goal wording the agent is told to use for a message (Agent.kt, draft_message's "can't be reached" reply). */
         /** Text copied off an app's screen, as one plain line: control characters and line breaks become spaces, runs of whitespace one space, cut at [max]. */

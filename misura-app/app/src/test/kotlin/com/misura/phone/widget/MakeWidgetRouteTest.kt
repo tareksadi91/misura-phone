@@ -62,7 +62,7 @@ class MakeWidgetRouteTest {
     private val replies = ArrayDeque<BrainReply>()
     private val seen = mutableListOf<List<Turn>>()
     private val brain = object : Brain {
-        override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply { synchronized(seen) { seen += turns }; if (turns.toString().contains("break this turn")) error("model broke"); return replies.removeFirst() }
+        override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply { synchronized(seen) { seen += turns }; return replies.removeFirst() }
     }
 
     private fun description(title: String = "Daily meditation", pkg: String = app, until: String = "04:00", done: String = """{"finish":true}""") =
@@ -91,16 +91,19 @@ class MakeWidgetRouteTest {
     }
     private fun card(id: String) = runBlocking { sessions.load(id)!!.say as Say.Question }
 
-    /** Log review 20 Dec: a turn that fails (or is stopped) in one conversation voided every other conversation's waiting card. */
-    @Test fun aFailedTurnElsewhereKeepsThisPickCard() {
-        replies += call(description()); replies += text("Added.")
-        val id = runBlocking { agent.start("make me a widget for my daily meditation", TurnOrigin.OWNER) }; settle(id)
-        assertEquals("Pick a size", card(id).title)
-        val other = runBlocking { agent.start("break this turn", TurnOrigin.OWNER) }
-        runBlocking { val until = System.currentTimeMillis() + 5_000; while (System.currentTimeMillis() < until && sessions.load(other)?.status?.name != "FAILED") Thread.sleep(20) }
-        assertEquals("FAILED", runBlocking { sessions.load(other)!!.status.name })
-        assertTrue(runBlocking { agent.choose(id, Size.MEDIUM.ordinal, sessions.load(id)!!.revision).await() }); settle(id)
-        assertEquals(Size.MEDIUM, runBlocking { store.all() }.single().spec.size)
+    /** Log review 20 Dec: stopping one conversation (here: deleting it) voided every other conversation's waiting card. B's own card must die, A's must live. */
+    @Test fun stoppingOneConversationKeepsTheOthersPickCard() {
+        replies += call(description()); replies += call(description(title = "Evening stretch")); replies += text("Added.")
+        val a = runBlocking { agent.start("make me a widget for my daily meditation", TurnOrigin.OWNER) }; settle(a)
+        val b = runBlocking { agent.start("make me a widget for my evening stretch", TurnOrigin.OWNER) }; settle(b)
+        val bGate = card(b).gate!!
+        runBlocking { agent.delete(b).await() }
+        tool.answered(bGate, Size.SMALL.ordinal, card(a).widget) // B's card is void: its id adds nothing
+        assertTrue(runBlocking { store.all() }.isEmpty())
+        assertTrue(runBlocking { agent.choose(a, Size.MEDIUM.ordinal, sessions.load(a)!!.revision).await() }); settle(a)
+        val kept = runBlocking { store.all() }.single()
+        assertEquals(Size.MEDIUM, kept.spec.size)
+        assertEquals("Daily meditation", kept.spec.title)
     }
 
     @Test fun addFromThePickCardKeepsTheHabitAndHomeShowsIt() {

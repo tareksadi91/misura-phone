@@ -164,8 +164,8 @@ class Agent(
     private val maxCalls: Int = 8,
     private val callTimeoutMs: Long = 30_000,
     private val turnTimeoutMs: Long = 90_000,
-    /** A turn ended without finishing (the user talked over it, or it failed): permissions given for it are void. */
-    private val onStopped: () -> Unit = {},
+    /** A turn ended without finishing (the user talked over it, or it failed): permissions given for it are void. Only that session's: another conversation's waiting card keeps its yes (log review, 20 Dec). */
+    private val onStopped: (String) -> Unit = {},
     /** The user's briefing (who they are, what they like), read fresh each call; null = the built-in default. */
     private val about: () -> String? = { null },
     /** The phone itself ("Nothing A059, Android 16"), so a how-to look-up asks about this phone, not a generic one. Empty = left out. */
@@ -310,7 +310,7 @@ class Agent(
                 val s = store.load(sessionId) ?: return@enqueue
                 if (delete) {
                     (s.message?.all.orEmpty() + s.steps.mapNotNull { it.taskId }).distinct().forEach { drafter?.discard(it) }
-                    if ((s.say as? Say.Question)?.gate != null) onStopped()
+                    if ((s.say as? Say.Question)?.gate != null) onStopped(sessionId)
                     // ponytail: controller send records remain as evidence; deleting a conversation cannot recall a dispatched send.
                     store.delete(sessionId)
                     runCatching { onSettled(s) }
@@ -585,7 +585,7 @@ class Agent(
             // Only the turn was stopped. History stays valid, the running step says so, and the words that stopped it are next in the queue.
             closeOpenCalls(id, "interrupted by the user")
             store.load(id)?.let { s -> store.save(s.copy(steps = s.steps.closeRunning("stopped", clock()))) }
-            runCatching { onStopped() }
+            runCatching { onStopped(id) }
             onStep("session $id turn interrupted")
         } catch (e: NoReply) {
             fail(id, "The model didn't reply in ${e.seconds} s.${status()}", "model_timeout")
@@ -1069,7 +1069,7 @@ class Agent(
         val s = s0.copy(steps = s0.steps.closeRunning(null, now) + Step(UUID.randomUUID().toString(), turnNo, line, StepState.FAILED, null, now, now))
         val failed = withSay(s.copy(status = SessionStatus.FAILED), Say.Problem(line))
         store.save(failed)
-        runCatching { onStopped() }
+        runCatching { onStopped(id) }
         onStep("session $id failed: $line")
         trace.record(TraceEvent.TurnEnd(id, clock(), "failed", failed.traceKind(), why))
         runCatching { onProblem(failed, line) }

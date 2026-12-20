@@ -71,13 +71,20 @@ class CalendarGateTest {
         create() shouldBe CalendarGate.Result.Added(42)
     }
 
+    @Test fun stopInAnotherSessionKeepsThisCard() {
+        val id = ask()
+        gate.revoke("two")
+        gate.answered(id, true)
+        create() shouldBe CalendarGate.Result.Added(42)
+    }
+
     @Test fun stopRevokesBothYesAndUnansweredCards() {
         val id = ask()
-        gate.revoke()
+        gate.revoke("one")
         gate.answered(id, true)
         (create() is CalendarGate.Result.Ask) shouldBe true
         gate.answered(ask(), true)
-        gate.revoke()
+        gate.revoke("one")
         (create() is CalendarGate.Result.Ask) shouldBe true
         inserted shouldBe emptyList()
     }

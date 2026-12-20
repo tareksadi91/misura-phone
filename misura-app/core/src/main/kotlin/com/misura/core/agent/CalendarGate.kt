@@ -33,7 +33,7 @@ class CalendarGate(private val clock: () -> Long = System::currentTimeMillis, pr
         if (yes) pending += p.copy(yes = true, expires = clock() + validMs)
     }
 
-    @Synchronized fun revoke() { pending.clear() }
+    @Synchronized fun revoke(session: String?) { pending.removeAll { it.session == session } }
 
     @Synchronized fun create(event: CalendarCreate, session: String?, insert: (CalendarCreate) -> Long): Result {
         require(event.title.isNotBlank() && event.start < event.end) { "title and a positive event duration required" }

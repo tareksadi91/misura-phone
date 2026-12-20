@@ -49,7 +49,7 @@ class WidgetGate(private val clock: () -> Long = System::currentTimeMillis, priv
     }
 
     @Synchronized fun outcome(id: String): String? = outcomes.remove(id)
-    @Synchronized fun revoke() { pending.clear() }
+    @Synchronized fun revoke(session: String?) { pending.removeAll { it.session == session } }
 
     private fun doneKey(session: String?, spec: HabitSpec) = "$session|${spec.digest(Size.MEDIUM)}"
     private fun prune() {

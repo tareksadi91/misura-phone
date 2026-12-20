@@ -44,7 +44,7 @@ class RoutineGate(private val clock: () -> Long = System::currentTimeMillis, pri
     @Synchronized fun outcome(id: String): String? = outcomes.remove(id)
     private val outcomes = mutableMapOf<String, String>()
 
-    @Synchronized fun revoke() { pending.clear() }
+    @Synchronized fun revoke(session: String?) { pending.removeAll { it.key.startsWith("$session|") } }
 
     /** [routine] is stored by [store] when the user taps Save on the card. */
     @Synchronized fun save(routine: Routine, session: String?, store: (Routine) -> String): Result = ask("save:${routine.digest()}", session) { store(routine) }

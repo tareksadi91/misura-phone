@@ -657,7 +657,7 @@ class VoiceGoRouteTest {
         val r = Rig(this)
         val session = Json.parseToJsonElement(r.sent.first()).jsonObject["session"]!!.jsonObject
         session["instructions"]!!.jsonPrimitive.content.let { it shouldContain ANSWERS.trim(); (WAITS_OK.trim() in it) shouldBe false }
-        session["tools"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content } shouldBe listOf(DO_WORK, ANSWER)
+        session["tools"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content } shouldBe listOf(DO_WORK, STOP_WORK, ANSWER)
     }
 }
 

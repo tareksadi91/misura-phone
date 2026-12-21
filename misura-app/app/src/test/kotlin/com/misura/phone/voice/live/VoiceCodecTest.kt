@@ -24,7 +24,8 @@ class OpenAiVoiceTest {
     }
     @Test fun setupHasDoWorkWithoutArgumentsAndTheAnswerTool() {
         val s = json(c.setup()).obj("session")!!
-        val (tool, answer) = s.arr("tools")!!.map { it.jsonObject }
+        val (tool, stop, answer) = s.arr("tools")!!.map { it.jsonObject }
+        stop.str("name") shouldBe "stop_work"; stop.obj("parameters")!!.obj("properties")!!.keys shouldBe setOf("thread")
         tool.str("name") shouldBe "do_work"; tool.obj("parameters")!!.obj("properties")!!.keys shouldBe setOf("thread", "words")
         // 4 Dec walk: "navigate me there" after finding a pub went out as a new request, lost the place and searched again.
         tool.obj("parameters")!!.obj("properties")!!.obj("thread")!!.str("description")!! shouldContain "navigate me there"

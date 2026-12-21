@@ -46,6 +46,9 @@ internal const val WORDS = "words"
 internal fun List<VoiceEvent>.wordsOnlyWhenSplit() = if (size > 1) this else map { when (it) { is VoiceEvent.HandOver -> it.copy(words = null); is VoiceEvent.Answer -> it.copy(words = null); else -> it } }
 internal const val WORDS_IS = "Only when what the owner just said holds requests for different threads (\"send it, and start the navigation\"): call do_work once per part, each with its thread and this part of their words, as they said it. Leave it out otherwise."
 internal const val ANSWER = "answer_send"
+internal const val STOP_WORK = "stop_work"
+internal const val STOP_WORK_IS = "Stops a running request, only when the owner explicitly asks to stop or cancel it (\"stop that\", \"cancel the search\"). Give its thread. For \"cancel that, do X instead\" call stop_work for the old thread and do_work for X in the same turn. Never for silence, being interrupted, or a correction or change to the request: those go through do_work. Leave thread out when it is unclear which request."
+internal const val STOP_THREAD_IS = "The number of the thread to stop."
 internal const val ANSWER_IS = "The owner's answer to the message just read out to them: send true = yes, send it; false = no, don't."
 /** answer_send's own words: like do_work's, only when the same breath also held a request for another thread. */
 internal const val ANSWER_WORDS_IS = "Only when what the owner just said also holds a request for another thread (\"yes, and what time is it\"): this answer's part of their words, as they said it. Leave it out otherwise."
@@ -58,6 +61,8 @@ internal interface VoiceCodec {
     fun setup(): String
     fun audio(pcm: ByteArray): String
     fun result(callId: String, text: String): List<String>
+    /** A result with nothing to say: OpenAI does not speak for it; Gemini answers every tool response anyway. */
+    fun quietResult(callId: String, text: String): List<String> = result(callId, text)
     /** A result no call waits for (the call that asked was in an earlier conversation). */
     fun tell(text: String): List<String>
     /** A line for the voice's context that makes it say nothing. */

@@ -640,8 +640,6 @@ class Agent(
     private suspend fun loop(id: String, firstTurnNo: Int, deny: Set<String> = emptySet(), voice: Boolean = false) {
         val disabled = unavailableTools().toSet() + deny
         var sourcedThisTurn = false
-        // The ending shows a verified lookup answer with its sources (answer with lookup_id): its own words, never the model's.
-        var lookupShown = false
         var turnNo = firstTurnNo
         var calls = 0
         var viewErrors = 0
@@ -727,7 +725,7 @@ class Agent(
         val unsaved = LinkedHashMap<String, String>()
         // A verified lookup answer shows its own words, never the model's, so a refused memory leaves it standing (Codex/Astra, 21 Dec);
         // any other ending (a line, a question) still says Not saved.
-        fun notSaved() = unsaved.entries.lastOrNull { (name, _) -> !(lookupShown && tools[name]?.userOnly == true) }?.let { (name, reason) ->
+        fun notSaved(lookupShown: Boolean = false) = unsaved.entries.lastOrNull { (name, _) -> !(lookupShown && tools[name]?.userOnly == true) }?.let { (name, reason) ->
             (if (name == DISCARD_DRAFT) "Not discarded: " else "Not saved: ") + reason.replace(NOT_SAVED_PREFIX, "")
         }
         while (true) {
@@ -814,7 +812,6 @@ class Agent(
                                     if (sourcedThisTurn && "lookup_id" !in c.args) throw ViewError("Use the lookup_id to display the sourced answer")
                                     val answer = parseAnswer(c.args, records)
                                     sourced = answer.takeIf { it.citations.isNotEmpty() }
-                                    if (sourced != null) lookupShown = true
                                     pending += { setSay(id, answer) }
                                 }
                                 sourced?.let { JsonObject(accepted + ("display" to kotlinx.serialization.json.Json.encodeToJsonElement(Say.Answer.serializer(), it))) } ?: accepted
@@ -905,7 +902,8 @@ class Agent(
                         if (ended && !dropped) pending.forEach { it() }
                         // Every ending's line goes through here (answer, ask, show_* and code's hand-over lines): after a change that did not
                         // happen it says so, whatever the model wrote; the card's places, items or choices stay (Codex re-check P1).
-                        val shown = if (ended && !dropped) notSaved()?.also { line -> replaceLine(id, line) } else null
+                        // What the ending actually shows decides (Astra): a verified lookup answer with its sources keeps them.
+                        val shown = if (ended && !dropped) notSaved(lookupShown = (store.load(id)?.say as? Say.Answer)?.citations?.isNotEmpty() == true)?.also { line -> replaceLine(id, line) } else null
                         results.forEachIndexed { i, (c, r) -> trace.record(TraceEvent.Call(id, clock(), turnNo, i, if (specs.any { it.name == c.name }) c.name else "unknown", r.keys.toList(), errorCode(r))) }
                         val responses = results.map { (c, r) -> response(c, when {
                             dropped && c.name in VIEWS && r.containsKey("ok") -> error("not shown: the user said something new while you worked, see their words below", "superseded")

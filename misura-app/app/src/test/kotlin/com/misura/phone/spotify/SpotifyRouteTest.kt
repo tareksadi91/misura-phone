@@ -170,19 +170,30 @@ class SpotifyRouteTest {
         assertFalse(a.connected())
     }
 
-    @Test fun theSignInAcceptsOnlyTheExactCallbackWithItsStateOnce() = spotify().use { http ->
+    /** Spotify allows only HTTPS or loopback redirects (Personal apps): sign-in returns to a listener on this phone's 127.0.0.1. */
+    @Test fun theSignInTakesOnlyItsOwnStateOnTheLoopbackListenerAndConnectsOnce() = spotify().use { http ->
         runBlocking {
             val a = SpotifyAuth(prefs(), cipher, accounts = http.base).apply { clientId = "cid" }
-            val url = Uri.parse(a.authorizeUrl()!!)
-            assertEquals("S256", url.getQueryParameter("code_challenge_method"))
-            val state = url.getQueryParameter("state")!!
-            assertTrue(a.handle(Uri.parse("evil://spotify-auth?code=c&state=$state")).isFailure)
-            assertTrue(a.handle(Uri.parse("${SpotifyAuth.REDIRECT}?code=c&state=wrong")).isFailure)
-            // A stale tab's wrong state never burns the login in progress (Codex); the right one works once, then no more.
-            assertTrue(a.handle(Uri.parse("${SpotifyAuth.REDIRECT}?code=c&state=$state")).isSuccess)
-            assertTrue(a.handle(Uri.parse("${SpotifyAuth.REDIRECT}?code=c&state=$state")).isFailure)
+            val statuses = java.util.Collections.synchronizedList(mutableListOf<Int>()); var browser: Thread? = null
+            fun get(url: String) = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).run { responseCode.also { disconnect() } }
+            val r = a.connect({ page ->
+                val u = Uri.parse(page)
+                assertEquals("S256", u.getQueryParameter("code_challenge_method"))
+                val redirect = u.getQueryParameter("redirect_uri")!!
+                assertTrue(redirect, redirect.startsWith("http://127.0.0.1:") && redirect.endsWith(SpotifyAuth.PATH))
+                val state = u.getQueryParameter("state")!!
+                // The browser (and a stale tab) come back to the listener while connect() waits.
+                browser = kotlin.concurrent.thread {
+                    statuses += get("$redirect?code=c&state=stale")
+                    statuses += get("$redirect?code=c&state=$state")
+                }
+            }, waitMs = 5_000)
+            assertTrue(r.exceptionOrNull()?.toString() ?: "", r.isSuccess)
+            browser!!.join(5_000)
+            assertEquals(listOf(400, 200), statuses.toList())
             assertTrue(a.connected())
-            assertTrue(http.requests.single { it.path.startsWith("/api/token") }.body.contains("code_verifier="))
+            val token = http.requests.single { it.path.startsWith("/api/token") }.body
+            assertTrue(token, token.contains("code_verifier=") && token.contains("redirect_uri=http%3A%2F%2F127.0.0.1"))
         }
     }
 

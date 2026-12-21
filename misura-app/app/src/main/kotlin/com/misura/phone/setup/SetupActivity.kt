@@ -308,14 +308,16 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                     LaunchedEffect(Unit) { while (true) { spotifyOn = com.misura.phone.MisuraGraph.spotify.connected(); kotlinx.coroutines.delay(1_000) } }
                     Field(spotifyId, { spotifyId = it }, "Spotify client ID", singleLine = true,
                         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii))
-                    Text("Optional. From your own app at developer.spotify.com, with Redirect URI ${com.misura.phone.spotify.SpotifyAuth.REDIRECT}. Needs Premium.", style = ST.nav)
+                    Text("Optional. From your own app at developer.spotify.com, with Redirect URI ${com.misura.phone.spotify.SpotifyAuth.REDIRECT_HINT}. Needs Premium.", style = ST.nav)
                     if (spotifyOn) MButton("Disconnect Spotify", Kind.Secondary, Modifier.fillMaxWidth()) {
                         com.misura.phone.MisuraGraph.spotify.disconnect(); spotifyOn = false
                     } else MButton("Connect Spotify", Kind.Secondary, Modifier.fillMaxWidth(), enabled = spotifyId.isNotBlank()) {
                         com.misura.phone.MisuraGraph.spotify.clientId = spotifyId
-                        com.misura.phone.MisuraGraph.spotify.authorizeUrl()?.let { url ->
-                            runCatching { activity.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
-                        } ?: run { message = "Could not start the Spotify sign-in." }
+                        com.misura.phone.MisuraGraph.scope.launch {
+                            val r = com.misura.phone.MisuraGraph.spotify.connect({ url ->
+                                activity.runOnUiThread { runCatching { activity.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) } } })
+                            message = if (r.isSuccess) "Spotify connected." else "Spotify not connected: ${r.exceptionOrNull()?.message ?: "try again"}"
+                        }
                     }
                     if (search != null && search != SearchProvider.NATIVE) SecretField(searchKey, { searchKey = it }, "${search.label} key",
                         keyHint(search in saved.searchKeys, search in saved.unreadableSearchKeys, "Enter ${search.label} key"), !saving)

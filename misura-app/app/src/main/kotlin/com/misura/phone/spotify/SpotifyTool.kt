@@ -168,6 +168,9 @@ class SpotifyTool(
     private fun ok(r: Pair<Int, String>): String = when {
         r.first in 200..299 -> r.second
         r.first == 403 && "PREMIUM_REQUIRED" in r.second -> throw Refused("Spotify Premium is needed for this.")
+        // Spotify's guidance for Personal apps: name the likely causes of a 403.
+        r.first == 403 -> throw Refused("Spotify refused (403): the account may not be on the app's User Management list, the app owner may lack Premium, or a permission is missing (reconnect in Settings).")
+        r.first == 429 && "QUOTA_EXCEEDED" in r.second -> throw Refused("This Spotify app's request quota is used up for now.")
         r.first == 404 -> throw Refused("Spotify has no device to play on right now.")
         r.first == 429 -> throw Refused("Spotify asked to slow down; try again in a moment.")
         else -> throw Refused("Spotify answered ${r.first}.")

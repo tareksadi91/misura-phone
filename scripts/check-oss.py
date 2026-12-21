@@ -12,8 +12,6 @@ APP = ROOT / "misura-app/app"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 MAIN_EXPORTED = {
     ("activity", ".HomeActivity"): None,
-    # Spotify sign-in redirect: the browser must reach it; SpotifyAuth accepts only the exact URI with the pending state, once.
-    ("activity", ".spotify.SpotifyCallbackActivity"): None,
     ("service", ".notify.MisuraListener"): "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE",
     ("receiver", ".work.BootReceiver"): None,
     ("receiver", ".routine.RoutineReceiver"): None,

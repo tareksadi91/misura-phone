@@ -313,10 +313,9 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                     if (spotifyOn) MButton("Disconnect Spotify", Kind.Secondary, Modifier.fillMaxWidth()) {
                         com.misura.phone.MisuraGraph.spotify.disconnect(); spotifyOn = false
                     } else MButton("Connect Spotify", Kind.Secondary, Modifier.fillMaxWidth(), enabled = spotifyId.isNotBlank()) {
-                        com.misura.phone.MisuraGraph.spotify.clientId = spotifyId
                         // Scoped to this page: leaving Settings ends the sign-in and closes its listener (Codex).
                         spotifyScope.launch {
-                            val r = com.misura.phone.MisuraGraph.spotify.connect({ url ->
+                            val r = com.misura.phone.MisuraGraph.spotify.connect(spotifyId, { url ->
                                 runCatching { activity.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) } })
                             message = if (r.isSuccess) "Spotify connected." else "Spotify not connected: ${r.exceptionOrNull()?.message ?: "try again"}"
                         }

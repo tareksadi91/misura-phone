@@ -8,7 +8,7 @@ import com.misura.phone.store.privateString
 import com.misura.phone.store.putSecret
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -55,9 +55,10 @@ class SpotifyAuth(
      * carries this login's state (a stale tab or another app's request gets 400 and changes nothing). With PKCE any port works when
      * the path matches the registered [REDIRECT_HINT]. The verifier never leaves memory; the listener closes after one login or [waitMs].
      */
-    suspend fun connect(open: (String) -> Unit, waitMs: Int = 5 * 60_000): Result<Unit> {
-        // One sign-in at a time; a Disconnect meanwhile wins over a late callback (Codex).
+    suspend fun connect(id: String, open: (String) -> Unit, waitMs: Int = 5 * 60_000): Result<Unit> {
+        // One sign-in at a time; a Disconnect meanwhile wins over a late callback; the client ID changes only inside this guard (Codex).
         if (!signingIn.compareAndSet(false, true)) return Result.failure(IllegalStateException("a Spotify sign-in is already open"))
+        clientId = id
         val started = generation
         return try { Result.success(listen(open, waitMs, started)) }
             catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -70,38 +71,41 @@ class SpotifyAuth(
         val state = random(24); val verifier = random(64)
         val deadline = System.currentTimeMillis() + waitMs
         val server = withContext(Dispatchers.IO) { ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")) }
-        // Leaving Settings cancels the sign-in: the listener closes at once, so accept() returns (Codex).
-        val closer = currentCoroutineContext()[kotlinx.coroutines.Job]?.invokeOnCompletion { runCatching { server.close() } }
         val redirect = "http://127.0.0.1:${server.localPort}$PATH"
         val code = try {
             // The browser opens from the caller's own thread (Settings: Main), never by hopping to Main from here (#137's trap).
             open("$accounts/authorize?" + form("client_id" to id, "response_type" to "code", "redirect_uri" to redirect,
                 "state" to state, "code_challenge_method" to "S256", "code_challenge" to challenge(verifier), "scope" to SCOPES))
-            withContext(Dispatchers.IO) {
+            // Leaving Settings cancels the sign-in: a watcher closes the listener the moment cancellation starts, so a blocked
+            // accept() returns at once instead of holding the sign-in for minutes (Codex).
+            kotlinx.coroutines.coroutineScope {
+            val watcher = launch { try { kotlinx.coroutines.awaitCancellation() } finally { runCatching { server.close() } } }
+            try { withContext(Dispatchers.IO) {
                 var got: String? = null
                 while (got == null) {
                     // One deadline for the whole sign-in, not per request (Codex).
                     val left = deadline - System.currentTimeMillis()
                     if (left <= 0) error("the Spotify sign-in timed out")
                     server.soTimeout = left.toInt()
-                    val uri = try { server.accept().use { c -> answer(c, state) } }
+                    val c = try { server.accept() }
                         catch (e: java.net.SocketTimeoutException) { error("the Spotify sign-in timed out") }
-                        catch (e: java.io.IOException) { if (server.isClosed) throw e else null } // one bad connection never ends the sign-in
-                        ?: continue
+                    // One slow or broken connection is dropped and the listener goes on: it never ends the sign-in (Codex).
+                    val uri = c.use { runCatching { answer(it, state, minOf(5_000L, deadline - System.currentTimeMillis()).coerceAtLeast(1).toInt()) }.getOrNull() } ?: continue
                     uri.getQueryParameter("error")?.let { error("Spotify said: $it") }
                     got = uri.getQueryParameter("code") ?: error("no code from Spotify")
                 }
                 got!!
+            } } finally { watcher.cancel() }
             }
-        } finally { closer?.dispose(); runCatching { server.close() } } // closed as soon as the callback is in, before the exchange
+        } finally { runCatching { server.close() } } // closed as soon as the callback is in, before the exchange
         if (generation != started) error("Spotify was disconnected meanwhile")
         token(form("grant_type" to "authorization_code", "code" to code, "redirect_uri" to redirect, "client_id" to id, "code_verifier" to verifier), keepRefresh = null)
         if (generation != started) { disconnect(); error("Spotify was disconnected meanwhile") }
     }
 
     /** One request on the listener: only its first line, capped; this sign-in's state on the exact path gets 200, anything else 400. */
-    private fun answer(c: java.net.Socket, state: String): Uri? {
-        c.soTimeout = 5_000
+    private fun answer(c: java.net.Socket, state: String, readMs: Int): Uri? {
+        c.soTimeout = readMs
         val input = c.getInputStream(); val line = StringBuilder()
         while (line.length < 2048) { val b = input.read(); if (b < 0 || b == '\n'.code) break; if (b != '\r'.code) line.append(b.toChar()) }
         val target = line.split(' ').getOrNull(1) ?: return null

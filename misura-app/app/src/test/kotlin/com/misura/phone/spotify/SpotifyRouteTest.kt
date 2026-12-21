@@ -176,7 +176,7 @@ class SpotifyRouteTest {
             val a = SpotifyAuth(prefs(), cipher, accounts = http.base).apply { clientId = "cid" }
             val statuses = java.util.Collections.synchronizedList(mutableListOf<Int>()); var browser: Thread? = null
             fun get(url: String) = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).run { responseCode.also { disconnect() } }
-            val r = a.connect({ page ->
+            val r = a.connect("cid", { page ->
                 val u = Uri.parse(page)
                 assertEquals("S256", u.getQueryParameter("code_challenge_method"))
                 val redirect = u.getQueryParameter("redirect_uri")!!
@@ -196,6 +196,22 @@ class SpotifyRouteTest {
             assertTrue(a.connected())
             val token = http.requests.single { it.path.startsWith("/api/token") }.body
             assertTrue(token, token.contains("code_verifier=") && token.contains("redirect_uri=http%3A%2F%2F127.0.0.1"))
+        }
+    }
+
+    /** Leaving Settings mid sign-in closes the listener at once: a new sign-in starts right away, not minutes later (Codex). */
+    @Test fun leavingTheSignInFreesItAtOnce() = spotify().use { http ->
+        runBlocking {
+            val a = SpotifyAuth(prefs(), cipher, accounts = http.base)
+            val opened = CompletableDeferred<Unit>()
+            val first = launch(Dispatchers.Default) { a.connect("cid", { opened.complete(Unit) }, waitMs = 60_000) }
+            withTimeout(5_000) { opened.await() }
+            first.cancel()
+            withTimeout(3_000) { first.join() }
+            var reopened = false
+            val again = launch(Dispatchers.Default) { a.connect("cid", { reopened = true }, waitMs = 200) }
+            withTimeout(3_000) { again.join() }
+            assertTrue(reopened)
         }
     }
 

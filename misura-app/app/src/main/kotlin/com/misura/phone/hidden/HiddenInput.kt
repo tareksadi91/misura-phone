@@ -69,7 +69,7 @@ object HiddenInput {
         val clip = android.content.ClipData.newPlainText("Misura", text).apply {
             description.extras = android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
         }
-        val set = runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { svc.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip) } }.isSuccess
+        val set = runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { svc.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip) } }.isSuccess
         if (!set) return false
         pasted = text
         // Text already there (not the hint) is selected first, so the paste replaces it; if it can't be selected, set the text instead.

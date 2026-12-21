@@ -1007,8 +1007,10 @@ class UseApp(
                 // A delete goes without a card once per request; a second one asks (a wrong "the timer" took three timers, 1 Dec).
                 // ponytail: a delete control with no words or label at all is not counted, like the commit gate's own gap.
                 val del = word(::deleteWord)
-                // A delete word decides by the count even next to a commit word ("Delete post"): deleting stays on the phone (Codex review).
-                val label = if (del != null) del.takeIf { deletedHere || did.any { DELETED in it } } else word(::commitWord)
+                // A delete with no commit word decides by the count. One that also commits asks like any commit, in any order ("Remove and
+                // pay" paid unasked as the first delete, Astra 21 Dec); "Delete post" now asks too, friction never money (owner, 21 Dec).
+                val commit = word(::commitWord)
+                val label = if (del != null && commit == null) del.takeIf { deletedHere || did.any { DELETED in it } } else commit
                 // The live model ignored the hint (24 Nov, the Filters sheet until the step cap): a third same tap is not made.
                 val key = "${tapScreen(seen)}\u0000${e.words}${b.toList()}"
                 // Refused once per tap: the same words can hide progress (a value past the lines the model sees, a list growing below), so
@@ -1028,7 +1030,8 @@ class UseApp(
                 if (del != null) deletedHere = true
                 if (went == null) return "tap on ${e.line}: $UNCONFIRMED, so it may have landed. Look at the screen before tapping again" + if (del != null) " $DELETED" else ""
                 flat.tapped(seen, did)
-                if (del != null && label == null) return "tapped ${e.line} $DELETED"
+                // Every delete that went out is in the history, an approved one too: a run resumed after another card still counts it (Codex).
+                if (del != null) return "tapped ${e.line} $DELETED"
                 val before = earlier.firstOrNull() ?: return "tapped ${e.line}"
                 repeats++
                 return "tapped ${e.line}; you made the same tap on a same-looking screen at step $before. If it did not help then, try another route instead of repeating it"

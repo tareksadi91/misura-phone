@@ -526,7 +526,9 @@ class Agent(
             // The process died after a turn's words went in and before the model answered: nothing ran yet, so the turn simply runs now
             // (a carry-on's "Sent." is not lost, nor said twice: Codex P2 on step 3). Checked and run in this one queue entry, so words
             // that arrive meanwhile come after it and are never read as part of it (Codex P2 on 895be5b).
-            val last = store.turns(s.id).lastOrNull()
+            // Only a session that died mid-answer needs its last turn: reading every session's turns at start decrypted thousands of
+            // fields and blocked the store for ~40 s (phone, 21 Dec).
+            val last = if (s.status == SessionStatus.THINKING) store.turns(s.id).lastOrNull() else null
             if (s.status == SessionStatus.THINKING && s.pendingCalls == null && last?.role == "user" && last.texts().isNotEmpty()) {
                 checked.complete(Unit); run(s.id, last.content, last.origin, last.deny, last.voice); return@enqueue
             }

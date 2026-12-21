@@ -438,6 +438,18 @@ class AgentTest {
         texts shouldBe (0..40).map { "$it" }
     }
 
+    /** Phone, 21 Dec: at app start recover read every turn of the last 500 sessions (thousands of keystore decrypts, ~40 s of a blocked
+     *  store: a hand step's progress save waited 17-38 s). Only a session that died mid-answer needs its last turn. */
+    @Test fun recoverReadsTurnsOnlyOfSessionsThatDiedMidAnswer() = runTest {
+        val inner = InMemorySessionStore(); val read = mutableSetOf<String>()
+        val store = object : SessionStore by inner { override suspend fun turns(id: String) = inner.turns(id).also { read += id } }
+        val agent = Agent(store, ScriptedBrain(), emptyList(), { 0 }, this)
+        listOf("a", "b", "c").forEach { inner.save(Session(it, SessionStatus.IDLE, 0, 0)) }
+        inner.save(Session("t", SessionStatus.THINKING, 0, 0))
+        agent.recover(); advanceUntilIdle()
+        read shouldBe setOf("t")
+        inner.load("t")!!.status shouldBe SessionStatus.FAILED
+    }
     @Test fun recoverNeverOverwritesALiveTurn() = runTest {
         val r = agent(ScriptedBrain({ delay(5_000); text("the answer")() }))
         val id = r.agent.start("x", TurnOrigin.OWNER); advanceTimeBy(1_000)

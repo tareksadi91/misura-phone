@@ -303,6 +303,9 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                     Text("Spotify client ID", style = ST.nav)
                     var spotifyId by remember { mutableStateOf(com.misura.phone.MisuraGraph.spotify.clientId.orEmpty()) }
                     var spotifyOn by remember { mutableStateOf(com.misura.phone.MisuraGraph.spotify.connected()) }
+                    // Sign-in finishes in the browser: the row follows the live state, so Disconnect shows on return (Codex).
+                    // ponytail: a 1 s poll while this page is open; a listener on the prefs if it ever matters.
+                    LaunchedEffect(Unit) { while (true) { spotifyOn = com.misura.phone.MisuraGraph.spotify.connected(); kotlinx.coroutines.delay(1_000) } }
                     Field(spotifyId, { spotifyId = it }, "Spotify client ID", singleLine = true,
                         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii))
                     Text("Optional. From your own app at developer.spotify.com, with Redirect URI ${com.misura.phone.spotify.SpotifyAuth.REDIRECT}. Needs Premium.", style = ST.nav)

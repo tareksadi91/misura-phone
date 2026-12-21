@@ -48,7 +48,8 @@ class SpotifyRouteTest {
                 r.path == "/v1/me" -> 200 to """{"id":"me"}"""
                 r.path.startsWith("/v1/me/playlists") -> 200 to playlists
                 r.path.startsWith("/v1/me/player/devices") -> 200 to (synchronized(this) { devicesLeft.removeFirstOrNull() } ?: devices.last())
-                r.path.startsWith("/v1/me/player/play") -> 204 to ""
+                r.path.startsWith("/v1/me/player/play") || r.path.startsWith("/v1/me/player/pause") ||
+                    r.path.startsWith("/v1/me/player/next") || r.path.startsWith("/v1/me/player/previous") -> 204 to ""
                 r.path.startsWith("/v1/search") -> 200 to """{"tracks":{"items":[{"name":"Song","uri":"spotify:track:t1","artists":[{"name":"Band"}]}]}}"""
                 else -> 404 to "{}"
             }
@@ -56,15 +57,17 @@ class SpotifyRouteTest {
     private var devicesLeft = ArrayDeque<String>()
 
     /** Runs one owner turn: the model calls spotify with [args]; the isolated owner check answers [asked]. */
-    private fun turn(tool: SpotifyTool, args: JsonObject, asked: Boolean = true, words: String = "play my morning run playlist"): JsonObject? = runBlocking {
-        var result: JsonObject? = null; var step = 0
+    private fun turn(tool: SpotifyTool, args: JsonObject, asked: Boolean = true, words: String = "play my morning run playlist"): JsonObject? =
+        turnAll(tool, listOf(args), { asked }, words).lastOrNull()
+    private fun turnAll(tool: SpotifyTool, calls: List<JsonObject>, asked: (String) -> Boolean, words: String): List<JsonObject> = runBlocking {
+        val results = mutableListOf<JsonObject>(); var step = 0
         val brain = object : Brain {
             override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
                 if (tools.singleOrNull()?.name == OWNER_ASKED_TOOL) return BrainReply.Calls(buildJsonObject { put("role", "model") },
-                    listOf(ToolCall(null, OWNER_ASKED_TOOL, buildJsonObject { put("asked", asked) })))
-                turns.last().content["parts"]?.jsonArray?.firstNotNullOfOrNull { it.jsonObject["functionResponse"]?.jsonObject?.get("response")?.jsonObject }?.let { result = it }
+                    listOf(ToolCall(null, OWNER_ASKED_TOOL, buildJsonObject { put("asked", asked(system)) })))
+                turns.last().content["parts"]?.jsonArray?.mapNotNull { it.jsonObject["functionResponse"]?.jsonObject?.get("response")?.jsonObject }?.let { results += it }
                 return if (step++ == 0) BrainReply.Calls(buildJsonObject { put("role", "model"); putJsonArray("parts") {
-                    addJsonObject { putJsonObject("functionCall") { put("name", "spotify"); put("args", args) } } } }, listOf(ToolCall(null, "spotify", args)))
+                    calls.forEach { a -> addJsonObject { putJsonObject("functionCall") { put("name", "spotify"); put("args", a) } } } } }, calls.map { ToolCall(null, "spotify", it) })
                 else BrainReply.Text(buildJsonObject { put("role", "model"); putJsonArray("parts") { addJsonObject { put("text", "Done.") } } }, "Done.")
             }
         }
@@ -72,7 +75,7 @@ class SpotifyRouteTest {
         val sessions = InMemorySessionStoreForTest()
         val id = Agent(sessions, brain, listOf(tool), System::currentTimeMillis, scope).start(words, TurnOrigin.OWNER)
         withTimeout(10_000) { while (sessions.load(id)?.status !in setOf(SessionStatus.IDLE, SessionStatus.FAILED)) delay(10) }
-        scope.cancel(); result
+        scope.cancel(); results
     }
     private fun play(q: String) = buildJsonObject { put("action", "play"); put("query", q) }
     private fun plays(http: TinyHttp) = synchronized(http.requests) { http.requests.filter { it.path.startsWith("/v1/me/player/play") } }
@@ -91,11 +94,43 @@ class SpotifyRouteTest {
         assertEquals(emptyList<Any>(), plays(http))
     }
 
-    @Test fun twoOfTheOwnersPlaylistsWithTheSameNameAreAskedAboutAndNothingPlays() = spotify().use { http ->
-        val r = turn(SpotifyTool(auth(http), { false }, api = http.base), play("focus"))!!
-        assertEquals(2, r["choices"]!!.jsonArray.size)
-        assertNull(r["error"])
+    @Test fun twoOfTheOwnersPlaylistsWithTheSameNameAreAskedAboutThenTheChosenOnePlaysOnce() = spotify().use { http ->
+        val tool = SpotifyTool(auth(http), { false }, api = http.base)
+        val r = turn(tool, play("focus"))!!
+        val choices = r["choices"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(2, choices.size); assertNull(r["error"])
         assertEquals(emptyList<Any>(), plays(http))
+        // The owner says which (a typed or spoken follow-up): the call comes back with that choice's uri.
+        val pick = choices[1]["uri"]!!.jsonPrimitive.content
+        val r2 = turn(tool, buildJsonObject { put("action", "play"); put("query", "Focus"); put("uri", pick) }, words = "the second one")!!
+        assertNotNull(r2["playing"])
+        assertTrue(plays(http).single().body.contains(pick))
+    }
+
+    @Test fun aYesToPauseNeverCoversASkipInTheSameTurn() = spotify().use { http ->
+        val tool = SpotifyTool(auth(http), { false }, api = http.base)
+        val rs = turnAll(tool, listOf(buildJsonObject { put("action", "pause") }, buildJsonObject { put("action", "next") }),
+            asked = { "to pause" in it }, words = "pause it")
+        assertNotNull(rs.toString(), rs[0]["playing"])
+        assertTrue(rs.toString(), rs[1]["error"]!!.jsonPrimitive.content.contains("playback change"))
+        assertTrue(http.requests.any { it.path.startsWith("/v1/me/player/pause") })
+        assertFalse(http.requests.any { it.path.startsWith("/v1/me/player/next") })
+    }
+
+    @Test fun twoPhonesAreAskedAboutThenTheChosenOneIsUsed() = spotify(devices = listOf(TWO_PHONES)).use { http ->
+        val tool = SpotifyTool(auth(http), { false }, api = http.base)
+        val r = turn(tool, play("morning run"))!!
+        val d = r["choices"]!!.jsonArray.map { it.jsonObject["device"]!!.jsonPrimitive.content }
+        assertEquals(listOf("d1", "d2"), d)
+        turn(tool, buildJsonObject { put("action", "play"); put("query", "morning run"); put("device", "d2") }, words = "on the other phone")
+        assertTrue(plays(http).single().path.contains("device_id=d2"))
+    }
+
+    @Test fun aRefreshThatFailsForAnyOtherReasonKeepsTheLogin() = spotify(onToken = { 500 to "{}" }).use { http ->
+        val a = auth(http, expired = true)
+        val r = turn(SpotifyTool(a, { false }, api = http.base), play("morning run"))!!
+        assertTrue(r["error"]!!.jsonPrimitive.content.contains("try again"))
+        assertTrue(a.connected())
     }
 
     @Test fun spotifyClosedIsOpenedAndPlaysOnceItShowsUp() = spotify(devices = listOf(NONE, NONE, PHONE_IDLE)).use { http ->
@@ -137,10 +172,9 @@ class SpotifyRouteTest {
             val state = url.getQueryParameter("state")!!
             assertTrue(a.handle(Uri.parse("evil://spotify-auth?code=c&state=$state")).isFailure)
             assertTrue(a.handle(Uri.parse("${SpotifyAuth.REDIRECT}?code=c&state=wrong")).isFailure)
-            // The wrong state used the pending login up: a later correct-looking callback finds none.
+            // A stale tab's wrong state never burns the login in progress (Codex); the right one works once, then no more.
+            assertTrue(a.handle(Uri.parse("${SpotifyAuth.REDIRECT}?code=c&state=$state")).isSuccess)
             assertTrue(a.handle(Uri.parse("${SpotifyAuth.REDIRECT}?code=c&state=$state")).isFailure)
-            val again = Uri.parse(a.authorizeUrl()!!).getQueryParameter("state")!!
-            assertTrue(a.handle(Uri.parse("${SpotifyAuth.REDIRECT}?code=c&state=$again")).isSuccess)
             assertTrue(a.connected())
             assertTrue(http.requests.single { it.path.startsWith("/api/token") }.body.contains("code_verifier="))
         }
@@ -153,5 +187,6 @@ class SpotifyRouteTest {
         const val PHONE = """{"devices":[{"id":"d1","name":"Pixel","type":"Smartphone","is_active":true,"is_restricted":false}]}"""
         const val PHONE_IDLE = """{"devices":[{"id":"d1","name":"Pixel","type":"Smartphone","is_active":false,"is_restricted":false}]}"""
         const val NONE = """{"devices":[]}"""
+        const val TWO_PHONES = """{"devices":[{"id":"d1","name":"Pixel","type":"Smartphone","is_active":false},{"id":"d2","name":"Old phone","type":"Smartphone","is_active":false}]}"""
     }
 }

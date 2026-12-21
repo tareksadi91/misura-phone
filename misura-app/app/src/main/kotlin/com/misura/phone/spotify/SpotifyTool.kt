@@ -34,15 +34,17 @@ class SpotifyTool(
     override val spec = ToolSpec("spotify",
         "The owner's own Spotify account. action = play (query = what to play, kind = playlist | track | album | artist; " +
             "default playlist: the owner's own playlists first), pause, resume, next, previous, or now (what is playing). " +
-            "When the result lists choices, ask the owner which one and call play again with that exact name.",
-        schema("action" to "string", "query" to "string", "kind" to "string"))
+            "When the result lists choices, ask the owner which one, then call the same action again with that choice's uri (or device).",
+        schema("action" to "string", "query" to "string", "kind" to "string", "uri" to "string", "device" to "string"))
     override val app = "com.spotify.music"
     override val acts = true
     override val ownerRequest = true
-    override val ownerSubject = "what Spotify plays"
+    override val ownerSubject = "on Spotify"
     override val ownerRefusal = "not done: the owner did not ask for this playback change in their own words"
     override val notDone = "Not done: "
-    override fun ownerAction(args: JsonObject) = args.str("action").takeIf { it != "now" }?.let { "change" }
+    // Each action needs its own ask: a "pause" never covers a skip or a play in the same turn (Codex P1). Code's own verbs, never the query.
+    override fun ownerAction(args: JsonObject) = when (args.str("action")) { "play" -> "play something"; "pause" -> "pause"; "resume" -> "resume playback";
+        "next" -> "skip to the next track"; "previous" -> "go back a track"; else -> null }
     override fun label(args: JsonObject) = when (args.str("action")) { "play" -> "Playing on Spotify"; "now" -> "Checking Spotify"; else -> "Spotify" }
     override fun summary(result: JsonObject) = (result["playing"] as? JsonPrimitive)?.content
 
@@ -51,53 +53,61 @@ class SpotifyTool(
     override suspend fun run(args: JsonObject): JsonObject = try {
         when (val action = args.str("action")) {
             "now" -> now()
-            "play" -> play(args.str("query")?.trim().orEmpty(), args.str("kind") ?: "playlist")
-            "pause" -> control("PUT", "/v1/me/player/pause", wake = false)
-            "resume" -> control("PUT", "/v1/me/player/play", wake = true)
-            "next" -> control("POST", "/v1/me/player/next", wake = false)
-            "previous" -> control("POST", "/v1/me/player/previous", wake = false)
+            "play" -> play(args.str("query")?.trim().orEmpty(), args.str("kind") ?: "playlist", args.str("uri"), args.str("device"))
+            "pause" -> control("PUT", "/v1/me/player/pause", wake = false, args.str("device"))
+            "resume" -> control("PUT", "/v1/me/player/play", wake = true, args.str("device"))
+            "next" -> control("POST", "/v1/me/player/next", wake = false, args.str("device"))
+            "previous" -> control("POST", "/v1/me/player/previous", wake = false, args.str("device"))
             else -> err("action must be play, pause, resume, next, previous or now (got ${action ?: "none"})")
         }
     } catch (e: SpotifyAuth.NotConnected) { err(e.message ?: "Spotify isn't connected.") }
       catch (e: Refused) { err(e.message!!) }
+      catch (e: Ask) { buildJsonObject {
+          put("choices", buildJsonArray { e.choices.forEach { (id, label) -> add(buildJsonObject { put(e.field, id); put("label", label) }) } })
+          put("ask", "Several fit: ask the owner which one, then call again with that choice's ${e.field}.") } }
 
     private class Refused(why: String) : Exception(why)
+    /** Several things fit: the owner picks one, and the call comes back with its id ([uri] or [device]). */
+    private class Ask(val field: String, val choices: List<Pair<String, String>>) : Exception()
     private fun err(line: String) = buildJsonObject { put("error", line) }
 
     private suspend fun now(): JsonObject {
-        val (code, body) = call("GET", "/v1/me/player")
-        if (code == 204 || body.isBlank()) return buildJsonObject { put("playing", "Nothing is playing on Spotify.") }
+        val body = ok(call("GET", "/v1/me/player"))
+        if (body.isBlank()) return buildJsonObject { put("playing", "Nothing is playing on Spotify.") }
         val o = json.parseToJsonElement(body).jsonObject
         val item = o["item"] as? JsonObject ?: return buildJsonObject { put("playing", "Nothing is playing on Spotify.") }
         val on = (o["is_playing"] as? JsonPrimitive)?.booleanOrNull == true
         return buildJsonObject { put("playing", "${if (on) "Playing" else "Paused"}: ${describe(item)}"); put("device", (o["device"] as? JsonObject)?.str("name").orEmpty()) }
     }
 
-    private suspend fun play(query: String, kind: String): JsonObject {
-        if (query.isEmpty()) return err("play needs query: what to play")
-        if (kind !in KINDS) return err("kind must be playlist, track, album or artist")
-        val pick = if (kind == "playlist") ownPlaylist(query) ?: search(query, kind) else search(query, kind)
-        if (pick is Choices) return buildJsonObject { put("choices", buildJsonArray { pick.names.forEach { add(JsonPrimitive(it)) } }); put("ask", "Several match: ask the owner which one.") }
-        val (uri, name) = (pick as? Found) ?: return err("Nothing on Spotify matches \"${query.take(60)}\".")
-        val device = device(wake = true)
+    private suspend fun play(query: String, kind: String, chosen: String?, deviceId: String?): JsonObject {
+        val pick = if (chosen != null) {
+            if (!URI.matches(chosen)) return err("uri must be a spotify:playlist|track|album|artist: id from a choice")
+            Found(chosen, query.ifEmpty { "your pick" })
+        } else {
+            if (query.isEmpty()) return err("play needs query: what to play")
+            if (kind !in KINDS) return err("kind must be playlist, track, album or artist")
+            (if (kind == "playlist") ownPlaylist(query) ?: search(query, kind) else search(query, kind))
+                ?: return err("Nothing on Spotify matches \"${query.take(60)}\".")
+        }
+        val (uri, name) = pick
+        val device = device(wake = true, deviceId)
         val body = if (uri.startsWith("spotify:track:")) buildJsonObject { put("uris", buildJsonArray { add(JsonPrimitive(uri)) }) }
             else buildJsonObject { put("context_uri", uri) }
         ok(call("PUT", "/v1/me/player/play?device_id=${enc(device.id)}", body.toString()))
         return buildJsonObject { put("playing", "Playing $name on ${device.name}.") }
     }
 
-    private suspend fun control(method: String, path: String, wake: Boolean): JsonObject {
-        val device = device(wake)
+    private suspend fun control(method: String, path: String, wake: Boolean, deviceId: String?): JsonObject {
+        val device = device(wake, deviceId)
         ok(call(method, "$path?device_id=${enc(device.id)}", if (method == "PUT") "{}" else null))
         return buildJsonObject { put("playing", "Done on ${device.name}.") }
     }
 
-    private sealed interface Pick
-    private data class Found(val uri: String, val name: String) : Pick
-    private data class Choices(val names: List<String>) : Pick
+    private data class Found(val uri: String, val name: String)
 
     /** The owner's playlists (theirs before followed ones), whole name first, then the start of a name; ties are asked about. */
-    private suspend fun ownPlaylist(query: String): Pick? {
+    private suspend fun ownPlaylist(query: String): Found? {
         val me = json.parseToJsonElement(ok(call("GET", "/v1/me"))).jsonObject.str("id")
         val all = mutableListOf<JsonObject>()
         for (page in 0 until 4) {
@@ -113,12 +123,13 @@ class SpotifyTool(
             if (hits.isEmpty()) continue
             val best = hits.filter { owned(it) == owned(hits.first()) }
             if (best.size == 1) return Found(best[0].str("uri")!!, best[0].str("name")!!)
-            return Choices(best.take(5).map { p -> "${p.str("name")} (by ${(p["owner"] as? JsonObject)?.str("display_name") ?: "someone"}, ${((p["tracks"] as? JsonObject)?.get("total") as? JsonPrimitive)?.intOrNull ?: 0} songs)" })
+            // Feb 2026: Spotify renamed the playlist's tracks to items (Astra); either count is read.
+            throw Ask("uri", best.take(5).map { p -> p.str("uri")!! to "${p.str("name")} (by ${(p["owner"] as? JsonObject)?.str("display_name") ?: "someone"}, ${(((p["items"] ?: p["tracks"]) as? JsonObject)?.get("total") as? JsonPrimitive)?.intOrNull ?: 0} songs)" })
         }
         return null
     }
 
-    private suspend fun search(query: String, kind: String): Pick? {
+    private suspend fun search(query: String, kind: String): Found? {
         val o = json.parseToJsonElement(ok(call("GET", "/v1/search?type=$kind&limit=1&q=${enc(query)}"))).jsonObject
         val first = ((o["${kind}s"] as? JsonObject)?.get("items") as? JsonArray)?.firstOrNull { it is JsonObject } as? JsonObject ?: return null
         return Found(first.str("uri")!!, describe(first))
@@ -127,13 +138,14 @@ class SpotifyTool(
     private data class Device(val id: String, val name: String)
 
     /** The active device; else the one phone; several phones are asked about. Spotify closed: only play/resume wake it here. */
-    private suspend fun device(wake: Boolean): Device {
+    private suspend fun device(wake: Boolean, chosen: String? = null): Device {
         suspend fun list() = (json.parseToJsonElement(ok(call("GET", "/v1/me/player/devices"))).jsonObject["devices"] as? JsonArray).orEmpty()
             .mapNotNull { it as? JsonObject }.filter { (it["is_restricted"] as? JsonPrimitive)?.booleanOrNull != true && it.str("id") != null }
         fun choose(ds: List<JsonObject>): Device? {
+            chosen?.let { id -> return ds.firstOrNull { it.str("id") == id }?.let { Device(id, it.str("name")!!) } ?: throw Refused("That device isn't available on Spotify now.") }
             ds.firstOrNull { (it["is_active"] as? JsonPrimitive)?.booleanOrNull == true }?.let { return Device(it.str("id")!!, it.str("name")!!) }
             val phones = ds.filter { it.str("type") == "Smartphone" }
-            if (phones.size > 1) throw Refused("Spotify sees several phones (${phones.joinToString { it.str("name")!! }}): ask the owner which one.")
+            if (phones.size > 1) throw Ask("device", phones.map { it.str("id")!! to it.str("name")!! })
             return phones.singleOrNull()?.let { Device(it.str("id")!!, it.str("name")!!) }
         }
         choose(list())?.let { return it }
@@ -167,6 +179,7 @@ class SpotifyTool(
     companion object {
         const val API = "https://api.spotify.com"
         private val KINDS = setOf("playlist", "track", "album", "artist")
+        private val URI = Regex("spotify:(playlist|track|album|artist):[A-Za-z0-9]+")
         private fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
         internal fun norm(s: String) = s.lowercase().filter { it.isLetterOrDigit() || it.isWhitespace() }.trim().replace(Regex("\\s+"), " ")
         private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")

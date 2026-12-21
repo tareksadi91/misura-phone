@@ -40,7 +40,7 @@ class SpotifyAuth(
 
     fun connected(): Boolean = clientId != null && tokens() != null
 
-    fun disconnect() { prefs.edit().remove(TOKENS).remove(PENDING).apply() }
+    fun disconnect() { synchronized(prefs) { prefs.edit().remove(TOKENS).remove(PENDING).commit() } }
 
     /** The page the owner signs in on; null without a client ID or when the login can't be stored sealed. */
     fun authorizeUrl(): String? {
@@ -56,9 +56,13 @@ class SpotifyAuth(
     /** The redirect back from Spotify. Only the exact callback with the pending state counts; the pending login is used up first. */
     suspend fun handle(uri: Uri): Result<Unit> = runCatching {
         require(uri.scheme == SCHEME && uri.host == HOST) { "not the Spotify callback" }
-        val pending = prefs.privateString(PENDING, cipher)?.let { json.parseToJsonElement(it).jsonObject } ?: error("no login in progress")
-        prefs.edit().remove(PENDING).commit()
-        require(uri.getQueryParameter("state") == pending["state"]?.jsonPrimitive?.content) { "the login did not match" }
+        // The state is checked before the pending login is used up, in one step: a stale browser tab never burns the current login,
+        // and two callbacks can't both take it (Codex).
+        val pending = synchronized(prefs) {
+            val p = prefs.privateString(PENDING, cipher)?.let { json.parseToJsonElement(it).jsonObject } ?: error("no login in progress")
+            require(uri.getQueryParameter("state") == p["state"]?.jsonPrimitive?.content) { "the login did not match" }
+            prefs.edit().remove(PENDING).commit(); p
+        }
         uri.getQueryParameter("error")?.let { error("Spotify said: $it") }
         val code = uri.getQueryParameter("code") ?: error("no code from Spotify")
         val id = clientId ?: error("no client ID")
@@ -71,9 +75,15 @@ class SpotifyAuth(
         val t = tokens() ?: throw NotConnected("Spotify isn't connected. Connect it in Settings › Model and keys.")
         if (!force && t.expiresAt - 60_000 > clock()) return@withLock t.access
         val id = clientId ?: throw NotConnected("Spotify isn't connected: no client ID.")
-        runCatching { token(form("grant_type" to "refresh_token", "refresh_token" to t.refresh, "client_id" to id), keepRefresh = t.refresh) }
-            .getOrElse { disconnect(); throw NotConnected("Spotify signed Misura out. Connect it again in Settings.") }
-        tokens()!!.access
+        val (code, text) = http("POST", "$accounts/api/token", mapOf("Content-Type" to "application/x-www-form-urlencoded"),
+            form("grant_type" to "refresh_token", "refresh_token" to t.refresh, "client_id" to id))
+        // Only Spotify rejecting the login signs out; a dropped network or a rate limit keeps it (Codex, Astra).
+        if (code == 400 && "invalid_grant" in text) { synchronized(prefs) { if (tokens()?.refresh == t.refresh) disconnect() }
+            throw NotConnected("Spotify signed Misura out. Connect it again in Settings.") }
+        if (code != 200) throw NotConnected("Spotify didn't answer the sign-in check ($code); try again in a moment.")
+        // Stored only if this is still the login the refresh started from: a disconnect or a new sign-in meanwhile wins (Codex).
+        store(text, keepRefresh = t.refresh, onlyIfRefresh = t.refresh)
+        tokens()?.access ?: throw NotConnected("Spotify was disconnected.")
     }
 
     private data class Tokens(val access: String, val refresh: String, val expiresAt: Long)
@@ -86,11 +96,18 @@ class SpotifyAuth(
     private suspend fun token(body: String, keepRefresh: String?) {
         val (code, text) = http("POST", "$accounts/api/token", mapOf("Content-Type" to "application/x-www-form-urlencoded"), body)
         check(code == 200) { "token request failed ($code)" }
+        store(text, keepRefresh, onlyIfRefresh = null)
+    }
+
+    private fun store(text: String, keepRefresh: String?, onlyIfRefresh: String?) {
         val o = json.parseToJsonElement(text).jsonObject
         val access = o["access_token"]!!.jsonPrimitive.content
         val refresh = o["refresh_token"]?.jsonPrimitive?.content ?: keepRefresh ?: error("no refresh token")
         val expires = clock() + (o["expires_in"]?.jsonPrimitive?.longOrNull ?: 3600) * 1000
-        check(prefs.putSecret(TOKENS, buildJsonObject { put("access", access); put("refresh", refresh); put("expiresAt", expires) }.toString(), cipher)) { "could not store the login securely" }
+        synchronized(prefs) {
+            if (onlyIfRefresh != null && tokens()?.refresh != onlyIfRefresh) return
+            check(prefs.putSecret(TOKENS, buildJsonObject { put("access", access); put("refresh", refresh); put("expiresAt", expires) }.toString(), cipher)) { "could not store the login securely" }
+        }
     }
 
     companion object {

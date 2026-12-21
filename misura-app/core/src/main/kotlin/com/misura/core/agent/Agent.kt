@@ -746,12 +746,13 @@ class Agent(
             val reply = noReplyAfter(asked) { retryBlips { withTimeoutOrNull(callTimeoutMs) { brain.next(phone + systemPrompt(about(), disabled) + memory + finish + now, forModel(splitMixed(history)), specs.filter { it.name !in disabled && (!finishing || it.name in FINAL_VIEWS) }) } ?: throw BrainError("timeout", code = "timeout") } }
             reply.usage?.let { onStep("session $id model call: ${it.line()}") } // numbers only
             if (reply is BrainReply.Calls) savePending(id, PendingCalls())
-            if (reply is BrainReply.Text && sourcedThisTurn) {
-                val line = NO_RESULT_LINE
+            // A change the owner asked for that did not happen is said first, before the no-result line a plain reply after a lookup gets (Astra).
+            if (reply is BrainReply.Text) notSaved()?.let { line ->
                 store.append(id, Turn("model", JsonObject(userText(line) + ("role" to JsonPrimitive("model")))))
                 setSay(id, Say.Answer(line)); idle(id); return
             }
-            if (reply is BrainReply.Text) notSaved()?.let { line ->
+            if (reply is BrainReply.Text && sourcedThisTurn) {
+                val line = NO_RESULT_LINE
                 store.append(id, Turn("model", JsonObject(userText(line) + ("role" to JsonPrimitive("model")))))
                 setSay(id, Say.Answer(line)); idle(id); return
             }

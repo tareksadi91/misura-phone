@@ -640,6 +640,8 @@ class Agent(
     private suspend fun loop(id: String, firstTurnNo: Int, deny: Set<String> = emptySet(), voice: Boolean = false) {
         val disabled = unavailableTools().toSet() + deny
         var sourcedThisTurn = false
+        // The ending shows a verified lookup answer with its sources (answer with lookup_id): its own words, never the model's.
+        var lookupShown = false
         var turnNo = firstTurnNo
         var calls = 0
         var viewErrors = 0
@@ -723,8 +725,9 @@ class Agent(
         // later call of that tool succeeds. The outcome decides what the turn says, never the model's words: "Noted" after a save that was
         // refused or could not be sealed is replaced (Codex P1, Task 5). Typed and voice alike.
         val unsaved = LinkedHashMap<String, String>()
-        // A sourced lookup is shown in its own words, never the model's, so a refused memory leaves it standing (Codex/Astra, 21 Dec).
-        fun notSaved() = unsaved.entries.lastOrNull { (name, _) -> !(sourcedThisTurn && tools[name]?.userOnly == true) }?.let { (name, reason) ->
+        // A verified lookup answer shows its own words, never the model's, so a refused memory leaves it standing (Codex/Astra, 21 Dec);
+        // any other ending (a line, a question) still says Not saved.
+        fun notSaved() = unsaved.entries.lastOrNull { (name, _) -> !(lookupShown && tools[name]?.userOnly == true) }?.let { (name, reason) ->
             (if (name == DISCARD_DRAFT) "Not discarded: " else "Not saved: ") + reason.replace(NOT_SAVED_PREFIX, "")
         }
         while (true) {
@@ -811,6 +814,7 @@ class Agent(
                                     if (sourcedThisTurn && "lookup_id" !in c.args) throw ViewError("Use the lookup_id to display the sourced answer")
                                     val answer = parseAnswer(c.args, records)
                                     sourced = answer.takeIf { it.citations.isNotEmpty() }
+                                    if (sourced != null) lookupShown = true
                                     pending += { setSay(id, answer) }
                                 }
                                 sourced?.let { JsonObject(accepted + ("display" to kotlinx.serialization.json.Json.encodeToJsonElement(Say.Answer.serializer(), it))) } ?: accepted
@@ -837,8 +841,9 @@ class Agent(
                                     // outside text never enters it): asked → the turn says Not saved, never the model's "I'll remember that";
                                     // a preference Misura picked up itself ("I'm vegetarian, find dinner") → quiet, the real answer stays
                                     // (20 Dec log; Astra: ownerArgs finds what is worth learning, not whether a save was asked for). A check
-                                    // that can't run (step limit, timeout) stays quiet too: the turn never fails over it (Codex).
-                                    val asked = try { ownerAsked(c.name, "remember") } catch (_: TooManySteps) { false } catch (_: kotlinx.coroutines.TimeoutCancellationException) { false }
+                                    // that can't run (step limit, timeout, a provider error) stays quiet too: the turn never fails over it (Codex,
+                                    // Astra). ponytail: the check can take a turn's last work slot; a request still left then waits for the next turn.
+                                    val asked = try { ownerAsked(c.name, "remember") } catch (_: TooManySteps) { false } catch (_: kotlinx.coroutines.TimeoutCancellationException) { false } catch (_: BrainError) { false }
                                     if (asked) unsaved[c.name] = NOT_SAVED_AFTER_OUTSIDE
                                     error("not done: you read outside text in this turn, so nothing is written to memory now. If the user asked for it themselves, tell them to say it again on its own.", "after_outside_text")
                                 }

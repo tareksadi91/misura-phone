@@ -60,12 +60,17 @@ class StorageCipher(
     }
 
     // Failed authentication/key access never turns ciphertext into plaintext. Callers leave unreadable records intact.
-    private inline fun <T> read(block: () -> T): T? = try { block() } catch (_: Exception) { warn(); null }
+    private inline fun <T> read(block: () -> T): T? = try { slots.acquireUninterruptibly(); try { block() } finally { slots.release() } } catch (_: Exception) { warn(); null }
 
     companion object {
         const val PREFIX = "misura:enc:v1:"
         private const val FAMILY = "misura:enc:"
         val shared = StorageCipher(CachedKey(::storageKey))
+        /** Android's keystore prunes an app's oldest operations when it has too many open (phone, 21 Dec: dozens of decrypts at a
+         *  run's start failed with "Pruned"). Every key use, in any helper, waits for one of these few slots, uninterruptibly: an
+         *  interrupted wait must never turn into a failed seal and a plaintext write (Codex). */
+        const val KEYSTORE_OPS = 4
+        private val slots = java.util.concurrent.Semaphore(KEYSTORE_OPS)
     }
 }
 

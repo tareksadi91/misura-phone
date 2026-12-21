@@ -21,6 +21,20 @@ class StorageCipherTest {
     private fun newPrefs(): SharedPreferences = ApplicationProvider.getApplicationContext<Context>()
         .getSharedPreferences("crypto-test-${System.nanoTime()}", Context.MODE_PRIVATE)
 
+    /** Phone, 21 Dec: a run's start decrypted dozens of records at once; Android's keystore pruned the oldest operations
+     *  ("Pruned", KeyStoreException), so reads failed and stalled up to 41 s and a failed seal could write plaintext.
+     *  Keystore operations run a few at a time. */
+    @Test fun onlyAFewKeystoreOperationsRunAtOnce() {
+        val now = java.util.concurrent.atomic.AtomicInteger(); val most = java.util.concurrent.atomic.AtomicInteger()
+        val slow = StorageCipher({ val n = now.incrementAndGet(); most.accumulateAndGet(n, ::maxOf); Thread.sleep(30); now.decrementAndGet(); key }, { })
+        val sealed = cipher.encrypt("a record")
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(32)
+        val reads = (1..32).map { pool.submit<String?> { slow.decrypt(sealed) } }
+        reads.forEach { assertEquals("a record", it.get()) }
+        pool.shutdown()
+        assertTrue("at most ${StorageCipher.KEYSTORE_OPS} at once, saw ${most.get()}", most.get() <= StorageCipher.KEYSTORE_OPS)
+    }
+
     @Test fun textAndPhotoRoundTripsUseFreshIvsAndSurviveANewHelper() {
         val text = "Grüße\nprivate conversation"
         val first = cipher.encrypt(text)

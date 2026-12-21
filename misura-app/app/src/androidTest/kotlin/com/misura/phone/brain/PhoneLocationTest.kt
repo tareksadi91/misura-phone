@@ -41,6 +41,6 @@ class PhoneLocationTest {
         shell("pm grant ${ctx.packageName} android.permission.ACCESS_COARSE_LOCATION")
         PhoneLocation.held.keep(10.5 to 20.25, android.os.SystemClock.elapsedRealtimeNanos())
         shell("cmd location set-location-enabled false")
-        try { assertNull(PhoneLocation.now(ctx)) } finally { shell("cmd location set-location-enabled true"); PhoneLocation.held.keep(0.0 to 0.0, 0) } // left stale for the next test
+        try { assertNull(PhoneLocation.now(ctx)) } finally { shell("cmd location set-location-enabled true"); PhoneLocation.held.keep(0.0 to 0.0, android.os.SystemClock.elapsedRealtimeNanos() - (PhoneLocation.MAX_AGE_MS + 1) * 1_000_000) } // left expired for the next test: "time 0" was still fresh on a device up less than 10 min, so the next test read (0,0)
     }
 }

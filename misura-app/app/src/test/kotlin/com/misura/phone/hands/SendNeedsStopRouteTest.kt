@@ -193,6 +193,33 @@ class SendNeedsStopRouteTest {
     }
 
     /** The old question card (no prepared task): after the user's yes, the next run taps Send and its done is the outcome again. */
+    /** Astra, 21 Dec: a delete word took precedence and the first delete of a request goes without a card, so "Remove and pay" paid unasked.
+     *  A label that deletes and also commits asks, like any commit. */
+    @Test fun aDeleteThatAlsoPaysAsks() = runBlocking {
+        shadowOf(root).addChild(node(Rect(100, 400, 600, 500), text = "Remove and pay", clickable = true))
+        var taps = 0
+        HiddenInput.send = { _, _, cb -> taps++; cb.onCompleted(null); true }
+        val asked = hand(Script(call("tap", "i" to 3)), prepared = false).run(goal("remove the old card"))
+        assertNotNull("asks: $asked", asked["askUser"])
+        assertEquals(0, taps)
+    }
+    /** Codex, 21 Dec: an approved "Remove and pay" is a delete in the run's history, so a run resumed after it asks before a plain second delete. */
+    @Test fun anApprovedMixedDeleteStillCountsAsTheRequestsDelete() = runBlocking {
+        shadowOf(root).addChild(node(Rect(100, 400, 600, 500), text = "Remove and pay", clickable = true))
+        shadowOf(root).addChild(node(Rect(100, 600, 600, 700), text = "Delete", clickable = true))
+        var taps = 0
+        HiddenInput.send = { _, _, cb -> taps++; cb.onCompleted(null); true }
+        // Remove and pay (asks, yes, tapped), then Send (asks, yes: a new run resumes), then a plain Delete.
+        val h = hand(Script(call("tap", "i" to 3), call("tap", "i" to 3), call("tap", "i" to send), call("tap", "i" to send), call("tap", "i" to 4)), prepared = false)
+        val g = goal("remove the old card")
+        fun idOf(r: JsonObject) = ((r["askUser"] as JsonObject)["id"] as kotlinx.serialization.json.JsonPrimitive).content
+        h.answered(idOf(h.run(g)), true)
+        h.answered(idOf(h.run(g)), true)
+        val r = h.run(g)
+        assertEquals("the two approved taps only: $r", 2, taps)
+        assertNotNull("the plain delete after it asks: $r", r["askUser"])
+        h.releaseParked()
+    }
     /** Phone, 21 Dec: opening a Keep note titled "Buy oat milk" stopped at the gate, and the card's button read "Text note. Buy oat m".
      *  A long label is the tapped thing's own words: the button is a plain "Go ahead"; the line above it still says what is tapped. */
     @Test fun theCardsButtonNamesTheActionNotTheTappedWords() = runBlocking {

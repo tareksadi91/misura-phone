@@ -164,8 +164,8 @@ class Agent(
     private val maxCalls: Int = 8,
     private val callTimeoutMs: Long = 30_000,
     private val turnTimeoutMs: Long = 90_000,
-    /** A turn ended without finishing (the user talked over it, or it failed): permissions given for it are void. */
-    private val onStopped: () -> Unit = {},
+    /** A turn ended without finishing (the user talked over it, or it failed): permissions given for it are void. Only that session's: another conversation's waiting card keeps its yes (log review, 20 Dec). */
+    private val onStopped: (String) -> Unit = {},
     /** The user's briefing (who they are, what they like), read fresh each call; null = the built-in default. */
     private val about: () -> String? = { null },
     /** The phone itself ("Nothing A059, Android 16"), so a how-to look-up asks about this phone, not a generic one. Empty = left out. */
@@ -310,7 +310,7 @@ class Agent(
                 val s = store.load(sessionId) ?: return@enqueue
                 if (delete) {
                     (s.message?.all.orEmpty() + s.steps.mapNotNull { it.taskId }).distinct().forEach { drafter?.discard(it) }
-                    if ((s.say as? Say.Question)?.gate != null) onStopped()
+                    if ((s.say as? Say.Question)?.gate != null) onStopped(sessionId)
                     // ponytail: controller send records remain as evidence; deleting a conversation cannot recall a dispatched send.
                     store.delete(sessionId)
                     runCatching { onSettled(s) }
@@ -482,7 +482,7 @@ class Agent(
             val (deny, voice) = queues[id]?.let { q -> synchronized(steering) { q.deny to q.voice } } ?: (emptySet<String>() to false)
             return loop(id, turnNumber(store.turns(id)), deny, voice)
         }
-        if (result["error"] != null) fail(id, line) else { setSay(id, Say.Answer(line)); idle(id) }
+        if (result["error"] != null) fail(id, line, "step") else { setSay(id, Say.Answer(line)); idle(id) }
     }
 
     /**
@@ -579,16 +579,16 @@ class Agent(
             // The turn runs as its own job so the user's next words can stop it without stopping this session's queue.
             coroutineScope { async { withTimeout(turnTimeoutMs) { withContext(turnContext().minusKey(Job)) { if (direct != null) direct(id, turnNo) else loop(id, turnNo, deny, via) } } }.also { job -> queues[id]?.let { q -> q.turn = job; if (q.stopping) job.cancel() } }.await() }
         } catch (e: TimeoutCancellationException) {
-            fail(id, "Misura took too long to answer.${status()}")
+            fail(id, "Misura took too long to answer.${status()}", "turn_timeout")
         } catch (e: CancellationException) {
             currentCoroutineContext().ensureActive() // the whole agent is going away: let it
             // Only the turn was stopped. History stays valid, the running step says so, and the words that stopped it are next in the queue.
             closeOpenCalls(id, "interrupted by the user")
             store.load(id)?.let { s -> store.save(s.copy(steps = s.steps.closeRunning("stopped", clock()))) }
-            runCatching { onStopped() }
+            runCatching { onStopped(id) }
             onStep("session $id turn interrupted")
         } catch (e: NoReply) {
-            fail(id, "The model didn't reply in ${e.seconds} s.${status()}")
+            fail(id, "The model didn't reply in ${e.seconds} s.${status()}", "model_timeout")
         } catch (e: BrainError) {
             val reason = when {
                 e.code == "project" -> "no Cloud project set"
@@ -597,13 +597,13 @@ class Agent(
                 e.auth && e.code == "error" -> "Google credentials unavailable"
                 else -> e.code
             }
-            fail(id, "Misura can't reach the model ($reason).${status()}")
+            fail(id, "Misura can't reach the model ($reason).${status()}", "model_unreachable")
         } catch (e: TooManySteps) {
-            fail(id, "Misura needed too many steps for this.${status()}")
+            fail(id, "Misura needed too many steps for this.${status()}", "too_many_steps")
         } catch (e: ViewError) {
-            fail(id, "Misura couldn't show the answer.${status()}")
+            fail(id, "Misura couldn't show the answer.${status()}", "view")
         } catch (e: Exception) {
-            fail(id, "Something went wrong (${e.javaClass.simpleName}).${status()}") // e.message can carry user text
+            fail(id, "Something went wrong (${e.javaClass.simpleName}).${status()}", "crash:" + e.javaClass.simpleName.lowercase().take(30)) // e.message can carry user text
         } finally {
             // Words a step took but the turn never got to pass on (it failed or was stopped): they go into the thread as said,
             // ahead of whatever comes next, so they are neither lost nor carried into a later turn (Codex P2).
@@ -760,7 +760,7 @@ class Agent(
                     val pending = mutableListOf<suspend () -> Unit>()
                     fun view(f: () -> Unit): JsonObject = try { f(); ended = true; ok() } catch (e: ViewError) {
                         if (++viewErrors >= 2) throw e
-                        error(e.message!!)
+                        error(e.message!!, "view")
                     }
                     var asking = false
                     var quiet = false
@@ -825,16 +825,16 @@ class Agent(
                                 }
                             }
                             else -> tools[c.name]?.let { t ->
-                                if (handed.isNotEmpty() && (c.name to t.effectKey(c.args)) in handed) error("not done again: this was already handed over in this turn")
-                                else if (c.name == "use_app" && c.args.text("app") in handedApps) error("not done: this turn already handed something to that app; do not do it again there")
-                                else if (t.userOnly && outside) error("not done: you read outside text in this turn, so nothing is written to memory now. If the user asked for it themselves, tell them to say it again on its own.")
+                                if (handed.isNotEmpty() && (c.name to t.effectKey(c.args)) in handed) error("not done again: this was already handed over in this turn", "repeat")
+                                else if (c.name == "use_app" && c.args.text("app") in handedApps) error("not done: this turn already handed something to that app; do not do it again there", "repeat_app")
+                                else if (t.userOnly && outside) error("not done: you read outside text in this turn, so nothing is written to memory now. If the user asked for it themselves, tell them to say it again on its own.", "after_outside_text")
                                 else if (t.ownerRequest && t.ownerAction(c.args)?.let { !ownerAsked(c.name, it) } == true)
-                                    error(if (c.name == DISCARD_DRAFT) "not done: the owner did not ask to discard the pending message card in their own words" else OWNER_REFUSAL)
+                                    error(if (c.name == DISCARD_DRAFT) "not done: the owner did not ask to discard the pending message card in their own words" else OWNER_REFUSAL, "owner_not_asked")
                                 else {
                                     // The note's modality is the turn's own flag; whatever the model wrote there is replaced.
                                     val args = if (t.userOnly) ownerArgs(c.name)?.let { memoryArgs(t, it) }
                                         else if (c.name == NOTE_TOOL) JsonObject(c.args + (NOTE_VIA to JsonPrimitive(if (voice) "voice" else "typed"))) else c.args
-                                    if (args == null) error("not done: no memory change was supported by the user's own words")
+                                    if (args == null) error("not done: no memory change was supported by the user's own words", "no_owner_words")
                                     else runStep(id, turnNo, if (t is Directions) t.withPlaces(facts) else t, args).also { result ->
                                         t.doneLine(result)?.let { line ->
                                             handed += c.name to t.effectKey(c.args)
@@ -842,7 +842,10 @@ class Agent(
                                             if ((c.args["more"] as? JsonPrimitive)?.content != "true") { doneLines[index] = line; t.effectApp(result)?.let { handedApps += it } }
                                         }
                                         if (!t.userOnly) outside = true
-                                        if (c.name == "look_up" && result.sourcedAnswer() != null) sourcedThisTurn = true
+                                        // A web answer must be shown as sourced; once a later step did work in an app (Settings opened, 19 Dec
+                                        // log), the answer is what was done, and a plain line is right (log review, 20 Dec). A read keeps the rule.
+                                        if (c.name == "look_up") { if (result.sourcedAnswer() != null) sourcedThisTurn = true }
+                                        else if (t.acts && result["error"] == null) sourcedThisTurn = false
                                     }
                                 }
                             }
@@ -884,9 +887,9 @@ class Agent(
                         // Every ending's line goes through here (answer, ask, show_* and code's hand-over lines): after a change that did not
                         // happen it says so, whatever the model wrote; the card's places, items or choices stay (Codex re-check P1).
                         val shown = if (ended && !dropped) notSaved()?.also { line -> replaceLine(id, line) } else null
-                        results.forEachIndexed { i, (c, r) -> trace.record(TraceEvent.Call(id, clock(), turnNo, i, if (specs.any { it.name == c.name }) c.name else "unknown", r.keys.toList())) }
+                        results.forEachIndexed { i, (c, r) -> trace.record(TraceEvent.Call(id, clock(), turnNo, i, if (specs.any { it.name == c.name }) c.name else "unknown", r.keys.toList(), errorCode(r))) }
                         val responses = results.map { (c, r) -> response(c, when {
-                            dropped && c.name in VIEWS && r.containsKey("ok") -> error("not shown: the user said something new while you worked, see their words below")
+                            dropped && c.name in VIEWS && r.containsKey("ok") -> error("not shown: the user said something new while you worked, see their words below", "superseded")
                             // The thread on screen and the model read what was shown, not the line the model wrote.
                             shown != null && c.name in FINAL_VIEWS && r.containsKey("ok") -> JsonObject(r + (SHOWN to JsonPrimitive(shown)))
                             else -> r
@@ -1058,7 +1061,7 @@ class Agent(
         editSteps(id) { steps -> steps.map { if (it.id == stepId) it.copy(state = state, result = result, endedAt = clock()) else it } }
     private fun List<Step>.closeRunning(result: String?, now: Long) = map { if (it.state == StepState.RUNNING) it.copy(state = StepState.FAILED, result = result, endedAt = now) else it }
 
-    private suspend fun fail(id: String, line: String) {
+    private suspend fun fail(id: String, line: String, why: String? = null) {
         closeOpenCalls(id, line)
         val s0 = store.load(id)!!
         val now = clock()
@@ -1066,9 +1069,9 @@ class Agent(
         val s = s0.copy(steps = s0.steps.closeRunning(null, now) + Step(UUID.randomUUID().toString(), turnNo, line, StepState.FAILED, null, now, now))
         val failed = withSay(s.copy(status = SessionStatus.FAILED), Say.Problem(line))
         store.save(failed)
-        runCatching { onStopped() }
+        runCatching { onStopped(id) }
         onStep("session $id failed: $line")
-        trace.record(TraceEvent.TurnEnd(id, clock(), "failed", failed.traceKind()))
+        trace.record(TraceEvent.TurnEnd(id, clock(), "failed", failed.traceKind(), why))
         runCatching { onProblem(failed, line) }
         runCatching { onSettled(failed) }
     }
@@ -1078,7 +1081,7 @@ class Agent(
         put("parts", buildJsonArray { add(buildJsonObject { put("text", text) }); notes.filterNotNull().forEach { n -> add(buildJsonObject { put("text", n) }) } })
     }
     private fun ok() = buildJsonObject { put("ok", true) }
-    private fun error(msg: String) = buildJsonObject { put("error", msg) }
+    private fun error(msg: String, code: String? = null) = buildJsonObject { put("error", msg); code?.let { put(ERROR_CODE, it) } }
     private fun response(c: ToolCall, result: JsonObject) = buildJsonObject {
         putJsonObject("functionResponse") { put("name", c.name); c.id?.let { put("id", it) }; put("response", result) }
     }

@@ -35,6 +35,13 @@ class RoutineGateTest {
         saved shouldBe emptyList()
     }
 
+    @Test fun stopInAnotherSessionKeepsThisCard() {
+        val a = save() as RoutineGate.Result.Ask
+        gate.revoke("s2")
+        gate.answered(a.id, yes = true)
+        saved shouldBe listOf(r)
+    }
+
     @Test fun noExpiryAndRevokeDoNothing() {
         val a = save() as RoutineGate.Result.Ask
         gate.answered(a.id, yes = false)
@@ -42,7 +49,7 @@ class RoutineGateTest {
         now += 5 * 60_000 + 1
         gate.answered(b.id, yes = true)
         val c = save() as RoutineGate.Result.Ask
-        gate.revoke()
+        gate.revoke("s1")
         gate.answered(c.id, yes = true)
         saved shouldBe emptyList()
     }

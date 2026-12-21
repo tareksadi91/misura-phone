@@ -64,7 +64,7 @@ class RoutineTool(private val store: RoutineStore, private val gate: RoutineGate
     override fun summary(result: JsonObject) = result.s("summary")
     fun answered(id: String, yes: Boolean) = gate.answered(id, yes)
     fun outcome(id: String) = gate.outcome(id)
-    fun stopped() = gate.revoke()
+    fun stopped(session: String?) = gate.revoke(session)
     private fun err(m: String) = buildJsonObject { put("error", m) }
 
     override suspend fun run(args: JsonObject): JsonObject = when (args.s("action")) {

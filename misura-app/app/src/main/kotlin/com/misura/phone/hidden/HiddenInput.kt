@@ -37,8 +37,13 @@ object HiddenInput {
         return false
     }
 
-    /** Sets the text of the editable field at exactly these bounds (how [UseApp] names a field it saw). */
-    suspend fun setTextAt(s: DisplaySession, bounds: IntArray, text: String): Boolean {
+    /**
+     * Puts text in the editable field at exactly these bounds (how [UseApp] names a field it saw). With [paste] (content: a note, a message)
+     * the text goes in as a paste, an edit the app itself makes, because some apps ignore text set from outside: Google Keep showed the
+     * words and then saved an empty note (phone, 20 Dec). The paste goes through the clipboard (marked sensitive), so it replaces what the
+     * owner last copied. Searches and clearing still set the text directly. Paste refused or not read back exactly: set it directly.
+     */
+    suspend fun setTextAt(s: DisplaySession, bounds: IntArray, text: String, paste: Boolean = false): Boolean {
         require(s.displayId != 0) { "display 0 is the main screen" }
         if (ScreenReader.permissionQuestion(s.displayId)) return false
         val want = android.graphics.Rect(bounds[0], bounds[1], bounds[2], bounds[3])
@@ -50,8 +55,30 @@ object HiddenInput {
         val node = ScreenReader.root(s.displayId)?.let(::find) ?: return false
         // Typing puts focus in the field, as a finger would: Enter then goes where the words are (UseApp's Enter gate needs a focused field).
         node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        if (paste && text.isNotEmpty() && paste(node, text)) return true
         val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
         return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    /** What Misura last put on the clipboard to paste: never mistaken for something the owner copied (shortcut capture). */
+    @Volatile var pasted: String? = null
+        private set
+
+    private suspend fun paste(node: AccessibilityNodeInfo, text: String): Boolean {
+        val svc = MisuraAccessibility.instance ?: return false
+        val clip = android.content.ClipData.newPlainText("Misura", text).apply {
+            description.extras = android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+        }
+        val set = runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { svc.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip) } }.isSuccess
+        if (!set) return false
+        pasted = text
+        // Text already there (not the hint) is selected first, so the paste replaces it; if it can't be selected, set the text instead.
+        val there = if (node.isShowingHintText) 0 else node.text?.length ?: 0
+        if (there > 0 && !node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0); putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, there) })) return false
+        if (!node.performAction(AccessibilityNodeInfo.ACTION_PASTE)) return false
+        repeat(10) { if (node.refresh() && node.text?.toString() == text) return true; delay(50) }
+        return false
     }
 
     /** As [tap]: null = never confirmed. */

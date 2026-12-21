@@ -51,6 +51,7 @@ class SendNeedsStopRouteTest {
     private val display = 7
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val logs = mutableListOf<String>()
+    private val sessions = mutableListOf<String?>()
 
     // The chat screen: the open chat's name in the top bar, the message field, the Send button.
     private val field: AccessibilityNodeInfo = node(Rect(40, 2200, 900, 2300), editable = true)
@@ -90,7 +91,7 @@ class SendNeedsStopRouteTest {
     // Element numbers as flatten numbers this screen: 0 = the root (no words, not clickable: left out), so 0 title, 1 field, 2 Send.
     private val title = 0; private val fieldAt = 1; private val send = 2
 
-    private fun hand(brain: Brain, prepared: Boolean = true) = UseApp(Screen(), brain, maxActions = 6, ceiling = 6, budgetMs = 60_000, log = { synchronized(logs) { logs += it } }, scope = scope).also { h ->
+    private fun hand(brain: Brain, prepared: Boolean = true) = UseApp(Screen(), brain, maxActions = 6, ceiling = 6, budgetMs = 60_000, log = { synchronized(logs) { logs += it; sessions += UseApp.HAND_SESSION.get() } }, scope = scope).also { h ->
         if (prepared) h.prepareSend = { "task-1" }
     }
     private fun goal(g: String) = buildJsonObject { put("app", "com.chat"); put("goal", g) }
@@ -137,6 +138,28 @@ class SendNeedsStopRouteTest {
         h.releaseParked()
         assertNotNull(r["prepared"])
         assertTrue(logs.toString(), logs.any { "gate-refused:no-to" in it })
+    }
+
+    /** Log review (20 Dec): every step line of a run is filed under its session, the wait for the hidden screen is its own line, and a failed run
+     *  says why in a code word the trace keeps. */
+    @Test fun aRunsStepLinesCarryItsSessionItsWaitAndWhyItFailed() = runBlocking {
+        val h = hand(Script())
+        val r = kotlinx.coroutines.withContext(com.misura.core.agent.RunningFor("s-1")) { h.run(goal("send exactly \"running late\" to FriendB")) }
+        h.releaseParked()
+        assertEquals("budget", (r[com.misura.core.agent.ERROR_CODE] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertTrue(logs.toString(), logs.any { Regex("use_app \\S+: start waited=\\d+ms").matches(it) })
+        val mine = logs.indices.filter { logs[it].startsWith("use_app ") }
+        assertTrue(mine.isNotEmpty()); assertTrue(sessions.toString(), mine.all { sessions[it] == "s-1" })
+        assertNull(UseApp.HAND_SESSION.get())
+    }
+
+    /** Codex: the app slot of a step line is whatever the model put in `app`; the trace keeps it only when it is a package name. */
+    @Test fun theTraceKeepsOnlyPackageNamesInStepLines() {
+        assertEquals("use_app com.spotify.music #3: tap screen=4ms", UseApp.traceLine("use_app com.spotify.music #3: tap screen=4ms"))
+        assertEquals("use_app app: not a package", UseApp.traceLine("use_app my secret notes: start waited=0ms"))
+        assertEquals("use_app app: not a package", UseApp.traceLine("use_app Secret App #2: tap screen=1ms"))
+        assertEquals("use_app app: not a package", UseApp.traceLine("use_app my: secret: start waited=0ms"))
+        assertEquals("use_app near total=5ms", UseApp.traceLine("use_app near total=5ms"))
     }
 
     /** A send that runs out of steps is a failure, as before; the reason says budget. */

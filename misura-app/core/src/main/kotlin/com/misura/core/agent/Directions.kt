@@ -49,6 +49,8 @@ class Directions(
     /** Minutes from where the phone is now to a place for each way of travel, or null when they can't be had (no location, no Google). */
     private val times: (suspend (PlaceFact) -> Map<String, Int>?)? = null,
 ) : Tool {
+    /** Opens Maps on the way there: work in an app (Codex re-check: "drive me to tonight's concert" after a look_up). */
+    override val acts get() = true
     override val spec = ToolSpec("directions", "Navigate to a place from this session's find_places results. placeId = its returned id. " +
         "mode = walking, driving, bicycling or transit, from what the user said or what you know about them; without mode it returns the travel time for each way instead, so the user can choose. " +
         "preview = true only shows the route in Maps (the user asked to see or look at it), never starts navigation; " +

@@ -146,7 +146,7 @@ object MisuraGraph {
         // The run trace (debug builds, SYSTEM.md 11 Dec): the agent's turn and call events plus the hand's reviewed, word-free step lines, sealed on disk for 7 days.
         val trace = if (BuildConfig.DIAGNOSTICS) com.misura.phone.store.TraceStore(java.io.File(app.filesDir, "trace"), com.misura.phone.store.StorageCipher.shared, scope).also { traceStore = it } else null
         val useApp = com.misura.phone.hands.UseApp(hidden, ConfiguredHandBrain, { apps }, log = { line -> if (BuildConfig.DEBUG || BuildConfig.DIAGNOSTICS) android.util.Log.i("MisuraAgent", line)
-            if (line.startsWith("use_app ")) trace?.record(com.misura.core.agent.TraceEvent.Hand(null, System.currentTimeMillis(), line)) }, filesDir = app.filesDir, scope = scope,
+            if (line.startsWith("use_app ")) trace?.record(com.misura.core.agent.TraceEvent.Hand(com.misura.phone.hands.UseApp.HAND_SESSION.get(), System.currentTimeMillis(), com.misura.phone.hands.UseApp.traceLine(line))) }, filesDir = app.filesDir, scope = scope,
             // One location read per near run (a fresh warm fix when Misura was opened, else one read): its city, the pins and the map's dot.
             here = { com.misura.phone.brain.PhoneLocation.now(app) }, whereNow = { at -> at?.let { com.misura.phone.brain.PhoneLocation.city(app, it) } },
             // Item 7: map pins for near-me finds through the turn's own Google route (as find_places); no Google access = no lookup.
@@ -190,9 +190,10 @@ object MisuraGraph {
         val shortcutTool = com.misura.phone.shortcut.ShortcutTool(shortcuts, shortcutKeeper,
             com.misura.phone.shortcut.controllerSteps(sessions, tasks::load, controller::isChecking), appLabel,
             targets = shortcutLauncher, ownerWords = { id -> com.misura.core.agent.ownerUtterances(sessions.turns(id)) }, installedApps = { apps },
-            // One read per capture, through the shell user (Shizuku): "<set at>\n<text>".
+            // One read per capture, through the shell user (Shizuku): "<set at>\n<text>". What Misura itself pasted is not a copy (HiddenInput.pasted).
             copied = { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.misura.phone.hidden.ShizukuBridge.bind(app).readClip() }
-                ?.let { c -> c.substringBefore('\n').toLongOrNull()?.let { com.misura.phone.shortcut.ShortcutTool.Copied(c.substringAfter('\n'), it) } } })
+                ?.let { c -> c.substringBefore('\n').toLongOrNull()?.let { com.misura.phone.shortcut.ShortcutTool.Copied(c.substringAfter('\n'), it) } }
+                ?.takeIf { it.text != com.misura.phone.hidden.HiddenInput.pasted } })
         // Home widgets phase 2 (18 Dec): make_widget offers a pick card; its Add tap keeps the habit in the widget store.
         val widgetStore = com.misura.phone.widget.RoomWidgetStore(db)
         val makeWidget = com.misura.phone.widget.MakeWidgetTool(widgetStore, installed = { p -> runCatching { app.packageManager.getPackageInfo(p, 0) }.isSuccess })

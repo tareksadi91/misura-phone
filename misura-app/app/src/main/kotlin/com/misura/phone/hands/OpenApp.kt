@@ -29,6 +29,7 @@ class OpenApp(private val ctx: Context, private val appList: () -> List<Pair<Str
     override fun label(args: JsonObject) = "Opening ${appList().firstOrNull { it.second == pkg(args) }?.first ?: "the app"}"
     override fun summary(result: JsonObject): String? = null
     override fun appFor(args: JsonObject) = pkg(args)
+    override val acts get() = true
     override suspend fun run(args: JsonObject): JsonObject = buildJsonObject {
         val p = pkg(args)
         // Before bringParked: a parked screen on a protected app must not come to the front either.

@@ -2,6 +2,7 @@ package com.misura.phone.hands
 
 import com.misura.core.agent.Brain
 import com.misura.core.agent.RunningFor
+import kotlinx.coroutines.asContextElement
 import com.misura.core.agent.BrainError
 import com.misura.core.agent.blip
 import com.misura.core.agent.ToolCall
@@ -286,6 +287,7 @@ class UseApp(
     /** Null: the done step keeps its label; the outcome itself is Misura's answer, so it isn't said twice. */
     override fun summary(result: JsonObject): String? = null
     override fun appFor(args: JsonObject) = args.str("app")
+    override val acts get() = true
 
     override suspend fun run(args: JsonObject): JsonObject = run(args) {}
 
@@ -293,9 +295,11 @@ class UseApp(
     private val lock = Any()
     private var added: MutableList<String>? = null
     // New words can be a "don't": a yes given before them no longer counts, so the next send or pay tap asks again (Codex P1).
-    override fun steer(text: String): Boolean = synchronized(lock) { (added?.add(text) != null) }.also { if (it) stopped() }
-    /** A turn was stopped or failed, or words came in: the yes dies, and so does the screen that waited for it. */
-    fun stopped() { gate.revoke(); dropParked(asked = true, "revoked") }
+    override fun steer(text: String): Boolean = synchronized(lock) { (added?.add(text) != null).also { if (it) stopped(addedFor) } }
+    // The session whose run takes new words ([added]); set with it, under [lock].
+    private var addedFor: String? = null
+    /** A turn was stopped or failed, or words came in: that session's yes dies, and so does the screen that waited for it. Other sessions keep theirs. */
+    fun stopped(session: String?) { gate.revoke(session); dropParked(asked = true, "revoked") { it == session } }
 
     /**
      * Set by the graph (foundation step 1, 3 Dec): a message typed in an app and stopped right before its Send tap becomes a controller
@@ -351,7 +355,7 @@ class UseApp(
     /** The hand's type step. */
     private suspend fun typeInto(s: DisplaySession, e: Seen, text: String): String = when {
         !e.editable -> "${e.line} is not a field"
-        HiddenInput.setTextAt(s, e.bounds, text) -> { val t = Typed(text, e.bounds.toList(), topWords(s)); synchronized(typedOn) { typedOn[s] = t }; "typed \"$text\" into ${e.line}" }
+        HiddenInput.setTextAt(s, e.bounds, text, paste = !e.search) -> { val t = Typed(text, e.bounds.toList(), topWords(s)); synchronized(typedOn) { typedOn[s] = t }; "typed \"$text\" into ${e.line}" }
         else -> "typing into ${e.line} failed"
     }
     /** Your tap on the card. A no also lets the waiting screen go; a yes keeps it for the follow-up run. */
@@ -436,16 +440,21 @@ class UseApp(
             }
         }
     }
-    /** Lets go of the parked screen when it is the asked kind (or any, [asked] false). Callable from anywhere. */
-    private fun dropParked(asked: Boolean, why: String) {
-        val p = synchronized(lock) { parked?.takeIf { it.ask || !asked } } ?: return
+    /** Lets go of the parked screen when it is the asked kind (or any, [asked] false) and its session passes [of]. Callable from anywhere. */
+    private fun dropParked(asked: Boolean, why: String, of: (String?) -> Boolean = { true }) {
+        val p = synchronized(lock) { parked?.takeIf { (it.ask || !asked) && of(it.session) } } ?: return
         scope.launch(start = CoroutineStart.UNDISPATCHED) { hiddenOperation.withLock { releaseIfParked(p, why) } }
     }
     /** Before anything final (done, a question card): true = words came in that the model has not seen, so go round again. Otherwise no more words are taken. */
     private fun heardMore(mine: MutableList<String>, shown: Int): Boolean = synchronized(lock) { if (mine.size > shown) true else { if (added === mine) added = null; false } }
 
-    override suspend fun run(args: JsonObject, note: suspend (String) -> Unit): JsonObject {
+    // The session this run belongs to, on whichever thread runs it: the trace files its step lines under that session (log review, 20 Dec).
+    override suspend fun run(args: JsonObject, note: suspend (String) -> Unit): JsonObject =
+        kotlinx.coroutines.withContext(HAND_SESSION.asContextElement(coroutineContext[RunningFor]?.session)) { runFor(args, note) }
+
+    private suspend fun runFor(args: JsonObject, note: suspend (String) -> Unit): JsonObject {
         val t0 = System.nanoTime()
+        val session = coroutineContext[RunningFor]?.session
         // A near_user run (not a card tap): its fix is read once, when work() launches the app, and used for the city, the pins and the dot.
         val near = if ((args["near_user"] as? JsonPrimitive)?.booleanOrNull == true && args.str("item") == null)
             Near(here, whereNow, scope) { known -> log("use_app ${args.str("app")}: near_user city=${if (known) "known" else "unknown"}") } else null
@@ -454,12 +463,14 @@ class UseApp(
             withTimeoutOrNull(budgetMs + SAFETY_MS) {
                 hiddenOperation.withLock {
                     val pkg = args.str("app")
+                    // How long this run waited for another app run to finish (runs go one at a time): queue time, not work.
+                    log("use_app $pkg: start waited=${(System.nanoTime() - t0) / 1_000_000}ms")
                     withHiddenPackage(pkg) {
-                        try { flat = FlatTaps(); work(pkg, args, note, near).also { if (it["error"] != null) stopped() } }
-                        catch (e: kotlinx.coroutines.CancellationException) { stopped(); throw e }
+                        try { flat = FlatTaps(); work(pkg, args, note, near).also { if (it["error"] != null) stopped(session) } }
+                        catch (e: kotlinx.coroutines.CancellationException) { stopped(session); throw e }
                     }
                 }
-            } ?: err("took longer than ${(budgetMs + SAFETY_MS) / 1000} s; stopped"), near)
+            } ?: JsonObject(err("took longer than ${(budgetMs + SAFETY_MS) / 1000} s; stopped") + (com.misura.core.agent.ERROR_CODE to JsonPrimitive("timeout"))), near)
         logEnd(args.str("app"), r)
         if (near != null) {
             val ids = (r["items"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.str("id") }.orEmpty()
@@ -536,7 +547,7 @@ class UseApp(
         // Near the user the nearest may be further down: collect up to 10 (over at most 3 screens) whatever the cards wanted; the main model
         // picks from the distances (owner list item 3). Elsewhere the count still ends the run. No new locals in work(): each one is saved
         // and restored at every suspension point, and work() sits at the JVM method-size limit (collectOf, Near.resultScrolls).
-        val heard = mutableListOf<String>().also { synchronized(lock) { added = it } }
+        val heard = mutableListOf<String>().also { synchronized(lock) { added = it; addedFor = session } }
         // The slot is taken under the lock, so two runs never share a screen. It is used only for the same app and, after a question, the same goal
         // (or, after things were recorded, a show run); anything else lets it go and starts fresh.
         val old = synchronized(lock) { parked.also { parked = null } }?.also { it.timer?.cancel() }
@@ -769,7 +780,7 @@ class UseApp(
         suspend fun go(): JsonObject = play().also { r ->
             val reason = ended ?: when { "prepared" in r || "askUser" in r -> "gate-stop"; "result" in r -> "done"; else -> "error" }
             log("use_app $pkg: end reason=$reason goal=${if (sends) "send" else "other"}")
-        }
+        }.let { r -> if (r["error"] != null && com.misura.core.agent.ERROR_CODE !in r) JsonObject(r + (com.misura.core.agent.ERROR_CODE to JsonPrimitive(ended ?: "error"))) else r }
 
         private suspend fun play(): JsonObject {
         if (use != null) { runCatching { hidden.again(s) }; log("use_app $pkg: resumed kind=${use.kind} age_ms=${use.ageMs}") }
@@ -1238,6 +1249,17 @@ class UseApp(
     private fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
 
     companion object {
+        /** The session of the app run on this thread ([run] sets it): the trace's step lines carry it. Null outside a run. */
+        val HAND_SESSION = ThreadLocal<String?>()
+        private val PACKAGE = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+")
+        /** A step line as the trace keeps it: the app slot ("use_app <app> …") only when it is a package name, never words the model put there. */
+        fun traceLine(line: String): String {
+            val rest = line.removePrefix("use_app ")
+            if (rest.startsWith("near ")) return line
+            // A slot that is not a package name: the rest of the line may hold the model's words too, so none of it is kept (Codex re-check).
+            val app = rest.substringBefore(':').substringBefore(" #")
+            return if (PACKAGE.matches(app)) line else "use_app app: not a package"
+        }
         /** The goal wording the agent is told to use for a message (Agent.kt, draft_message's "can't be reached" reply). */
         /** Text copied off an app's screen, as one plain line: control characters and line breaks become spaces, runs of whitespace one space, cut at [max]. */
         internal fun oneLine(x: String, max: Int) = x.map { if (Character.isISOControl(it) || it == '\u2028' || it == '\u2029') ' ' else it }.joinToString("").replace(Regex("\\s+"), " ").trim().take(max).trim()

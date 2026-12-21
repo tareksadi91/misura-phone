@@ -303,6 +303,7 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                     Text("Spotify client ID", style = ST.nav)
                     var spotifyId by remember { mutableStateOf(com.misura.phone.MisuraGraph.spotify.clientId.orEmpty()) }
                     var spotifyOn by remember { mutableStateOf(com.misura.phone.MisuraGraph.spotify.connected()) }
+                    val spotifyScope = rememberCoroutineScope()
                     // Sign-in finishes in the browser: the row follows the live state, so Disconnect shows on return (Codex).
                     // ponytail: a 1 s poll while this page is open; a listener on the prefs if it ever matters.
                     LaunchedEffect(Unit) { while (true) { spotifyOn = com.misura.phone.MisuraGraph.spotify.connected(); kotlinx.coroutines.delay(1_000) } }
@@ -313,9 +314,10 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                         com.misura.phone.MisuraGraph.spotify.disconnect(); spotifyOn = false
                     } else MButton("Connect Spotify", Kind.Secondary, Modifier.fillMaxWidth(), enabled = spotifyId.isNotBlank()) {
                         com.misura.phone.MisuraGraph.spotify.clientId = spotifyId
-                        com.misura.phone.MisuraGraph.scope.launch {
+                        // Scoped to this page: leaving Settings ends the sign-in and closes its listener (Codex).
+                        spotifyScope.launch {
                             val r = com.misura.phone.MisuraGraph.spotify.connect({ url ->
-                                activity.runOnUiThread { runCatching { activity.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) } } })
+                                runCatching { activity.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) } })
                             message = if (r.isSuccess) "Spotify connected." else "Spotify not connected: ${r.exceptionOrNull()?.message ?: "try again"}"
                         }
                     }

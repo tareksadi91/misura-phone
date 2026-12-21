@@ -184,6 +184,8 @@ class SpotifyRouteTest {
                 val state = u.getQueryParameter("state")!!
                 // The browser (and a stale tab) come back to the listener while connect() waits.
                 browser = kotlin.concurrent.thread {
+                    // An empty connection (another app, a port scan) never ends the sign-in (Codex).
+                    java.net.Socket("127.0.0.1", Uri.parse(redirect).port).close()
                     statuses += get("$redirect?code=c&state=stale")
                     statuses += get("$redirect?code=c&state=$state")
                 }

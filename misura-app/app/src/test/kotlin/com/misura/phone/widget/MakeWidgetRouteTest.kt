@@ -81,7 +81,7 @@ class MakeWidgetRouteTest {
         sessions = RoomSessionStore(db, cipher = cipher)
         val none = GateOwner({ _, _ -> }, {})
         val gates = CardGates(none, none, none, none, tool)
-        agent = Agent(sessions, brain, listOf(tool), System::currentTimeMillis, scope, onChoose = gates.onChoose, chooseNote = gates.chooseNote)
+        agent = Agent(sessions, brain, listOf(tool), System::currentTimeMillis, scope, onChoose = gates.onChoose, chooseNote = gates.chooseNote, onStopped = gates.onStopped)
     }
     @After fun tearDown() { db.close() }
 
@@ -90,6 +90,21 @@ class MakeWidgetRouteTest {
         while (System.currentTimeMillis() < until) { val s = sessions.load(id); if (s != null && s.status.name == "IDLE") break; Thread.sleep(20) }
     }
     private fun card(id: String) = runBlocking { sessions.load(id)!!.say as Say.Question }
+
+    /** Log review 20 Dec: stopping one conversation (here: deleting it) voided every other conversation's waiting card. B's own card must die, A's must live. */
+    @Test fun stoppingOneConversationKeepsTheOthersPickCard() {
+        replies += call(description()); replies += call(description(title = "Evening stretch")); replies += text("Added.")
+        val a = runBlocking { agent.start("make me a widget for my daily meditation", TurnOrigin.OWNER) }; settle(a)
+        val b = runBlocking { agent.start("make me a widget for my evening stretch", TurnOrigin.OWNER) }; settle(b)
+        val bGate = card(b).gate!!
+        runBlocking { agent.delete(b).await() }
+        tool.answered(bGate, Size.SMALL.ordinal, card(a).widget) // B's card is void: its id adds nothing
+        assertTrue(runBlocking { store.all() }.isEmpty())
+        assertTrue(runBlocking { agent.choose(a, Size.MEDIUM.ordinal, sessions.load(a)!!.revision).await() }); settle(a)
+        val kept = runBlocking { store.all() }.single()
+        assertEquals(Size.MEDIUM, kept.spec.size)
+        assertEquals("Daily meditation", kept.spec.title)
+    }
 
     @Test fun addFromThePickCardKeepsTheHabitAndHomeShowsIt() {
         replies += call(description()); replies += text("Added.")

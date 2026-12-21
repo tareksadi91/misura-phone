@@ -67,7 +67,7 @@ class MakeWidgetTool(
     override fun summary(result: JsonObject) = (result["summary"] as? JsonPrimitive)?.content
     fun answered(id: String, choice: Int, shown: String?) = gate.answered(id, choice, shown?.let { runCatching { parseHabit(it) }.getOrNull() })
     fun outcome(id: String) = gate.outcome(id)
-    fun stopped() = gate.revoke()
+    fun stopped(session: String?) = gate.revoke(session)
     private fun err(m: String) = buildJsonObject { put("error", m) }
 
     override suspend fun run(args: JsonObject): JsonObject {

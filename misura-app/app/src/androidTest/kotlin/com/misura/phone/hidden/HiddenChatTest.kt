@@ -906,7 +906,7 @@ class HiddenChatTest {
         r["askUser"].shouldNotBeNull()
         check("""field \"something else\"""" in shown[3]) { shown[3] }
         shown.size shouldBe 4 // no done step: the tap was not made
-        hand.stopped(); gone() shouldBe true
+        hand.stopped(null); gone() shouldBe true
     }
 
     /** A no (or a revoke) closes the waiting screen; the next run launches fresh. */
@@ -926,7 +926,7 @@ class HiddenChatTest {
         seedChat()
         val hand = parkHand(openFriend, typeText("hello there"), tapSend)
         hand.run(parkGoal("send hello there to FriendB"))["askUser"].shouldNotBeNull()
-        hand.stopped()
+        hand.stopped(null)
         hand.parkedSession shouldBe null
         gone() shouldBe true
         hand.gate.allows(TEST_PKG, "Send") shouldBe false
@@ -1278,7 +1278,7 @@ class HiddenChatTest {
         val r = hand.run(parkGoal("find items", "count" to 3))
         r["askUser"] shouldBe null
         check("this is a search" in shown[2]) { shown[2] } // refused before the tap: the screen closes with the run, nothing was paid
-        hand.stopped()
+        hand.stopped(null)
     }
 
     /** A harmless Preview turns into Submit while the model thinks: the old words don't carry the tap through (it is refused and looked at again). */
@@ -1294,7 +1294,7 @@ class HiddenChatTest {
         check("the screen changed before the tap" in shown[2]) { shown[2] }
         r["askUser"].shouldNotBeNull() // the fresh Submit asks
         statusOnScreen() shouldBe "Status: none"
-        hand.stopped(); gone() shouldBe true
+        hand.stopped(null); gone() shouldBe true
     }
 
     /** The card says what the tap does in code's words (owner, 11 Dec: "tap Buy New?" did not say why it asked). Red before: the line ended at the question mark. */
@@ -1302,7 +1302,7 @@ class HiddenChatTest {
         val hand = parkHand(page("Gate page"), { t -> "tap" to args("i" to nth(t, "Pay", 0)) })
         prim(hand.run(parkGoal("look at the price of item a"))["askUser"] as JsonObject, "line") shouldBe "testapp: tap “Pay”? This may buy or pay."
         statusOnScreen() shouldBe "Status: none"
-        hand.stopped(); gone() shouldBe true
+        hand.stopped(null); gone() shouldBe true
     }
 
     /** "Submit" past the first 120 characters of a label still counts, and the card names it. */
@@ -1311,7 +1311,7 @@ class HiddenChatTest {
         val r = hand.run(parkGoal("look at the gate page"))
         prim(r["askUser"] as JsonObject, "line") shouldBe "testapp: tap “Submit”? This may post or submit something."
         statusOnScreen() shouldBe "Status: none"
-        hand.stopped(); gone() shouldBe true
+        hand.stopped(null); gone() shouldBe true
     }
 
     /** Enter with words typed in a form is a commit: no card without the name, a card with it, and only the yes presses it. */
@@ -1335,7 +1335,7 @@ class HiddenChatTest {
         val r = hand.run(parkGoal("note the word note"))
         prim(r["askUser"] as JsonObject, "line") shouldBe "Note"
         statusOnScreen() shouldBe "Status: none"
-        hand.stopped(); gone() shouldBe true
+        hand.stopped(null); gone() shouldBe true
     }
 
     /** A plain "Go" inside a "Send invite" control, and a wordless control whose "Post" sits off its centre: both ask (Codex review). */
@@ -1343,11 +1343,11 @@ class HiddenChatTest {
         val inside = parkHand(page("Gate page"), { t -> "tap" to args("i" to at(t, "Go")) })
         prim(inside.run(parkGoal("look at the gate page"))["askUser"] as JsonObject, "line") shouldBe "testapp: tap “Send invite”? This may send something."
         statusOnScreen() shouldBe "Status: none"
-        inside.stopped(); gone() shouldBe true
+        inside.stopped(null); gone() shouldBe true
         val wordless = parkHand(page("Gate page"), { t -> "tap" to args("i" to nth(t, "", 0)) })
         prim(wordless.run(parkGoal("look at the gate page again"))["askUser"] as JsonObject, "line") shouldBe "testapp: tap “Post”? This may post or submit something."
         statusOnScreen() shouldBe "Status: none"
-        wordless.stopped(); gone() shouldBe true
+        wordless.stopped(null); gone() shouldBe true
     }
 
     /** Share only opens a sheet (owner, 10 Dec 2026): tapped without a card; what is then sent in the app picked still asks. */
@@ -1365,7 +1365,7 @@ class HiddenChatTest {
         // What the hand saw after its tap: the press landed, no "screen changed" refusal.
         ("Status: shuffled" in shown.last()) shouldBe true
         ("screen changed" in shown.last()) shouldBe false
-        hand.stopped(); gone() shouldBe true
+        hand.stopped(null); gone() shouldBe true
     }
 
     /** Deleting stays on the phone: it needs no card (owner, 1 Dec 2026). Red before: the Delete tap stopped for a yes and nothing was deleted. */
@@ -1374,7 +1374,7 @@ class HiddenChatTest {
         val r = hand.run(parkGoal("delete item a"))
         r["askUser"] shouldBe null
         check("Status: deleted A" in shown[2]) { shown[2] }
-        hand.stopped()
+        hand.stopped(null)
     }
 
     /** One request deletes one thing without a card; a second delete in it asks and names its row (phone, 1 Dec: "delete the timer" took three). Red before: both went. */
@@ -1384,7 +1384,7 @@ class HiddenChatTest {
         val r = hand.run(parkGoal("delete item a"))
         prim(r["askUser"] as JsonObject, "line") shouldBe "testapp: tap “Delete”? · Item B" // a delete names its item; the word says what it does
         statusOnScreen() shouldBe "Status: deleted A"
-        hand.stopped(); gone() shouldBe true
+        hand.stopped(null); gone() shouldBe true
     }
 
     /** "Keep it" said while the model chose a Delete: no card guards a delete any more, so the new words must stop the tap (Codex review, 1 Dec). */
@@ -1394,7 +1394,7 @@ class HiddenChatTest {
         hand.run(parkGoal("delete item a"))
         check("the user said something new" in shown[2]) { shown[2] }
         check("Status: deleted A" !in shown.joinToString("\n")) { shown.last() }
-        hand.stopped()
+        hand.stopped(null)
     }
 
     /**
@@ -1434,7 +1434,7 @@ class HiddenChatTest {
         r["askUser"].shouldNotBeNull()
         (r["items"] as kotlinx.serialization.json.JsonArray).map { prim(it as JsonObject, "title") } shouldBe listOf("Blue lamp")
         statusOnScreen() shouldBe "Status: none"
-        hand.stopped(); gone() shouldBe true
+        hand.stopped(null); gone() shouldBe true
     }
 
     /** The list puts another item under the approved Pay while the screen waits: the yes does not cover it (Codex review). */
@@ -1448,7 +1448,7 @@ class HiddenChatTest {
         check(waitFor { ScreenReader.root(d)?.findAccessibilityNodeInfosByText("Item C")?.isNotEmpty() == true })
         hand.run(parkGoal("pay item a"))["askUser"].shouldNotBeNull()
         statusOnScreen() shouldBe "Status: none"
-        hand.stopped(); gone() shouldBe true
+        hand.stopped(null); gone() shouldBe true
     }
 
     // --- Browser-form audit, 21 Nov: Enter judged on the whole screen and the focused field; numbers stay in a row's identity. ---
@@ -1474,7 +1474,7 @@ class HiddenChatTest {
         val card = hand.run(parkGoal("reply yes to A"))["askUser"] as JsonObject
         prim(card, "label") shouldBe null
         prim(card, "line") shouldBe "testapp: press Enter?\nyes to A\nyes to B"
-        hand.stopped(); gone() shouldBe true
+        hand.stopped(null); gone() shouldBe true
     }
 
     /** A yes for Enter in form A does not press Enter once focus moved to form B. */
@@ -1486,7 +1486,7 @@ class HiddenChatTest {
         check(waitFor { focusedText() == "yes to B" }) { "focus never reached B: ${focusedText()}" }
         hand.run(parkGoal("reply yes to A"))["askUser"].shouldNotBeNull()
         statusOnScreen() shouldBe "Status: none"
-        hand.stopped(); gone() shouldBe true
+        hand.stopped(null); gone() shouldBe true
     }
 
     /** Focus unchanged: the yes presses Enter in form A, once. */
@@ -1523,7 +1523,7 @@ class HiddenChatTest {
         check(waitFor { ScreenReader.root(d)?.findAccessibilityNodeInfosByText("202")?.isNotEmpty() == true })
         hand.run(parkGoal("pay record 101"))["askUser"].shouldNotBeNull()
         statusOnScreen() shouldBe "Status: none"
-        hand.stopped(); gone() shouldBe true
+        hand.stopped(null); gone() shouldBe true
     }
 
     /** Enter in a search box stays one step: no card. */
@@ -1544,7 +1544,7 @@ class HiddenChatTest {
         statusOnScreen() shouldBe "Status: none"
         hand.run(parkGoal("pay item b"))["askUser"].shouldNotBeNull() // another goal, fresh screen, row A: asks again
         statusOnScreen() shouldBe "Status: none"
-        hand.stopped(); gone() shouldBe true
+        hand.stopped(null); gone() shouldBe true
     }
 
     /**

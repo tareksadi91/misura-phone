@@ -60,7 +60,7 @@ class Calendar(private val ctx: Context, private val gate: CalendarGate = Calend
         ctx.packageManager.resolveActivity(android.content.Intent.makeMainSelectorActivity(android.content.Intent.ACTION_MAIN, android.content.Intent.CATEGORY_APP_CALENDAR), 0)?.activityInfo?.packageName
     }
     fun answered(id: String, yes: Boolean) = gate.answered(id, yes)
-    fun stopped() = gate.revoke()
+    fun stopped(session: String?) = gate.revoke(session)
 
     override suspend fun run(args: JsonObject): JsonObject = withContext(Dispatchers.IO) {
         val action = args.s("action")

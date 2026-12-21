@@ -56,7 +56,7 @@ class CommitGate(private val clock: () -> Long = System::currentTimeMillis, priv
     /** You tapped a choice on the card with this id. */
     @Synchronized fun answered(id: String, yes: Boolean) { val t = asked.remove(id) ?: return; if (yes) granted += t to clock() + validMs }
     /** A turn was stopped or failed: a yes it didn't use must not wait around for some later goal (Codex P1). The next commit tap asks again. */
-    @Synchronized fun revoke() { granted.clear() }
+    @Synchronized fun revoke(session: String?) { granted.removeAll { it.first.session == session } }
     /**
      * May this tap go through? Uses the yes up. A yes given to a card that showed a message only counts while [fits] says the
      * screen still holds that same chat and text: different words or another chat on the second run = a new card.

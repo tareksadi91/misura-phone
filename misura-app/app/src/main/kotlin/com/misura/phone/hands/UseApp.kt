@@ -295,9 +295,11 @@ class UseApp(
     private val lock = Any()
     private var added: MutableList<String>? = null
     // New words can be a "don't": a yes given before them no longer counts, so the next send or pay tap asks again (Codex P1).
-    override fun steer(text: String): Boolean = synchronized(lock) { (added?.add(text) != null) }.also { if (it) stopped() }
-    /** A turn was stopped or failed, or words came in: the yes dies, and so does the screen that waited for it. */
-    fun stopped() { gate.revoke(); dropParked(asked = true, "revoked") }
+    override fun steer(text: String): Boolean = synchronized(lock) { (added?.add(text) != null).also { if (it) stopped(addedFor) } }
+    // The session whose run takes new words ([added]); set with it, under [lock].
+    private var addedFor: String? = null
+    /** A turn was stopped or failed, or words came in: that session's yes dies, and so does the screen that waited for it. Other sessions keep theirs. */
+    fun stopped(session: String?) { gate.revoke(session); dropParked(asked = true, "revoked") { it == session } }
 
     /**
      * Set by the graph (foundation step 1, 3 Dec): a message typed in an app and stopped right before its Send tap becomes a controller
@@ -438,9 +440,9 @@ class UseApp(
             }
         }
     }
-    /** Lets go of the parked screen when it is the asked kind (or any, [asked] false). Callable from anywhere. */
-    private fun dropParked(asked: Boolean, why: String) {
-        val p = synchronized(lock) { parked?.takeIf { it.ask || !asked } } ?: return
+    /** Lets go of the parked screen when it is the asked kind (or any, [asked] false) and its session passes [of]. Callable from anywhere. */
+    private fun dropParked(asked: Boolean, why: String, of: (String?) -> Boolean = { true }) {
+        val p = synchronized(lock) { parked?.takeIf { (it.ask || !asked) && of(it.session) } } ?: return
         scope.launch(start = CoroutineStart.UNDISPATCHED) { hiddenOperation.withLock { releaseIfParked(p, why) } }
     }
     /** Before anything final (done, a question card): true = words came in that the model has not seen, so go round again. Otherwise no more words are taken. */
@@ -452,6 +454,7 @@ class UseApp(
 
     private suspend fun runFor(args: JsonObject, note: suspend (String) -> Unit): JsonObject {
         val t0 = System.nanoTime()
+        val session = coroutineContext[RunningFor]?.session
         // A near_user run (not a card tap): its fix is read once, when work() launches the app, and used for the city, the pins and the dot.
         val near = if ((args["near_user"] as? JsonPrimitive)?.booleanOrNull == true && args.str("item") == null)
             Near(here, whereNow, scope) { known -> log("use_app ${args.str("app")}: near_user city=${if (known) "known" else "unknown"}") } else null
@@ -463,8 +466,8 @@ class UseApp(
                     // How long this run waited for another app run to finish (runs go one at a time): queue time, not work.
                     log("use_app $pkg: start waited=${(System.nanoTime() - t0) / 1_000_000}ms")
                     withHiddenPackage(pkg) {
-                        try { flat = FlatTaps(); work(pkg, args, note, near).also { if (it["error"] != null) stopped() } }
-                        catch (e: kotlinx.coroutines.CancellationException) { stopped(); throw e }
+                        try { flat = FlatTaps(); work(pkg, args, note, near).also { if (it["error"] != null) stopped(session) } }
+                        catch (e: kotlinx.coroutines.CancellationException) { stopped(session); throw e }
                     }
                 }
             } ?: JsonObject(err("took longer than ${(budgetMs + SAFETY_MS) / 1000} s; stopped") + (com.misura.core.agent.ERROR_CODE to JsonPrimitive("timeout"))), near)
@@ -544,7 +547,7 @@ class UseApp(
         // Near the user the nearest may be further down: collect up to 10 (over at most 3 screens) whatever the cards wanted; the main model
         // picks from the distances (owner list item 3). Elsewhere the count still ends the run. No new locals in work(): each one is saved
         // and restored at every suspension point, and work() sits at the JVM method-size limit (collectOf, Near.resultScrolls).
-        val heard = mutableListOf<String>().also { synchronized(lock) { added = it } }
+        val heard = mutableListOf<String>().also { synchronized(lock) { added = it; addedFor = session } }
         // The slot is taken under the lock, so two runs never share a screen. It is used only for the same app and, after a question, the same goal
         // (or, after things were recorded, a show run); anything else lets it go and starts fresh.
         val old = synchronized(lock) { parked.also { parked = null } }?.also { it.timer?.cancel() }

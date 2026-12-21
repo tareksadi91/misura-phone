@@ -55,9 +55,11 @@ class CommitGateTest {
 
     @Test fun aYesFromAStoppedTurnIsGone() {
         val g = CommitGate()
-        g.answered(g.ask("pkg", "Delete"), yes = true)
-        g.revoke()
-        check(!g.allows("pkg", "Delete"))
+        g.answered(g.ask("pkg", "Delete", session = "A"), yes = true)
+        g.answered(g.ask("pkg", "Delete", session = "B"), yes = true)
+        g.revoke("A")
+        check(!g.allows("pkg", "Delete", "A"))
+        check(g.allows("pkg", "Delete", "B"))   // another conversation's yes stays
     }
 
     @Test fun aYesForAMessageOnlyCoversThatChatAndThoseWords() {

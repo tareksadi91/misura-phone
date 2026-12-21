@@ -166,9 +166,8 @@ object MisuraGraph {
         val brainPrefs = app.getSharedPreferences("brain", Context.MODE_PRIVATE)
         spotify = com.misura.phone.spotify.SpotifyAuth(app.getSharedPreferences("spotify", Context.MODE_PRIVATE))
         val spotifyTool = com.misura.phone.spotify.SpotifyTool(spotify, launch = {
-            com.misura.phone.access.AppAccess.refusal("com.spotify.music") == null &&
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { com.misura.phone.hands.openApp(app, "com.spotify.music") }
-        })
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { com.misura.phone.hands.openApp(app, "com.spotify.music") }
+        }, refusal = { com.misura.phone.access.AppAccess.refusal("com.spotify.music") })
         credentials = com.misura.phone.setup.CredentialSettings(brainPrefs)
         if (BuildConfig.DEBUG) voiceAbout = { com.misura.phone.brain.aboutWithNotes(brainPrefs.privateString(com.misura.phone.debug.ABOUT_KEY), com.misura.phone.brain.notes(brainPrefs), max = com.misura.phone.voice.live.VOICE_ABOUT_MAX, notesRoom = 700) }
         if (BuildConfig.DEBUG) references = com.misura.phone.brain.References(java.io.File(app.filesDir, "references"), brainPrefs, System::currentTimeMillis,

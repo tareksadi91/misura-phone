@@ -126,6 +126,12 @@ class SpotifyRouteTest {
         assertTrue(plays(http).single().path.contains("device_id=d2"))
     }
 
+    @Test fun spotifyBlockedInSettingsDoesNothingAtAll() = spotify().use { http ->
+        val r = turn(SpotifyTool(auth(http), { true }, api = http.base, refusal = { "Misura doesn't work with this app" }), buildJsonObject { put("action", "pause") })!!
+        assertTrue(r["error"]!!.jsonPrimitive.content.startsWith("Misura doesn't work with this app"))
+        assertEquals(emptyList<Any>(), http.requests)
+    }
+
     @Test fun aRefreshThatFailsForAnyOtherReasonKeepsTheLogin() = spotify(onToken = { 500 to "{}" }).use { http ->
         val a = auth(http, expired = true)
         val r = turn(SpotifyTool(a, { false }, api = http.base), play("morning run"))!!

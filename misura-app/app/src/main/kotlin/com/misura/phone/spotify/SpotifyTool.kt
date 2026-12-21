@@ -27,6 +27,8 @@ class SpotifyTool(
     private val auth: SpotifyAuth,
     /** Opens Spotify on this phone (access rules apply); true when it started. Only play and resume may wake it. */
     private val launch: suspend () -> Boolean,
+    /** Why Misura may not work with Spotify now (the owner blocked it in Settings), or null. Checked for every action (Codex). */
+    private val refusal: () -> String? = { null },
     private val api: String = API,
     private val pollMs: Long = 500,
     private val wakeMs: Long = 6_000,
@@ -50,7 +52,7 @@ class SpotifyTool(
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    override suspend fun run(args: JsonObject): JsonObject = try {
+    override suspend fun run(args: JsonObject): JsonObject = refusal()?.let { err("$it.") } ?: try {
         when (val action = args.str("action")) {
             "now" -> now()
             "play" -> play(args.str("query")?.trim().orEmpty(), args.str("kind") ?: "playlist", args.str("uri"), args.str("device"))

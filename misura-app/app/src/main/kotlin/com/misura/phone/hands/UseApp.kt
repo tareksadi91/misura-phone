@@ -77,6 +77,12 @@ private val SEARCH_WORDS = setOf("search", "query", "suche", "suchen", "url", "o
 private fun searchy(x: String) = x.substringAfter(":id/").split(Regex("[^\\p{L}]+|(?<=\\p{Ll})(?=\\p{Lu})")).any { it.lowercase() in SEARCH_WORDS }
 
 /** What a question card calls a gated control: its first words when they say what it does, else the commit word itself ("Submit" behind a long label). */
+/** A question card's button. A real button's own words when they fit ("Delete post", "Submit and pay"); a longer label is a tapped thing's
+ *  own words (phone, 21 Dec: opening a note titled "Buy oat milk" gave a button "Text note. Buy oat m"), so the button says "Delete" for a
+ *  delete or a plain "Go ahead", never a word picked out of it (Codex: "Delete post" must not read "Post"). The line names what is tapped. */
+fun buttonWord(label: String): String = cardLabel(label).trim().let { w -> if (w.length <= BUTTON_MAX) w else deleteWord(w)?.replaceFirstChar { it.uppercase() } ?: "Go ahead" }
+private const val BUTTON_MAX = 20
+
 fun cardWords(label: String): String = cardLabel(label).let { l -> l.take(30).takeIf { commitWord(it) != null } ?: commitWord(l)?.replaceFirstChar { it.uppercase() } ?: l.take(30) }
 
 /** Text and hidden label that differ only in case ("DELETE / Delete", a tester's Clock card, Nov 2026) read once: the one not all in capitals. */
@@ -941,7 +947,7 @@ class UseApp(
                 if (heardMore(heard, words.size)) return refused("heard", "not done: the user said something new, see The user added")
                 prepareMessage(s, pkg, app, label, target, out, fields)?.let { return this@Run.out(it) } // the prepared card, with what this run recorded
                 val askId = gate.ask(pkg, label, out, session, goal = norm(goalIn), at = at, row = row)
-                val short = cardWords(label)
+                val short = buttonWord(label)
                 keep = Parked(s, pkg, goal, true, did.toList(), session)
                 // What this run recorded goes back with the question: found things are never lost at a gate (owner, 11 Dec).
                 return this@Run.out(buildJsonObject {

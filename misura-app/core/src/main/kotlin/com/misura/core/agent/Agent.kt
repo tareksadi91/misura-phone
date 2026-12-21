@@ -73,6 +73,8 @@ const val SENT_GO = "Sent. Go on with what is left of my request. If nothing is 
 const val SHOWN = "shown"
 private val NOT_SAVED_PREFIX = Regex("^not saved:\\s*", RegexOption.IGNORE_CASE)
 const val OWNER_REFUSAL = "not done: the owner did not ask for a note change in their own words"
+/** What a refused memory save after outside text says, when the owner's own words asked for it (20 Dec log). */
+const val NOT_SAVED_AFTER_OUTSIDE = "this turn read outside text, and nothing is written to memory after that. Say it again on its own."
 const val NO_RESULT_LINE = "The search returned sources, but the answer did not identify which result to show."
 
 private fun Turn.texts() = (content["parts"] as? JsonArray).orEmpty().mapNotNull { ((it as? JsonObject)?.get("text") as? JsonPrimitive)?.content }
@@ -721,7 +723,8 @@ class Agent(
         // later call of that tool succeeds. The outcome decides what the turn says, never the model's words: "Noted" after a save that was
         // refused or could not be sealed is replaced (Codex P1, Task 5). Typed and voice alike.
         val unsaved = LinkedHashMap<String, String>()
-        fun notSaved() = unsaved.entries.lastOrNull()?.let { (name, reason) ->
+        // A sourced lookup is shown in its own words, never the model's, so a refused memory leaves it standing (Codex/Astra, 21 Dec).
+        fun notSaved() = unsaved.entries.lastOrNull { (name, _) -> !(sourcedThisTurn && tools[name]?.userOnly == true) }?.let { (name, reason) ->
             (if (name == DISCARD_DRAFT) "Not discarded: " else "Not saved: ") + reason.replace(NOT_SAVED_PREFIX, "")
         }
         while (true) {
@@ -829,7 +832,16 @@ class Agent(
                             else -> tools[c.name]?.let { t ->
                                 if (handed.isNotEmpty() && (c.name to t.effectKey(c.args)) in handed) error("not done again: this was already handed over in this turn", "repeat")
                                 else if (c.name == "use_app" && c.args.text("app") in handedApps) error("not done: this turn already handed something to that app; do not do it again there", "repeat_app")
-                                else if (t.userOnly && outside) error("not done: you read outside text in this turn, so nothing is written to memory now. If the user asked for it themselves, tell them to say it again on its own.", "after_outside_text")
+                                else if (t.userOnly && outside) {
+                                    // Refused before anyone looked at whether the owner asked. The isolated yes/no check (owner's words only,
+                                    // outside text never enters it): asked → the turn says Not saved, never the model's "I'll remember that";
+                                    // a preference Misura picked up itself ("I'm vegetarian, find dinner") → quiet, the real answer stays
+                                    // (20 Dec log; Astra: ownerArgs finds what is worth learning, not whether a save was asked for). A check
+                                    // that can't run (step limit, timeout) stays quiet too: the turn never fails over it (Codex).
+                                    val asked = try { ownerAsked(c.name, "remember") } catch (_: TooManySteps) { false } catch (_: kotlinx.coroutines.TimeoutCancellationException) { false }
+                                    if (asked) unsaved[c.name] = NOT_SAVED_AFTER_OUTSIDE
+                                    error("not done: you read outside text in this turn, so nothing is written to memory now. If the user asked for it themselves, tell them to say it again on its own.", "after_outside_text")
+                                }
                                 else if (t.ownerRequest && t.ownerAction(c.args)?.let { !ownerAsked(c.name, it) } == true)
                                     error(if (c.name == DISCARD_DRAFT) "not done: the owner did not ask to discard the pending message card in their own words" else OWNER_REFUSAL, "owner_not_asked")
                                 else {

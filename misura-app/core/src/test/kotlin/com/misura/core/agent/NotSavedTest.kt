@@ -74,4 +74,39 @@ class NotSavedTest {
         (store.load(id)!!.say as Say.Answer).line.startsWith("Not saved") shouldBe true
         thread(store.turns(id)).single().answer!!.startsWith("Not saved") shouldBe true
     }
+
+    /** 20 Dec log (a1793354): the owner asked to remember something in a turn that also read outside text; the save was refused and the
+     *  model's "I'll remember that" stood. A memory tool refused after outside text says Not saved when the owner's own words asked. */
+    private class Memo : Tool {
+        var saved = 0
+        override val spec = ToolSpec("remember", "test", JsonObject(emptyMap()))
+        override val userOnly = true
+        override suspend fun run(args: JsonObject): JsonObject { saved++; return buildJsonObject { put("remembered", "x") } }
+        override fun label(args: JsonObject) = "Remembering"
+        override fun summary(result: JsonObject): String? = null
+    }
+    private class Reader : Tool {
+        override val spec = ToolSpec("read", "test", JsonObject(emptyMap()))
+        override suspend fun run(args: JsonObject) = buildJsonObject { put("text", "a page") }
+        override fun label(args: JsonObject) = "Reading"
+        override fun summary(result: JsonObject): String? = null
+    }
+    private val memo = call("remember", buildJsonObject { put("fact", "oat milk") })
+    @Test fun aMemoryTheOwnerAskedForRefusedAfterOutsideTextSaysNotSaved() = runTest {
+        val store = InMemorySessionStore(); val m = Memo()
+        // read (outside text) → remember (refused) → the isolated yes/no check: the owner asked → the model claims success.
+        val agent = Agent(store, ScriptedBrain(call("read"), memo, yes, text("I'll remember that.")), listOf(Reader(), m), { 0 }, this)
+        val id = agent.start("look it up and remember I like oat milk", TurnOrigin.OWNER); advanceUntilIdle()
+        m.saved shouldBe 0
+        store.load(id)!!.say shouldBe Say.Answer("Not saved: $NOT_SAVED_AFTER_OUTSIDE")
+        thread(store.turns(id)).single().answer shouldBe "Not saved: $NOT_SAVED_AFTER_OUTSIDE"
+    }
+    @Test fun aMemoryMisuraPickedUpItselfRefusedAfterOutsideTextStaysSilent() = runTest {
+        val store = InMemorySessionStore(); val m = Memo()
+        // "I'm vegetarian, find dinner" kind: no save asked for, the refusal stays quiet and the real answer stands (Astra).
+        val agent = Agent(store, ScriptedBrain(call("read"), memo, no, text("It opens at nine.")), listOf(Reader(), m), { 0 }, this)
+        val id = agent.start("when does it open", TurnOrigin.OWNER); advanceUntilIdle()
+        m.saved shouldBe 0
+        store.load(id)!!.say shouldBe Say.Answer("It opens at nine.")
+    }
 }

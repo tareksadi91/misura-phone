@@ -8,6 +8,7 @@ import com.misura.phone.store.privateString
 import com.misura.phone.store.putSecret
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.InetAddress
@@ -62,7 +63,8 @@ class SpotifyAuth(
         val started = generation
         return try { Result.success(listen(open, waitMs, started)) }
             catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { Result.failure(e) }
+            // Leaving Settings closes the listener; that socket error is the cancellation, not a failed sign-in (Codex P3).
+            catch (e: Exception) { kotlin.coroutines.coroutineContext.ensureActive(); Result.failure(e) }
             finally { signingIn.set(false) }
     }
 

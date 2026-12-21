@@ -32,6 +32,7 @@ internal class VoiceLink(
     private val desk = deskFor(object : VoiceSpeaker {
         override fun reply(callId: String, text: String) = send { given++; codec.result(callId, text) }
         override fun tell(text: String) = send { given++; codec.tell(text) }
+        override fun settle(callId: String, text: String) = send { codec.quietResult(callId, text) }
         override fun note(text: String) = send { codec.note(text) }
         override val answers get() = codec.answers
         override val reportsSpeech get() = true

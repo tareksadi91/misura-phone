@@ -61,6 +61,8 @@ internal interface VoiceCodec {
     fun setup(): String
     fun audio(pcm: ByteArray): String
     fun result(callId: String, text: String): List<String>
+    /** A result with nothing to say: OpenAI does not speak for it; Gemini answers every tool response anyway. */
+    fun quietResult(callId: String, text: String): List<String> = result(callId, text)
     /** A result no call waits for (the call that asked was in an earlier conversation). */
     fun tell(text: String): List<String>
     /** A line for the voice's context that makes it say nothing. */

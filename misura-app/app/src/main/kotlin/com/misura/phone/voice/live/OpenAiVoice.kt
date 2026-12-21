@@ -72,14 +72,11 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
     override fun audio(pcm: ByteArray) = buildJsonObject { put("type", "input_audio_buffer.append"); put("audio", b64(pcm)) }.toString()
 
     /** The result goes into the conversation at once; asking for speech waits until nothing is being said. */
-    override fun result(callId: String, text: String) = buildList {
-        add(buildJsonObject {
-            put("type", "conversation.item.create")
-            putJsonObject("item") { put("type", "function_call_output"); put("call_id", callId); put("output", text) }
-        }.toString())
-        ask = true
-        speakIfFree()?.let { add(it) }
-    }
+    override fun result(callId: String, text: String) = quietResult(callId, text) + listOfNotNull(run { ask = true; speakIfFree() })
+    override fun quietResult(callId: String, text: String) = listOf(buildJsonObject {
+        put("type", "conversation.item.create")
+        putJsonObject("item") { put("type", "function_call_output"); put("call_id", callId); put("output", text) }
+    }.toString())
     override fun tell(text: String) = note(text) + listOfNotNull(run { ask = true; speakIfFree() })
     override fun note(text: String) = listOf(buildJsonObject {
         put("type", "conversation.item.create")

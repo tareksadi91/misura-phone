@@ -45,6 +45,8 @@ sealed interface VoiceEvent {
 /** How the desk talks back: [reply] answers a call. [answers] = the voice has the answer tool (OpenAI), so a waiting message is read back and a spoken yes or no settles it. */
 fun interface VoiceSpeaker {
     fun reply(callId: String, text: String)
+    /** Answers a call with nothing to say: the voice is not asked to speak for it (21 Dec walk: a stop was said twice). */
+    fun settle(callId: String, text: String) = reply(callId, text)
     /** Says a result no call of this conversation waits for: one that came in after the last conversation closed. */
     fun tell(text: String) {}
     /** Puts a line into the voice's conversation without making it speak: which number a new thread has. */
@@ -105,6 +107,8 @@ class VoiceDesk(
     carried: Map<String, List<String>> = emptyMap(),
     /** The last conversation's numbered threads (number to session and its first words), when this one carries it on. */
     carriedThreads: Map<Int, Pair<String, String>> = emptyMap(),
+    /** The last conversation's threads the owner stopped by voice, so a later "stop it" still hears they are stopped (Codex P2). */
+    carriedStopped: Set<String> = emptySet(),
     /** What was still on the last conversation's floor: put back at the front once the voice is ready, questions asked again, readbacks
      *  read again (a reconnect never carries a readback's approval), each with its own deadline. */
     private val carriedFloor: List<FloorCarry> = emptyList(),
@@ -210,12 +214,14 @@ class VoiceDesk(
     /** Messages a yes is sending now: not read back again meanwhile. */
     private val sending = HashSet<String>()
     /** Sessions the owner stopped by voice: a send still finishing there does not keep the call open for what follows (Codex P2). */
-    private val stopped = HashSet<String>()
+    private val stopped = HashSet(carriedStopped)
+    val stoppedList: Set<String> get() = stopped.toSet()
     /** Their sessions: a conversation that closes mid-send (its line dropped) owes the next one what became of them. */
     private val sendingIn = HashSet<String>()
 
     /** Every speaker call that may speak goes through here, so the desk counts them as the speaker does. */
     private fun reply(call: String, text: String): Int { speaker.reply(call, text); return said() }
+    private fun settle(call: String) = speaker.settle(call, STOPPED_BEFORE)
     private fun tell(text: String): Int { speaker.tell(text); return said() }
     private fun said(): Int { asked++; if (!speaker.reportsSpeech) spokenUpTo = asked; return asked }
 
@@ -485,18 +491,18 @@ class VoiceDesk(
      */
     private fun stop(c: VoiceEvent.Stop) {
         val n = c.thread; val id = n?.let { threads[it]?.first }
-        if (id == null) { onStep("stop: which thread?"); reply(c.callId, WHICH + threads.entries.joinToString("; ") { (k, t) -> "$k: \"${t.second}\"" } + "."); return }
+        if (id == null) { onStep("stop: which thread?"); reply(c.callId, WHICH + threads.entries.joinToString("; ") { (k, t) -> "$k: \"${t.second}\"" + if (t.first in stopped) " (already stopped)" else "" } + "."); return }
         onStep("stop thread $n")
-        pending.remove(id)?.let { reply(it, STOPPED_BEFORE) }; calls = pending.size
+        pending.remove(id)?.let { settle(it) }; calls = pending.size
         owed -= id; continuing.remove(id); stopped += id
         // Words for this thread still waiting for their transcript would reopen it once they come (Codex re-check): they are settled now.
         batch?.let { b ->
             val (dead, keep) = b.calls.partition { it is VoiceEvent.HandOver && it.thread == n }
-            dead.forEach { reply(id(it), STOPPED_BEFORE) }
+            dead.forEach { settle(id(it)) }
             if (dead.isNotEmpty()) batch = if (keep.isEmpty()) { retire(b.said); null } else Batch(keep, b.said, b.item)
         }
         // A call already answered (a question or readback said) is never answered twice (Codex P3).
-        floor.filter { it.session == id }.forEach { i -> floor.remove(i); if (i.given == 0) i.call?.let { reply(it, STOPPED_BEFORE) } }
+        floor.filter { it.session == id }.forEach { i -> floor.remove(i); if (i.given == 0) i.call?.let { settle(it) } }
         scope.launch { runCatching { stopWork(id) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; onStep("stop failed ${it.javaClass.simpleName}") } }
         reply(c.callId, STOPPED)
     }

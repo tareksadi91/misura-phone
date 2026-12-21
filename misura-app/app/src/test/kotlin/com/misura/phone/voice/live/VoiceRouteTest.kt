@@ -213,6 +213,26 @@ class VoiceRouteTest {
         r.results().single().first shouldBe "s1"; r.results().single().second shouldStartWith com.misura.core.voice.VoiceDesk.WHICH
         r.hold?.complete(Unit); r.link.close(); advanceUntilIdle()
     }
+    /** 21 Dec walk: "stopped" was said twice. The stopped thread's own waiting call is settled without asking the voice to speak, so the
+     *  stop is said once; a later "stop it" hears the thread is already stopped. */
+    @Test fun aStopIsSaidOnceAndALaterStopHearsItIsAlreadyStopped() = runTest {
+        val r = Rig(this)
+        r.hold = CompletableDeferred()
+        r.heard("search for a winter coat"); r.call("c1"); runCurrent()
+        val creates = { r.sent.count { it == """{"type":"response.create"}""" } }
+        r.heard("stop the search"); r.breath(Triple("stop_work", "s1", "{\"thread\":1}")); runCurrent()
+        val before = creates()
+        r.link.message("""{"type":"response.created"}"""); r.link.message("""{"type":"response.done","response":{"status":"completed","output":[]}}"""); runCurrent()
+        r.link.mic(byteArrayOf(1)); runCurrent()
+        creates() shouldBe before
+        r.heard("stop it"); r.breath(Triple("stop_work", "s2", "{}")); runCurrent()
+        r.results().last().second shouldContain "(already stopped)"
+        // Codex P2: a click soon after carries the conversation on, and still knows the search was stopped.
+        r.link.failed("audio taken by another app"); r.link = r.connect()
+        r.heard("stop it"); r.breath(Triple("stop_work", "s3", "{}")); runCurrent()
+        r.results().last().second shouldContain "(already stopped)"
+        r.hold?.complete(Unit); r.link.close(); advanceUntilIdle()
+    }
     /** Stopping one thread leaves the others: their results are still said. */
     @Test fun stoppingOneThreadLeavesTheOthers() = runTest {
         val r = Rig(this, says("Seven degrees."))

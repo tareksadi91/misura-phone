@@ -195,6 +195,8 @@ class Agent(
             "When the owner declines the whole card, call this instead of answering. Discards every pending message on the current card, for all recipients; never sends. If the owner declines only one recipient or part of a group, do not call this: redraft the messages they want to keep instead. Code tells the owner what happened; add nothing of your own.", schema())
         override val ownerRequest = true
         override val ownerSubject = "the pending message card"
+        override val ownerRefusal = "not done: the owner did not ask to discard the pending message card in their own words"
+        override val notDone = "Not discarded: "
         override fun ownerAction(args: JsonObject) = "discard"
         override val handsOver = true
         override fun label(args: JsonObject) = "Discarding message draft"
@@ -722,7 +724,7 @@ class Agent(
         // refused or could not be sealed is replaced (Codex P1, Task 5). Typed and voice alike.
         val unsaved = LinkedHashMap<String, String>()
         fun notSaved() = unsaved.entries.lastOrNull()?.let { (name, reason) ->
-            (if (name == DISCARD_DRAFT) "Not discarded: " else "Not saved: ") + reason.replace(NOT_SAVED_PREFIX, "")
+            (tools[name]?.notDone ?: "Not saved: ") + reason.replace(NOT_SAVED_PREFIX, "")
         }
         while (true) {
             if (finalReplyUsed) throw TooManySteps()
@@ -831,7 +833,7 @@ class Agent(
                                 else if (c.name == "use_app" && c.args.text("app") in handedApps) error("not done: this turn already handed something to that app; do not do it again there", "repeat_app")
                                 else if (t.userOnly && outside) error("not done: you read outside text in this turn, so nothing is written to memory now. If the user asked for it themselves, tell them to say it again on its own.", "after_outside_text")
                                 else if (t.ownerRequest && t.ownerAction(c.args)?.let { !ownerAsked(c.name, it) } == true)
-                                    error(if (c.name == DISCARD_DRAFT) "not done: the owner did not ask to discard the pending message card in their own words" else OWNER_REFUSAL, "owner_not_asked")
+                                    error(t.ownerRefusal, "owner_not_asked")
                                 else {
                                     // The note's modality is the turn's own flag; whatever the model wrote there is replaced.
                                     val args = if (t.userOnly) ownerArgs(c.name)?.let { memoryArgs(t, it) }

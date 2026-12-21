@@ -28,6 +28,16 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:usesCleartextTraffic="false"
         android:theme="@android:style/Theme.Material.NoActionBar">
+        <!-- Spotify's sign-in redirect (owner's own developer app, PKCE). Exported for the browser; SpotifyAuth checks the exact URI and state. -->
+        <activity android:name=".spotify.SpotifyCallbackActivity" android:exported="true" android:excludeFromRecents="true"
+            android:noHistory="true" android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="com.misura.phone" android:host="spotify-auth" />
+            </intent-filter>
+        </activity>
         <activity android:name=".setup.SetupActivity" android:exported="false"
             android:excludeFromRecents="true" android:windowSoftInputMode="adjustResize" />
         <activity

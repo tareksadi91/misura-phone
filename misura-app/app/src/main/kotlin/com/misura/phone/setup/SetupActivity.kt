@@ -299,6 +299,21 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                         searchChoice = SearchProvider.entries.first { it.label == label }
                     }
                     Text("Optional. Providers may charge per search.", style = ST.nav)
+                    // The owner's own Spotify developer app (personal use, owner 21 Dec): client ID once, then sign in through Spotify.
+                    Text("Spotify client ID", style = ST.nav)
+                    var spotifyId by remember { mutableStateOf(com.misura.phone.MisuraGraph.spotify.clientId.orEmpty()) }
+                    var spotifyOn by remember { mutableStateOf(com.misura.phone.MisuraGraph.spotify.connected()) }
+                    Field(spotifyId, { spotifyId = it }, "Spotify client ID", singleLine = true,
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii))
+                    Text("Optional. From your own app at developer.spotify.com, with Redirect URI ${com.misura.phone.spotify.SpotifyAuth.REDIRECT}. Needs Premium.", style = ST.nav)
+                    if (spotifyOn) MButton("Disconnect Spotify", Kind.Secondary, Modifier.fillMaxWidth()) {
+                        com.misura.phone.MisuraGraph.spotify.disconnect(); spotifyOn = false
+                    } else MButton("Connect Spotify", Kind.Secondary, Modifier.fillMaxWidth(), enabled = spotifyId.isNotBlank()) {
+                        com.misura.phone.MisuraGraph.spotify.clientId = spotifyId
+                        com.misura.phone.MisuraGraph.spotify.authorizeUrl()?.let { url ->
+                            runCatching { activity.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
+                        } ?: run { message = "Could not start the Spotify sign-in." }
+                    }
                     if (search != null && search != SearchProvider.NATIVE) SecretField(searchKey, { searchKey = it }, "${search.label} key",
                         keyHint(search in saved.searchKeys, search in saved.unreadableSearchKeys, "Enter ${search.label} key"), !saving)
                     // Debug builds only, like the voice itself (debug manifest).

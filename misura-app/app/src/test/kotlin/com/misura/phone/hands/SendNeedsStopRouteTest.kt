@@ -193,6 +193,16 @@ class SendNeedsStopRouteTest {
     }
 
     /** The old question card (no prepared task): after the user's yes, the next run taps Send and its done is the outcome again. */
+    /** Phone, 21 Dec: opening a Keep note titled "Buy oat milk" stopped at the gate, and the card's button read "Text note. Buy oat m".
+     *  A long label is the tapped thing's own words: the button is a plain "Go ahead"; the line above it still says what is tapped. */
+    @Test fun theCardsButtonNamesTheActionNotTheTappedWords() = runBlocking {
+        shadowOf(root).addChild(node(Rect(100, 400, 1000, 600), desc = "Text note. Buy oat milk. ", clickable = true))
+        val brain = Script(call("tap", "i" to 3))
+        val asked = hand(brain, prepared = false).run(goal("open the oat milk note"))
+        val card = asked["askUser"] as JsonObject
+        assertEquals("Go ahead", ((card["choices"] as kotlinx.serialization.json.JsonArray)[0] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertTrue(card.toString(), (card["line"] as kotlinx.serialization.json.JsonPrimitive).content.contains("Buy oat milk"))
+    }
     @Test fun aSendAfterTheUsersYesMayEndWithDone() = runBlocking {
         val brain = Script(call("type", "i" to fieldAt, "text" to "running late"), call("tap", "i" to send, "to" to title),
             call("tap", "i" to send, "to" to title), call("done", "result" to "Sent"))

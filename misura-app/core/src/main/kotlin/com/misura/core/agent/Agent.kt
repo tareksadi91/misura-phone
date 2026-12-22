@@ -931,7 +931,7 @@ class Agent(
         ids.forEach { if (it !in found) found += it }
         store.load(id)?.let { store.save(it.copy(items = Items(found.take(MAX_ITEMS)), places = null)) }
     }
-    private suspend fun setItems(id: String, i: Items, line: String?) { val s = store.load(id)!!; store.save(withSay(s, line?.let { Say.Answer(it) }).copy(items = i, places = null)) }
+    private suspend fun setItems(id: String, i: Items, line: String?) { val s = store.load(id)!!; store.save(withSay(s, line?.let { Say.Answer(it) }).copy(items = i.copy(line = line), places = null)) }
     /**
      * A model reply's messages become the card in one write, each with its will step, so a screen reading between saves never
      * sees part of the group (16 Dec). The card that was there is retired, and so is the reply it stood beside: a line or question

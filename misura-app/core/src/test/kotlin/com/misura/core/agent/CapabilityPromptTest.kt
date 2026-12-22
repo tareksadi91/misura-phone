@@ -46,4 +46,12 @@ class CapabilityPromptTest {
     @Test fun aNoAfterFindingThingsStillShowsThem() {
         assert("unless use_app already returned items for this request: then call show_items with them and the line \"Left it.\"" in systemPrompt("Fixture briefing"))
     }
+    /** Phone, 22 Dec: "three podcasts of the ones I follow" became a goal "Go to Your Library and filter to Podcasts": the main model chose
+     *  the screens, so the hand never looked where new episodes are. A goal says what and why; the hand finds the way (Astra). */
+    @Test fun aGoalSaysWhatToFindNotWhichScreensToOpen() {
+        for (prompt in listOf(systemPrompt("Fixture briefing"), systemPrompt(null, setOf("find_places", "show_places", "directions")))) {
+            prompt.contains("never which screens, tabs or menus to open") shouldBe true
+            prompt.contains("only a route you looked up for this phone goes in as given") shouldBe true
+        }
+    }
 }

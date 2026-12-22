@@ -43,7 +43,6 @@ class SpotifyTool(
     override val ownerRequest = true
     override val ownerSubject = "on Spotify"
     override val ownerRefusal = "not done: the owner did not ask for this playback change in their own words"
-    override val notDone = "Not done: "
     // Each action needs its own ask: a "pause" never covers a skip or a play in the same turn (Codex P1). Code's own verbs, never the query.
     override fun ownerAction(args: JsonObject) = when (args.str("action")) { "play" -> "play something"; "pause" -> "pause"; "resume" -> "resume playback";
         "next" -> "skip to the next track"; "previous" -> "go back a track"; else -> null }

@@ -50,8 +50,10 @@ class CapabilityPromptTest {
      *  the screens, so the hand never looked where new episodes are. A goal says what and why; the hand finds the way (Astra). */
     @Test fun aGoalSaysWhatToFindNotWhichScreensToOpen() {
         for (prompt in listOf(systemPrompt("Fixture briefing"), systemPrompt(null, setOf("find_places", "show_places", "directions")))) {
-            prompt.contains("never which screens, tabs or menus to open") shouldBe true
-            prompt.contains("only a route you looked up for this phone goes in as given") shouldBe true
+            prompt.contains("never which screens, tabs or menus to pass through on the way") shouldBe true
+            // Codex P2: a screen the owner asked to end up on ("open my Library tab") is the request, not a route.
+            prompt.contains("A screen the user named as where they want to end up stays in the goal") shouldBe true
+            prompt.contains("a route you looked up for this phone goes in as given") shouldBe true
         }
     }
 }

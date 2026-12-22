@@ -66,6 +66,7 @@ class MediaRouteTest {
     @Test fun nothingPlayingSaysSoAndTouchesNothing() {
         val r = turn(emptyList(), act("resume"), asked = true, words = "resume").single()
         assertTrue(r["error"]!!.jsonPrimitive.content.contains("Nothing"))
+        assertEquals("nothing_playing", errorCode(r)) // the trace keeps why, never the words
     }
     /** Codex P2: "resume Spotify" names the app; a paused podcast in another app is left alone. */
     @Test fun aNamedAppIsTheOneChanged() {

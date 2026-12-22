@@ -116,8 +116,15 @@ class SpotifyRouteTest {
             withTimeout(10_000) { while (sessions.load(id)?.status !in setOf(SessionStatus.IDLE, SessionStatus.FAILED)) delay(10) }
             scope.cancel()
             assertTrue(results.first().toString(), results.first()["error"]!!.jsonPrimitive.content.startsWith("Nothing on Spotify matches"))
+            assertEquals("no_match", errorCode(results.first())) // the trace keeps why, never the words
             assertEquals(Say.Answer("Playing Discover Weekly."), sessions.load(id)!!.say)
         }
+    }
+
+    /** Codex P2 (22 Dec): Spotify unreachable was a thrown error that failed the whole turn; it is a Spotify answer like any other. */
+    @Test fun spotifyUnreachableIsAnAnswerNotAFailedTurn() = spotify().use { http ->
+        val r = turn(SpotifyTool(auth(http), { false }, api = "http://127.0.0.1:1"), play("morning run"))!!
+        assertEquals("network", errorCode(r))
     }
 
     @Test fun aChangeTheOwnerDidNotAskForSendsNothing() = spotify().use { http ->

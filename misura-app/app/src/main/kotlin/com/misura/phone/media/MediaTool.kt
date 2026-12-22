@@ -53,19 +53,19 @@ class MediaTool(
 
     override suspend fun run(args: JsonObject): JsonObject {
         val action = args.str("action")
-        args.str("app")?.let { app -> refusal(app)?.let { return err("$it.") } }
-        val all = try { players() } catch (_: SecurityException) { return err("Misura can't see what plays without notification access (Settings › Phone access).") }
-        val p = args.str("app")?.let { app -> all.firstOrNull { it.pkg == app } ?: return err("Nothing from that app is playing or paused.") }
+        args.str("app")?.let { app -> refusal(app)?.let { return err("$it.", "blocked") } }
+        val all = try { players() } catch (_: SecurityException) { return err("Misura can't see what plays without notification access (Settings › Phone access).", "no_access") }
+        val p = args.str("app")?.let { app -> all.firstOrNull { it.pkg == app } ?: return err("Nothing from that app is playing or paused.", "nothing_playing") }
             // The one playing now, else the most recent one (Android lists sessions by priority).
             ?: all.firstOrNull { it.playing } ?: all.firstOrNull()
-            ?: return err("Nothing is playing or paused on this phone.")
+            ?: return err("Nothing is playing or paused on this phone.", "nothing_playing")
         when (action) {
             "now" -> {}
             "pause" -> p.pause()
             "resume" -> p.play()
             "next" -> p.next()
             "previous" -> p.previous()
-            else -> return err("action must be pause, resume, next, previous or now")
+            else -> return err("action must be pause, resume, next, previous or now", "bad_args")
         }
         val what = listOfNotNull(p.title, p.artist).joinToString(" · ").ifEmpty { "something" }
         return buildJsonObject {
@@ -76,7 +76,8 @@ class MediaTool(
         }
     }
 
-    private fun err(e: String) = buildJsonObject { put("error", e) }
+    /** [code] = why, as one word for the trace (never the line's words). */
+    private fun err(e: String, code: String) = buildJsonObject { put("error", e); put(com.misura.core.agent.ERROR_CODE, code) }
     private fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
 
     companion object {

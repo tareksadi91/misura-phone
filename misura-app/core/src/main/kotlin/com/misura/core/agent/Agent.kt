@@ -588,7 +588,10 @@ class Agent(
             currentCoroutineContext().ensureActive() // the whole agent is going away: let it
             // Only the turn was stopped. History stays valid, the running step says so, and the words that stopped it are next in the queue.
             closeOpenCalls(id, "interrupted by the user")
-            store.load(id)?.let { s -> store.save(s.copy(steps = s.steps.closeRunning("stopped", clock()))) }
+            store.load(id)?.let { s -> store.save(s.copy(steps = s.steps.closeRunning("stopped", clock())))
+                // The trace says how every turn ended: a stopped one too, or the nightly review reads it as never ended (21 Dec).
+                // Only a turn still running: a stop landing after it settled (idle, failed) is no second end (Codex P2).
+                if (s.status == SessionStatus.THINKING) trace.record(TraceEvent.TurnEnd(id, clock(), "stopped", s.traceKind())) }
             runCatching { onStopped(id) }
             onStep("session $id turn interrupted")
         } catch (e: NoReply) {
@@ -824,7 +827,7 @@ class Agent(
                                     else -> when (val d = drafter.draft(to, body, app).also { outside = true }) {
                                         is Draft.Ready -> view { draft(d) }
                                         // Not a view error: the model can ask who they mean, or try the name as the chat shows it.
-                                        is Draft.NoChat -> { unfinishedWork = true; JsonObject(error(missLine(d, body, app)) + (QUICK_REPLY_MISS to JsonPrimitive(d.to))) }
+                                        is Draft.NoChat -> { unfinishedWork = true; JsonObject(error(missLine(d, body, app), "quick_reply_miss") + (QUICK_REPLY_MISS to JsonPrimitive(d.to))) }
                                     }
                                 }
                             }

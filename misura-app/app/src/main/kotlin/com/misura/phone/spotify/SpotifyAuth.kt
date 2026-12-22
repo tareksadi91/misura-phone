@@ -36,7 +36,8 @@ class SpotifyAuth(
     private val accounts: String = ACCOUNTS,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    class NotConnected(why: String) : Exception(why)
+    /** [code] = why, as one word for the trace. */
+    class NotConnected(why: String, val code: String = "not_connected") : Exception(why)
     private val refreshing = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -128,7 +129,7 @@ class SpotifyAuth(
         // Only Spotify rejecting the login signs out; a dropped network or a rate limit keeps it (Codex, Astra).
         if (code == 400 && "invalid_grant" in text) { synchronized(prefs) { if (tokens()?.refresh == t.refresh) disconnect() }
             throw NotConnected("Spotify signed Misura out. Connect it again in Settings.") }
-        if (code != 200) throw NotConnected("Spotify didn't answer the sign-in check ($code); try again in a moment.")
+        if (code != 200) throw NotConnected("Spotify didn't answer the sign-in check ($code); try again in a moment.", "refresh_failed")
         // Stored only if this is still the login the refresh started from: a disconnect or a new sign-in meanwhile wins (Codex).
         store(text, keepRefresh = t.refresh, onlyIfRefresh = t.refresh)
         tokens()?.access ?: throw NotConnected("Spotify was disconnected.")

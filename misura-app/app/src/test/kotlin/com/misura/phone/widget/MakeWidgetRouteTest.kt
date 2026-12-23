@@ -198,13 +198,26 @@ class MakeWidgetRouteTest {
     @Test fun aLinkOrAnUnknownActionFromTheModelIsRefused() {
         replies += call(description(target = """{"type":"link","template":"WAKING_UP_DAILY","param":""}"""))
         replies += call(description(target = """{"type":"action","pkg":"$app","id":"daily_meditation"}"""))
+        replies += call(description(target = """{"type":"shortcut","pkg":"$app","id":"some_shortcut"}"""))
         replies += text("Let me ask again.")
         val id = runBlocking { agent.start("make me a widget that plays my daily meditation", TurnOrigin.OWNER) }; settle(id)
         assertFalse(runBlocking { sessions.load(id)!!.say } is Say.Question)
         val heard = seen.last().toString()
         assertTrue(heard, heard.contains("pick a reviewed action"))
         assertTrue(heard, heard.contains("no reviewed action"))
+        assertEquals(2, Regex("never a link").findAll(heard).count()) // the shortcut too
         assertEquals(emptyList<Any>(), runBlocking { store.all() })
+    }
+
+    /** Codex P2: an app the owner blocked in App control gets no widget, as every other tool refuses it. */
+    @Test fun aBlockedAppGetsNoWidget() {
+        tool = MakeWidgetTool(store, installed = { it == ACTION_APP }, refusal = { "Misura doesn't work with that app" })
+        val none = GateOwner({ _, _ -> }, {})
+        agent = Agent(sessions, brain, listOf(tool), System::currentTimeMillis, scope, onChoose = CardGates(none, none, none, none, tool).onChoose)
+        replies += call(description(target = """{"type":"action","pkg":"$ACTION_APP","id":"daily_meditation"}""")); replies += text("Can't.")
+        val id = runBlocking { agent.start("make me a widget that plays my daily meditation", TurnOrigin.OWNER) }; settle(id)
+        assertFalse(runBlocking { sessions.load(id)!!.say } is Say.Question)
+        assertTrue(seen.last().toString().contains("Misura doesn't work with that app"))
     }
 
     private companion object { const val ACTION_APP = "org.wakingup.android" }

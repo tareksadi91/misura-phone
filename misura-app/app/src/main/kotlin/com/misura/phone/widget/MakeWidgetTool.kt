@@ -47,6 +47,8 @@ val PICK_CHOICES = Size.entries.map { "Add " + it.name.lowercase() }
 class MakeWidgetTool(
     private val store: RoomWidgetStore,
     private val installed: (String) -> Boolean,
+    /** Why Misura may not work with an app (App control), or null: the refusal other tools give (Codex P2, 23 Dec). */
+    private val refusal: (String) -> String? = { null },
     private val gate: WidgetGate = WidgetGate(),
     private val clock: () -> Long = System::currentTimeMillis,
 ) : Tool {
@@ -65,7 +67,7 @@ class MakeWidgetTool(
     override fun label(args: JsonObject) = "Making a widget"
     /** The step shows the habit's app mark, as the approved mockup. */
     override fun appFor(args: JsonObject): String? =
-        when (val d = args["description"]) { is JsonObject -> d.toString(); is JsonPrimitive -> d.content; else -> null }?.let { runCatching { parseHabit(it).app }.getOrNull() }
+        when (val d = args["description"]) { is JsonObject -> d.toString(); is JsonPrimitive -> d.content; else -> null }?.let { runCatching { parseHabit(withActionLink(it)).app }.getOrNull() }
     override fun summary(result: JsonObject) = (result["summary"] as? JsonPrimitive)?.content
     fun answered(id: String, choice: Int, shown: String?) = gate.answered(id, choice, shown?.let { runCatching { parseHabit(it) }.getOrNull() })
     fun outcome(id: String) = gate.outcome(id)
@@ -79,6 +81,7 @@ class MakeWidgetTool(
         val text = runCatching { withActionLink(raw) }.getOrElse { return err(it.message ?: "bad target") }
         val spec = runCatching { parseHabit(text) }.getOrElse { return err("not a widget description (${it.message?.lineSequence()?.firstOrNull()?.take(160)})") }
         spec.refusal(installed)?.let { return err(it) }
+        spec.app?.let(refusal)?.let { return err("$it.") }
         val r = gate.offer(spec, coroutineContext[RunningFor]?.session) { chosen -> keep(chosen) }
         return when (r) {
             is WidgetGate.Result.Done -> buildJsonObject { put("summary", r.summary) }
@@ -93,17 +96,18 @@ class MakeWidgetTool(
 
     /**
      * A reviewed action ({type:action, pkg, id}) becomes its fixed link, the lookup Home shortcuts use (decision 15 Dec: the model picks an
-     * id, code owns the destination). A link the model writes itself is refused. Stored habits keep the link form, as the debug loader's.
+     * id, code owns the destination). Only app and action targets come from the model: a link or an app shortcut it writes itself is refused
+     * (Codex P2: Play would run it without the card naming it). Stored habits keep the link form, as the debug loader's.
      */
     private fun withActionLink(text: String): String {
         val d = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(text) as? JsonObject }.getOrNull() ?: return text // the parser says why
         val t = d["target"] as? JsonObject ?: return text
         fun f(k: String) = (t[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
         val link = when (f("type")) {
-            "link" -> throw IllegalArgumentException("target must be {type:app} or {type:action}: pick a reviewed action from shortcut targets, never a link")
+            "app" -> return text
             "action" -> com.misura.core.shortcut.appActionLink(f("pkg").orEmpty(), f("id").orEmpty())
                 ?: throw IllegalArgumentException("no reviewed action ${f("id")} in ${f("pkg")}: use {type:app}")
-            else -> return text
+            else -> throw IllegalArgumentException("target must be {type:app} or {type:action}: pick a reviewed action from shortcut targets, never a link")
         }
         return JsonObject(d + ("target" to buildJsonObject { put("type", "link"); put("template", link.template.name); put("param", link.param) })).toString()
     }

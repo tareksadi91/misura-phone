@@ -27,7 +27,7 @@ class HabitLineFitTest {
     private fun fits(size: Size) {
         val week = Week(List(7) { com.misura.core.widget.Dot.EMPTY }, 3, 4)
         val face = HabitFace(spec.title, "Audio", spec.line(size, null, week.copy(of = if (size == Size.LARGE) 4 else 0),
-            com.misura.core.widget.Evidence(playedMs = 12 * 60_000L, durationMs = 20 * 60_000L, played = true)), false, week, List(7) { "M" }, null, null)
+            com.misura.core.widget.Evidence(playedMs = 12 * 60_000L, durationMs = 20 * 60_000L, played = true)), false, week, List(7) { "M" }, null, null, plays = true) // the wider label
         rule.setContent { com.misura.phone.cards.MisuraSurface { 
             // The phone's default text size.
             androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides

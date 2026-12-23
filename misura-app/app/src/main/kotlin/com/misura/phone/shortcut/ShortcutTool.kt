@@ -279,7 +279,9 @@ class ShortcutTool(
             put("shortcuts", buildJsonArray { published.forEach { (id, l) -> add(buildJsonObject { put("id", id); put("label", l) }) } })
             put("actions", buildJsonArray { actions.forEach { a -> add(buildJsonObject { put("id", a.id); put("label", a.label) }) } })
             put("settings", buildJsonArray { SettingsPage.entries.forEach { add(JsonPrimitive(it.name)) } })
-            put("summary", if (published.size == 1) "1 shortcut" else "${published.size} shortcuts")
+            // The step counts what was found, actions too ("0 shortcuts" read as nothing when Daily Meditation was there, 23 Dec).
+            put("summary", listOfNotNull(if (published.size == 1) "1 shortcut" else "${published.size} shortcuts",
+                actions.size.takeIf { it > 0 }?.let { if (it == 1) "1 action" else "$it actions" }).joinToString(" · "))
         }
     }
 

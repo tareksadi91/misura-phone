@@ -47,6 +47,8 @@ fun HabitSpec.migrated(): HabitSpec =
 )
 
 val HabitSpec.app: String? get() = target.pkg
+/** Whether the tile's button starts the thing itself (a reviewed app action, e.g. Daily Meditation) or only opens the app (owner, 23 Dec). */
+val HabitSpec.plays: Boolean get() = (target as? Target.Link)?.let { com.misura.core.shortcut.appActionFor(it.template) } != null
 
 private val json = Json { ignoreUnknownKeys = false; encodeDefaults = true }
 

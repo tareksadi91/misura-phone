@@ -27,7 +27,7 @@ class WidgetPickCardTest {
     @Test fun opensOnTheSuggestedSizeAndAddsTheOneInFront() {
         var added: Size? = null
         rule.setContent { com.misura.phone.cards.MisuraSurface { com.misura.phone.screen.WidgetPickCard(spec, { null }, { added = it }, {}) } }
-        rule.onNodeWithText("Medium · cover, title and Play").assertExists()
+        rule.onNodeWithText("Medium · cover, title and Open").assertExists()
         rule.onNode(hasTestTag("widget-pick")).performTouchInput { swipeLeft() }
         rule.waitForIdle()
         rule.onNodeWithText("Large · plus this week").assertExists()

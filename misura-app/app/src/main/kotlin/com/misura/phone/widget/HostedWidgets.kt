@@ -45,7 +45,7 @@ class HostedWidgets(ctx: Context, private val art: CoverArt, private val cipher:
         override fun onCreateView(context: Context, id: Int, info: AppWidgetProviderInfo?): AppWidgetHostView = object : AppWidgetHostView(context) {
             override fun updateAppWidget(remote: RemoteViews?) {
                 super.updateAppWidget(remote)
-                info?.provider?.packageName?.let { read(it, this) }
+                info?.provider?.packageName?.let { updated(it, remote, this) }
             }
         }
     }
@@ -82,7 +82,13 @@ class HostedWidgets(ctx: Context, private val art: CoverArt, private val cipher:
         return id
     }
 
-    private fun read(pkg: String, v: AppWidgetHostView) {
+    /**
+     * The hosted widget of [pkg] changed to [remote], now shown in [v]. No views ([remote] null) is Android's own placeholder, not the app
+     * (phone, 23 Dec: "Couldn't add widget." on a fresh bind, read as "not done" a second before the app's "Well done"), so it is not read.
+     */
+    internal fun updated(pkg: String, remote: RemoteViews?, v: View) { if (remote != null) read(pkg, v) }
+
+    private fun read(pkg: String, v: View) {
         val r = appWidgetReader(pkg) ?: return
         val texts = texts(v)
         if (texts.isEmpty()) return
@@ -98,7 +104,7 @@ class HostedWidgets(ctx: Context, private val art: CoverArt, private val cipher:
     private fun stored(): Map<String, WidgetSeen> = prefs.privateString(KEY, cipher)?.let { runCatching { Json.decodeFromString(codec, it) }.getOrNull() }.orEmpty()
 
     /** The widget drawn at its size with its texts hidden: its own pictures and colours, for the tile's cover. */
-    private fun picture(v: AppWidgetHostView): Bitmap? = runCatching {
+    private fun picture(v: View): Bitmap? = runCatching {
         val d = app.resources.displayMetrics.density
         val w = (W_DP * d).toInt(); val h = (H_DP * d).toInt()
         v.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))

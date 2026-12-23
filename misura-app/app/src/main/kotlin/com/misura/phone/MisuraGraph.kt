@@ -255,6 +255,7 @@ object MisuraGraph {
             log = { if (BuildConfig.DEBUG || BuildConfig.DIAGNOSTICS) android.util.Log.i("MisuraAgent", it) }), scope)
         MisuraListener.onShown = tripFeed::posted
         // Habit widgets (18 Dec): listened time from media sessions, read through the listener's access; done is recorded as soon as it is seen.
+        com.misura.phone.widget.AppEventWatch.events = com.misura.phone.widget.SeenEvents(app) // the gym check-in (23 Dec)
         widgets = com.misura.phone.widget.Widgets(widgetStore, com.misura.phone.widget.MediaTallies(app), com.misura.phone.widget.CoverArt(app, keepAlways = { widgets.keptApps }))
         val media = com.misura.phone.widget.MediaWatcher(app, widgets.tallies, widgets.art, widgets::wanted, onChange = { widgets.recordEvidence(scope) })
         widgets.watcher = media

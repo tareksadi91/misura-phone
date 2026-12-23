@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="a11y_description">Lets Misura read and use apps on its own hidden screen, only for tasks you approve.</string>
+    <string name="a11y_description">Lets Misura read and use apps on its own hidden screen, only for tasks you approve. It also reads a few apps\' own screens when you open them, to notice what you set a widget for, like a gym check-in.</string>
 </resources>

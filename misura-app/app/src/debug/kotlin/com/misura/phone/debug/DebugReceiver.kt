@@ -46,6 +46,12 @@ class DebugReceiver : BroadcastReceiver() {
         MisuraGraph.scope.launch {
             try {
                 when (i.getStringExtra("cmd")) {
+                    "events" -> {
+                        // The kept time of each reviewed app event (no screen words): M0 task for the gym check-in.
+                        val seen = com.misura.phone.widget.AppEventWatch.events
+                        val said = com.misura.core.widget.APP_EVENTS.joinToString(" | ") { e -> "${e.pkg}/${e.id}=" + (seen?.last(e)?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime().toString() } ?: "none") }
+                        Log.i("MisuraEvents", said); pending.resultData = said
+                    }
                     "media" -> {
                         fun h(v: String) = java.security.MessageDigest.getInstance("SHA-256").digest(v.toByteArray()).joinToString("") { "%02x".format(it) }.take(8)
                         val m = ctx.getSystemService(android.media.session.MediaSessionManager::class.java)

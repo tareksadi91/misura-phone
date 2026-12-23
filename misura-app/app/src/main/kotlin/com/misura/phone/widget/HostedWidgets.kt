@@ -105,18 +105,22 @@ class HostedWidgets(ctx: Context, private val art: CoverArt, private val cipher:
     private fun stored(): Map<String, WidgetSeen> = prefs.privateString(KEY, cipher)?.let { runCatching { Json.decodeFromString(codec, it) }.getOrNull() }.orEmpty()
 
     /**
-     * The tile's cover: the widget drawn at its size with only its backgrounds and its largest picture (phone, 23 Dec: the whole widget
-     * brought its own logo and progress bars behind the tile's words and button). ponytail: largest by area; a per-reader pick if a
-     * widget's main picture isn't its largest.
+     * The tile's cover: the widget drawn at its size with its pictures and colours but without its words, small marks (its logo) and
+     * empty blocks (bars it draws from data) — phone, 23 Dec: those sat behind the tile's own words and button. The tile says the
+     * same things itself. ponytail: "small" = under 48 dp on a side; a per-reader list if a widget's main picture is that small.
      */
     private fun picture(v: View): Bitmap? = runCatching {
         val d = app.resources.displayMetrics.density
         val w = (W_DP * d).toInt(); val h = (H_DP * d).toInt()
         v.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
         v.layout(0, 0, w, h)
-        val leaves = all(v).filter { it !is ViewGroup && it.visibility == View.VISIBLE }
-        val main = leaves.filterIsInstance<ImageView>().maxByOrNull { it.width * it.height }
-        val shown = leaves - setOfNotNull(main)
+        val mark = 48 * d
+        val shown = all(v).filter { x -> x.visibility == View.VISIBLE && when (x) {
+            is TextView -> true
+            is ImageView -> minOf(x.width, x.height) < mark
+            is ViewGroup -> x.childCount == 0
+            else -> false
+        } }
         shown.forEach { it.visibility = View.INVISIBLE }
         try { Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { v.draw(Canvas(it)) } } finally { shown.forEach { it.visibility = View.VISIBLE } }
     }.getOrNull()

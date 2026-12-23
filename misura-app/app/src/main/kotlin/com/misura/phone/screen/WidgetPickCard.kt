@@ -117,6 +117,10 @@ fun WidgetPickCard(spec: HabitSpec, cover: (String) -> android.graphics.Bitmap?,
             withStyle(SpanStyle(color = M.text, fontWeight = FontWeight.SemiBold)) { append(size.name.lowercase().replaceFirstChar { it.uppercase() }) }
             append(" · " + sizeNote(size))
         }, style = ST.step.copy(color = M.text2), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().testTag("pick-size"))
+        // A reviewed action says what Play does (it starts playing, not just the app), in the action table's words (Astra, 23 Dec).
+        (spec.target as? com.misura.core.shortcut.Target.Link)?.let { com.misura.core.shortcut.appActionFor(it.template) }?.let { a ->
+            Text(a.does, style = ST.step.copy(color = M.text2), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().testTag("pick-action"))
+        }
       }
         Row(Modifier.padding(top = 8.u), horizontalArrangement = Arrangement.spacedBy(M.p)) {
             MButton("Add to Home", Kind.Commit, Modifier.weight(1f)) { onAdd(size) }

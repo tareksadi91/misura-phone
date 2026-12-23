@@ -206,7 +206,8 @@ object MisuraGraph {
                 ?.takeIf { it.text != com.misura.phone.hidden.HiddenInput.pasted } })
         // Home widgets phase 2 (18 Dec): make_widget offers a pick card; its Add tap keeps the habit in the widget store.
         val widgetStore = com.misura.phone.widget.RoomWidgetStore(db)
-        val makeWidget = com.misura.phone.widget.MakeWidgetTool(widgetStore, installed = { p -> runCatching { app.packageManager.getPackageInfo(p, 0) }.isSuccess })
+        val makeWidget = com.misura.phone.widget.MakeWidgetTool(widgetStore, installed = { p -> runCatching { app.packageManager.getPackageInfo(p, 0) }.isSuccess },
+            refusal = com.misura.phone.access.AppAccess::refusal)
         val gates = cardGates(calendar, routineTool, shortcutTool, useApp, makeWidget)
         // Debug builds only: the owner's notes and reference files, one shared notebook (its lock must be the only one).
         notebook = references?.let { com.misura.phone.brain.Notebook(brainPrefs, System::currentTimeMillis) }

@@ -107,14 +107,14 @@ class HostedWidgets(ctx: Context, private val art: CoverArt, private val cipher:
     /**
      * The tile's cover: the widget drawn at its size with its pictures and colours but without its words, small marks (its logo) and
      * empty blocks (bars it draws from data) — phone, 23 Dec: those sat behind the tile's own words and button. The tile says the
-     * same things itself. ponytail: "small" = under 48 dp on a side; a per-reader list if a widget's main picture is that small.
+     * same things itself. ponytail: "small" = under 24 dp on a side (Freeletics: logo 14 dp, its picture 41 dp); a per-reader list if that fails a widget.
      */
     private fun picture(v: View): Bitmap? = runCatching {
         val d = app.resources.displayMetrics.density
         val w = (W_DP * d).toInt(); val h = (H_DP * d).toInt()
         v.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
         v.layout(0, 0, w, h)
-        val mark = 48 * d
+        val mark = 24 * d
         val shown = all(v).filter { x -> x.visibility == View.VISIBLE && when (x) {
             is TextView -> true
             is ImageView -> minOf(x.width, x.height) < mark

@@ -11,6 +11,7 @@ import android.graphics.Canvas
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.RemoteViews
 import android.widget.TextView
 import com.misura.core.widget.AppWidgetReader
@@ -103,13 +104,19 @@ class HostedWidgets(ctx: Context, private val art: CoverArt, private val cipher:
 
     private fun stored(): Map<String, WidgetSeen> = prefs.privateString(KEY, cipher)?.let { runCatching { Json.decodeFromString(codec, it) }.getOrNull() }.orEmpty()
 
-    /** The widget drawn at its size with its texts hidden: its own pictures and colours, for the tile's cover. */
+    /**
+     * The tile's cover: the widget drawn at its size with only its backgrounds and its largest picture (phone, 23 Dec: the whole widget
+     * brought its own logo and progress bars behind the tile's words and button). ponytail: largest by area; a per-reader pick if a
+     * widget's main picture isn't its largest.
+     */
     private fun picture(v: View): Bitmap? = runCatching {
         val d = app.resources.displayMetrics.density
         val w = (W_DP * d).toInt(); val h = (H_DP * d).toInt()
         v.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
         v.layout(0, 0, w, h)
-        val shown = all(v).filterIsInstance<TextView>().filter { it.visibility == View.VISIBLE }
+        val leaves = all(v).filter { it !is ViewGroup && it.visibility == View.VISIBLE }
+        val main = leaves.filterIsInstance<ImageView>().maxByOrNull { it.width * it.height }
+        val shown = leaves - setOfNotNull(main)
         shown.forEach { it.visibility = View.INVISIBLE }
         try { Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { v.draw(Canvas(it)) } } finally { shown.forEach { it.visibility = View.VISIBLE } }
     }.getOrNull()

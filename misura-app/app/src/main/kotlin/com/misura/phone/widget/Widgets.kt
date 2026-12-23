@@ -26,8 +26,18 @@ class Widgets(val store: RoomWidgetStore, val tallies: MediaTallies, val art: Co
     /** Apps' own widgets, hosted out of sight (set by the app graph). */
     var hosted: HostedWidgets? = null
 
-    /** Home came to the front or left: hosted widgets listen only while it is in front. */
-    fun visible(on: Boolean, apps: Set<String>) { hosted?.visible(on, apps) }
+    /**
+     * Home came to the front ([on]) or its habits changed: hosted widgets listen only while it is in front, and only for the apps of the
+     * habits kept on now, read from the store (Codex P2: the habits Home last showed can be stale on return, and Android hands over the
+     * cached widget at once). An app blocked in App control is never read.
+     */
+    suspend fun visible(on: Boolean, allowed: (String) -> Boolean = com.misura.phone.access.AppAccess::allows) {
+        val apps = if (on) store.all().filter { it.enabled }.mapNotNull { it.spec.app }.filter(allowed).toSet() else emptySet()
+        hosted?.visible(on, apps)
+    }
+
+    /** Home left: stop listening. */
+    fun hidden() { hosted?.visible(false, emptySet()) }
     @Volatile private var watching: Set<String> = emptySet()
     private val tick = MutableStateFlow(0)
     /** Ticks when listened time or a cover changed (the store has its own [RoomWidgetStore.changes]). */

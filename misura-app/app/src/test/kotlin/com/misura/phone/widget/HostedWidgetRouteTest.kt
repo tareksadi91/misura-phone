@@ -106,9 +106,9 @@ class HostedWidgetRouteTest {
     }
 
     @Test fun anAppNoLongerWatchedIsNotRead() {
-        // Codex P2: the habit switched off or its app blocked: Home stops watching it, and its widget's updates are not read.
+        // Codex P2: the habit switched off (Home back in front reads the kept habits, not the ones it last showed): its widget is not read.
         checkIn(at(15, 55))
-        hosted.visible(true, emptySet())
+        runBlocking { widgets.store.update("gym") { it.copy(enabled = false) }; widgets.visible(true) }
         update(at(16, 0), "Today's workout", "Burpees")
         assertEquals(null, hosted.line(fl))
         assertEquals(com.misura.core.widget.WidgetSeen(), hosted.seen(fl))

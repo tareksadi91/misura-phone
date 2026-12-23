@@ -637,7 +637,7 @@ class HomeShortcutsTest {
         rule.waitUntil(8_000) { runBlocking { sessions.recent(5).isNotEmpty() } }
         val id = runBlocking { sessions.recent(5).single().id }
         rule.waitUntil(8_000) { runBlocking { sessions.load(id)?.status == SessionStatus.IDLE } }
-        (runBlocking { sessions.load(id) }!!.say as Say.Question).line shouldBe "Opens com.spotify.music · Playlist\nopen.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"
+        (runBlocking { sessions.load(id) }!!.say as Say.Question).line shouldBe "Opens com.spotify.music · Playlist" // one line since 10 Dec (ec03ba6)
     }
 
     @Test fun doubleTapStartsOneTask() {

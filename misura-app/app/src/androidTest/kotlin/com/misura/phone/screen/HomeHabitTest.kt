@@ -145,13 +145,26 @@ class HomeHabitTest {
     private val row = hasTestTag("habit-row")
     private val nextUpTile = hasTestTag("tile-title")
 
-    @Test fun tileShowsTheRuleAndPlayOnlyOpens() {
+    /** Owner, 23 Dec: a tile that can only open its app says Open, not Play. */
+    @Test fun tileShowsTheRuleAndAnAppTargetSaysOpen() {
         keep(); home()
         waitFor(tile)
         rule.onNodeWithText("Daily practice").assertExists()
         rule.onNodeWithText("Today's session").assertExists()
-        rule.onNodeWithText(HABIT_PLAY).performClick(); settle()
+        count(hasText(HABIT_PLAY)) shouldBe 0
+        rule.onNodeWithText(HABIT_OPEN).performClick(); settle()
         opened.toList() shouldBe listOf<Target>(Target.App(pkg))
+    }
+
+    /** A reviewed app action starts the thing itself: the tile says Play and the tap opens the action's fixed link. */
+    @Test fun aReviewedActionTileSaysPlayAndOpensItsLink() {
+        val link = Target.Link(com.misura.core.shortcut.LinkTemplate.WAKING_UP_DAILY, "")
+        runBlocking { widgets.store.put(HabitRecord("habit1", spec().copy(target = link), createdAt = System.currentTimeMillis())) }
+        home()
+        waitFor(tile)
+        count(hasText(HABIT_OPEN)) shouldBe 0
+        rule.onNodeWithText(HABIT_PLAY).performClick(); settle()
+        opened.toList() shouldBe listOf<Target>(link)
     }
 
     @Test fun aFinishedSessionTicksItWithoutATap() {

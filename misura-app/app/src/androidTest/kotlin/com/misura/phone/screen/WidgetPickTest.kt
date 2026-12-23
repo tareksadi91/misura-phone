@@ -117,7 +117,7 @@ class WidgetPickTest {
     @Test fun swipeToLargeAddAndHomeShowsTheTile() {
         val id = start(); show(id)
         waitFor(hasText("Pick a size"))
-        waitFor(hasText("Medium · cover, title and Play"))
+        waitFor(hasText("Medium · cover, title and Open"))
         rule.onNode(hasTestTag("widget-pick")).performTouchInput { swipeLeft() }
         waitFor(hasText("Large · plus this week"))
         rule.onNodeWithText("Add to Home").performClick()

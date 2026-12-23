@@ -260,6 +260,8 @@ object MisuraGraph {
         widgets = com.misura.phone.widget.Widgets(widgetStore, com.misura.phone.widget.MediaTallies(app), com.misura.phone.widget.CoverArt(app, keepAlways = { widgets.keptApps }), seenEvents)
         // A new event (a check-in) changes which widget shows: Home reads again.
         scope.launch { seenEvents.changes.collect { widgets.evidenceChanged() } }
+        // Apps' own widgets read for habit tiles (23 Dec): a new read changes the tile's line, cover or done.
+        widgets.hosted = com.misura.phone.widget.HostedWidgets(app, widgets.art) { widgets.recordEvidence(scope) }
         val media = com.misura.phone.widget.MediaWatcher(app, widgets.tallies, widgets.art, widgets::wanted, onChange = { widgets.recordEvidence(scope) })
         widgets.watcher = media
         val listener = android.content.ComponentName(app, MisuraListener::class.java)

@@ -151,6 +151,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import com.misura.core.widget.app
 import com.misura.core.widget.hide
 import com.misura.core.widget.markDone
 import com.misura.core.widget.urgency
@@ -409,6 +410,9 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
         if (!resumed || widgets == null) return@produceState
         value = runCatching { widgets.current(System.currentTimeMillis(), java.time.ZoneId.systemDefault()) }.getOrDefault(value)
     }
+    // Apps' own widgets (the gym tile's workout) are listened to only while Home is in front, for the habits it has.
+    val habitApps = habits.mapNotNull { it.record.spec.app }.toSet()
+    DisposableEffect(resumed, widgets, habitApps) { widgets?.visible(resumed, habitApps); onDispose { widgets?.visible(false, emptySet()) } }
     LaunchedEffect(openId, lifecycle) {
         var lastPlaces: List<String>? = null
         val id = openId

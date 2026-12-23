@@ -57,7 +57,7 @@ object AppEventWatch {
 
     /** Windows changed on the main screen: start or stop hearing content changes for a watched app in front. */
     fun windows(service: AccessibilityService, mainApps: List<String>, now: Long = android.os.SystemClock.uptimeMillis()) {
-        val pkg = mainApps.firstOrNull { p -> APP_EVENTS.any { it.pkg == p } }
+        val pkg = watched(mainApps)
         if (pkg == watching) return
         watching = pkg
         service.serviceInfo = service.serviceInfo?.apply {
@@ -65,6 +65,10 @@ object AppEventWatch {
         }
         if (pkg != null) read(pkg, now)
     }
+
+    /** The app in front whose screen is read: one with reviewed events that App control allows (a blocked app is never read, Codex P2). */
+    fun watched(mainApps: List<String>, allowed: (String) -> Boolean = com.misura.phone.access.AppAccess::allows): String? =
+        mainApps.firstOrNull { p -> APP_EVENTS.any { it.pkg == p } && allowed(p) }
 
     /** A content change in [pkg]'s window. */
     fun content(pkg: String?, now: Long = android.os.SystemClock.uptimeMillis()) { if (pkg != null && pkg == watching) read(pkg, now) }

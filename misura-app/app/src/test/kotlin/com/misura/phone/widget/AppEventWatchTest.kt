@@ -58,4 +58,10 @@ class AppEventWatchTest {
         assertTrue(seen.seen(checkIn, at("2026-12-24T09:30")))
         assertEquals(at("2026-12-24T09:30"), seen.last(checkIn))
     }
+
+    @Test fun onlyAnAllowedAppWithReviewedEventsIsRead() {
+        assertEquals(usc, AppEventWatch.watched(listOf("com.whatsapp", usc)) { true })
+        assertEquals(null, AppEventWatch.watched(listOf(usc)) { false }) // blocked in App control
+        assertEquals(null, AppEventWatch.watched(listOf("com.whatsapp")) { true })
+    }
 }

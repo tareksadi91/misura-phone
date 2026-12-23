@@ -37,7 +37,7 @@ import java.time.ZonedDateTime
 @Config(sdk = [35], application = Application::class)
 class HostedWidgetRouteTest {
     private val zone = ZoneId.of("Europe/Berlin")
-    private fun at(h: Int, m: Int) = ZonedDateTime.of(2026, 12, 23, h, m, 0, 0, zone).toInstant().toEpochMilli()
+    private fun at(h: Int, m: Int, d: Int = 23) = ZonedDateTime.of(2026, 12, d, h, m, 0, 0, zone).toInstant().toEpochMilli()
     private val key = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
     private val cipher = StorageCipher({ key }, { })
     private val ctx = ApplicationProvider.getApplicationContext<Context>()
@@ -62,8 +62,9 @@ class HostedWidgetRouteTest {
             widgets.store.put(HabitRecord("a-med", meditation, createdAt = at(4, 0)))
             widgets.store.put(HabitRecord("gym", workout, createdAt = at(4, 0)))
         }
-        seen.seen(appEvent("com.urbansportsclub", "check_in")!!, at(15, 55))
+        hosted.visible(true, setOf(fl))
     }
+    private fun checkIn(t: Long) = seen.seen(appEvent("com.urbansportsclub", "check_in")!!, t)
     @After fun tearDown() = db.close()
 
     private fun slot(t: Long) = runBlocking { widgets.current(t, zone) }.filter { it.today.shows }
@@ -78,6 +79,7 @@ class HostedWidgetRouteTest {
     }
 
     @Test fun androidsPlaceholderIsNotTheAppSayingNotDone() {
+        checkIn(at(15, 55))
         // Phone, 23 Dec: a fresh bind first shows Android's "Couldn't add widget.", then Freeletics' cached "Well done" from earlier today.
         update(at(16, 0), "Couldn't add widget.", fromApp = false)
         update(at(16, 0), "Well done", "1 of 3 sessions")
@@ -85,10 +87,30 @@ class HostedWidgetRouteTest {
     }
 
     @Test fun itLeavesWhenTheAppTurnsDoneAfterTheCheckIn() {
+        checkIn(at(15, 55))
         update(at(16, 0), "Today's workout", "Burpees")
         assertEquals("gym", slot(at(16, 1)))
         assertEquals("Today's workout · Burpees", hosted.line(fl))
         update(at(16, 40), "Well done", "1 of 3 sessions")
         assertEquals("a-med", slot(at(16, 41)))
+    }
+
+    @Test fun aMorningWorkoutBeforeTodaysCheckInNeverClosesIt() {
+        // Codex P1: yesterday's check-in is the latest one in the morning; a workout then must not count for tonight's gym tile.
+        checkIn(at(18, 0, d = 22))
+        update(at(8, 0), "Today's workout", "Burpees")
+        update(at(8, 40), "Well done", "1 of 3 sessions")
+        slot(at(8, 41))
+        checkIn(at(18, 0))
+        assertEquals("gym", slot(at(18, 1)))
+    }
+
+    @Test fun anAppNoLongerWatchedIsNotRead() {
+        // Codex P2: the habit switched off or its app blocked: Home stops watching it, and its widget's updates are not read.
+        checkIn(at(15, 55))
+        hosted.visible(true, emptySet())
+        update(at(16, 0), "Today's workout", "Burpees")
+        assertEquals(null, hosted.line(fl))
+        assertEquals(com.misura.core.widget.WidgetSeen(), hosted.seen(fl))
     }
 }

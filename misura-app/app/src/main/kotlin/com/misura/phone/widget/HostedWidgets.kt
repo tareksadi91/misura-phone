@@ -41,6 +41,7 @@ class HostedWidgets(ctx: Context, private val art: CoverArt, private val cipher:
     private val lines = HashMap<String, String?>()
     private val views = HashMap<String, AppWidgetHostView>()
     private var listening = false
+    @Volatile private var watched = emptySet<String>()
 
     private val host = object : AppWidgetHost(app, HOST_ID) {
         override fun onCreateView(context: Context, id: Int, info: AppWidgetProviderInfo?): AppWidgetHostView = object : AppWidgetHostView(context) {
@@ -62,6 +63,7 @@ class HostedWidgets(ctx: Context, private val art: CoverArt, private val cipher:
      */
     fun visible(on: Boolean, apps: Set<String>) = runCatching {
         val readers = apps.mapNotNull(::appWidgetReader)
+        watched = if (on) readers.map { it.pkg }.toSet() else emptySet()
         if (!on || readers.isEmpty()) { if (listening) host.stopListening(); listening = false; return@runCatching }
         val mgr = AppWidgetManager.getInstance(app)
         host.startListening(); listening = true
@@ -85,9 +87,10 @@ class HostedWidgets(ctx: Context, private val art: CoverArt, private val cipher:
 
     /**
      * The hosted widget of [pkg] changed to [remote], now shown in [v]. No views ([remote] null) is Android's own placeholder, not the app
-     * (phone, 23 Dec: "Couldn't add widget." on a fresh bind, read as "not done" a second before the app's "Well done"), so it is not read.
+     * (phone, 23 Dec: "Couldn't add widget." on a fresh bind, read as "not done" a second before the app's "Well done"), so it is not read;
+     * nor is an app Home no longer watches (its habit switched off, or the app blocked; Codex P2).
      */
-    internal fun updated(pkg: String, remote: RemoteViews?, v: View) { if (remote != null) read(pkg, v) }
+    internal fun updated(pkg: String, remote: RemoteViews?, v: View) { if (remote != null && pkg in watched) read(pkg, v) }
 
     private fun read(pkg: String, v: View) {
         val r = appWidgetReader(pkg) ?: return

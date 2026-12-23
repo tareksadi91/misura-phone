@@ -87,8 +87,13 @@ class Widgets(val store: RoomWidgetStore, val tallies: MediaTallies, val art: Co
             val evidence = when {
                 pkg == null -> com.misura.core.widget.Evidence()
                 r.spec.done.finish -> tallies.evidence(pkg, now, zone)
-                // The app's widget changed to done after the habit began (the check-in, else the start of today): never yesterday's done.
-                r.spec.done.widget -> com.misura.core.widget.Evidence(finishedAt = hosted?.seen(pkg)?.doneAfter(event ?: com.misura.core.widget.dayStart(now, zone)))
+                // The app's widget changed to done after the habit began today: today's check-in (none yet = nothing counts; Codex P1: a
+                // morning workout measured from yesterday's check-in closed tonight's tile), else the start of today. Never yesterday's done.
+                r.spec.done.widget -> com.misura.core.widget.Evidence(finishedAt = run {
+                    val today = com.misura.core.widget.dayStart(now, zone)
+                    val since = if (r.spec.after != null) event?.takeIf { it >= today } else today
+                    since?.let { hosted?.seen(pkg)?.doneAfter(it) }
+                })
                 else -> com.misura.core.widget.Evidence()
             }
             val kept = r.withEvidence(evidence, now, zone)

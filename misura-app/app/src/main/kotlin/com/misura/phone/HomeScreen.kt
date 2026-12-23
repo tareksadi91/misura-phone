@@ -411,7 +411,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
         value = runCatching { widgets.current(System.currentTimeMillis(), java.time.ZoneId.systemDefault()) }.getOrDefault(value)
     }
     // Apps' own widgets (the gym tile's workout) are listened to only while Home is in front, for the habits it has.
-    val habitApps = habits.mapNotNull { it.record.spec.app }.toSet()
+    val habitApps = habits.filter { it.record.enabled }.mapNotNull { it.record.spec.app }.filter(com.misura.phone.access.AppAccess::allows).toSet()
     DisposableEffect(resumed, widgets, habitApps) { widgets?.visible(resumed, habitApps); onDispose { widgets?.visible(false, emptySet()) } }
     LaunchedEffect(openId, lifecycle) {
         var lastPlaces: List<String>? = null

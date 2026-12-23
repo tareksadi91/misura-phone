@@ -29,7 +29,7 @@ private fun type(t: String) = buildJsonObject { put("type", t) }
 /** The tool's one argument: the habit description (widgets spec §6) as an object, every field typed so the model can't get the shape wrong. */
 private val DESCRIPTION_SCHEMA = obj("description" to obj(
     "title" to type("STRING"),
-    "target" to obj("type" to type("STRING"), "pkg" to type("STRING"), "template" to type("STRING"), "param" to type("STRING"), required = listOf("type")),
+    "target" to obj("type" to type("STRING"), "pkg" to type("STRING"), "id" to type("STRING"), required = listOf("type")),
     "window" to obj("from" to type("STRING"), "until" to type("STRING"), required = listOf("from", "until")),
     "done" to obj("finish" to type("BOOLEAN"), "tap" to type("BOOLEAN")),
     "whenDone" to type("STRING"), "size" to type("STRING"),
@@ -54,6 +54,8 @@ class MakeWidgetTool(
         "Make a Home widget for a daily habit the user asks for (\"a widget for my daily meditation\"). First ask at most two questions, one at a time with ask and short choices, " +
             "only for what you can't infer: \"Tick it when you finish a session, or tick it yourself?\" and \"When should it show?\" (a time window, or all day). " +
             "Then call this with description, a JSON object: {\"title\": short name without the app's name, \"target\": {\"type\":\"app\",\"pkg\": the app's package}, " +
+            "or {\"type\":\"action\",\"pkg\",\"id\"} when the habit is one of the app's reviewed actions (shortcut action=targets lists them; " +
+            "it plays or opens the thing itself, not just the app), " +
             "\"window\": {\"from\":\"HH:mm\",\"until\":\"HH:mm\"} (the day runs 04:00 to 04:00; all day = 04:00 to 04:00), " +
             "\"done\": {\"finish\":true} or {\"tap\":true}, \"whenDone\": \"tick\" or \"hide\", \"size\": \"small\", \"medium\" or \"large\"}. " +
             "This shows the user the sizes on a card; their tap adds it, and the app tells you what the tap did: say only that, in two or three words. " +
@@ -72,8 +74,9 @@ class MakeWidgetTool(
 
     override suspend fun run(args: JsonObject): JsonObject {
         // The object the schema asks for; a JSON string is read the same way. One parser either way: the debug loader's.
-        val text = when (val d = args["description"]) { is JsonObject -> d.toString(); is JsonPrimitive -> d.takeIf { it.isString }?.content; else -> null }
+        val raw = when (val d = args["description"]) { is JsonObject -> d.toString(); is JsonPrimitive -> d.takeIf { it.isString }?.content; else -> null }
             ?: return err("description required (a JSON object)")
+        val text = runCatching { withActionLink(raw) }.getOrElse { return err(it.message ?: "bad target") }
         val spec = runCatching { parseHabit(text) }.getOrElse { return err("not a widget description (${it.message?.lineSequence()?.firstOrNull()?.take(160)})") }
         spec.refusal(installed)?.let { return err(it) }
         val r = gate.offer(spec, coroutineContext[RunningFor]?.session) { chosen -> keep(chosen) }
@@ -86,6 +89,23 @@ class MakeWidgetTool(
                 })
             }
         }
+    }
+
+    /**
+     * A reviewed action ({type:action, pkg, id}) becomes its fixed link, the lookup Home shortcuts use (decision 15 Dec: the model picks an
+     * id, code owns the destination). A link the model writes itself is refused. Stored habits keep the link form, as the debug loader's.
+     */
+    private fun withActionLink(text: String): String {
+        val d = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(text) as? JsonObject }.getOrNull() ?: return text // the parser says why
+        val t = d["target"] as? JsonObject ?: return text
+        fun f(k: String) = (t[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val link = when (f("type")) {
+            "link" -> throw IllegalArgumentException("target must be {type:app} or {type:action}: pick a reviewed action from shortcut targets, never a link")
+            "action" -> com.misura.core.shortcut.appActionLink(f("pkg").orEmpty(), f("id").orEmpty())
+                ?: throw IllegalArgumentException("no reviewed action ${f("id")} in ${f("pkg")}: use {type:app}")
+            else -> return text
+        }
+        return JsonObject(d + ("target" to buildJsonObject { put("type", "link"); put("template", link.template.name); put("param", link.param) })).toString()
     }
 
     /** The Add tap, from the card's own thread: a small encrypted row (simplification: blocks that thread for the write). */

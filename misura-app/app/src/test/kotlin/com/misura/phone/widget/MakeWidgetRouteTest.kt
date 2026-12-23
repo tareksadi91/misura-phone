@@ -65,8 +65,9 @@ class MakeWidgetRouteTest {
         override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply { synchronized(seen) { seen += turns }; return replies.removeFirst() }
     }
 
-    private fun description(title: String = "Daily meditation", pkg: String = app, until: String = "04:00", done: String = """{"finish":true}""") =
-        """{"title":"$title","target":{"type":"app","pkg":"$pkg"},"window":{"from":"04:00","until":"$until"},"done":$done,"whenDone":"tick","size":"medium"}"""
+    private fun description(title: String = "Daily meditation", pkg: String = app, until: String = "04:00", done: String = """{"finish":true}""",
+                            target: String = """{"type":"app","pkg":"$pkg"}""") =
+        """{"title":"$title","target":$target,"window":{"from":"04:00","until":"$until"},"done":$done,"whenDone":"tick","size":"medium"}"""
     private fun call(desc: String) = BrainReply.Calls(buildJsonObject {
         put("role", "model")
         put("parts", buildJsonArray { add(buildJsonObject { putJsonObject("functionCall") { put("name", "make_widget"); putJsonObject("args") { put("description", desc) } } }) })
@@ -77,7 +78,7 @@ class MakeWidgetRouteTest {
     @Before fun setUp() {
         db = Room.inMemoryDatabaseBuilder(ctx, MisuraDb::class.java).allowMainThreadQueries().build()
         store = RoomWidgetStore(db, cipher)
-        tool = MakeWidgetTool(store, installed = { it == app })
+        tool = MakeWidgetTool(store, installed = { it == app || it == ACTION_APP })
         sessions = RoomSessionStore(db, cipher = cipher)
         val none = GateOwner({ _, _ -> }, {})
         val gates = CardGates(none, none, none, none, tool)
@@ -180,4 +181,31 @@ class MakeWidgetRouteTest {
         assertFalse(runBlocking { sessions.load(id)!!.say } is Say.Question)
         assertTrue(seen.last().toString().contains("minutes are no longer a rule"))
     }
+
+    /** Owner, 23 Dec: Play on a meditation widget only opened the app. A reviewed app action (as Home shortcuts have) is kept as its fixed link. */
+    @Test fun aReviewedActionIsKeptAsItsFixedLink() {
+        replies += call(description(target = """{"type":"action","pkg":"$ACTION_APP","id":"daily_meditation"}""")); replies += text("Added.")
+        val id = runBlocking { agent.start("make me a widget that plays my daily meditation", TurnOrigin.OWNER) }; settle(id)
+        val q = card(id)
+        assertEquals(com.misura.core.shortcut.Target.Link(com.misura.core.shortcut.LinkTemplate.WAKING_UP_DAILY, ""), parseHabit(q.widget!!).target)
+        assertTrue(runBlocking { agent.choose(id, Size.MEDIUM.ordinal, sessions.load(id)!!.revision).await() }); settle(id)
+        assertEquals(com.misura.core.shortcut.Target.Link(com.misura.core.shortcut.LinkTemplate.WAKING_UP_DAILY, ""), runBlocking { store.all() }.single().spec.target)
+        // The model is told how to ask for one.
+        assertTrue(tool.spec.description.contains("\"type\":\"action\""))
+    }
+
+    /** Astra, 23 Dec: the model picks a reviewed action by id; it never writes a link (or a template) itself. */
+    @Test fun aLinkOrAnUnknownActionFromTheModelIsRefused() {
+        replies += call(description(target = """{"type":"link","template":"WAKING_UP_DAILY","param":""}"""))
+        replies += call(description(target = """{"type":"action","pkg":"$app","id":"daily_meditation"}"""))
+        replies += text("Let me ask again.")
+        val id = runBlocking { agent.start("make me a widget that plays my daily meditation", TurnOrigin.OWNER) }; settle(id)
+        assertFalse(runBlocking { sessions.load(id)!!.say } is Say.Question)
+        val heard = seen.last().toString()
+        assertTrue(heard, heard.contains("pick a reviewed action"))
+        assertTrue(heard, heard.contains("no reviewed action"))
+        assertEquals(emptyList<Any>(), runBlocking { store.all() })
+    }
+
+    private companion object { const val ACTION_APP = "org.wakingup.android" }
 }

@@ -49,6 +49,8 @@ class DebugReceiver : BroadcastReceiver() {
                     "events" -> {
                         // The kept time of each reviewed app event (no screen words): M0 task for the gym check-in.
                         val seen = com.misura.phone.widget.AppEventWatch.events
+                        // M0 80: `--es set now` keeps a test check-in at this moment (an event seen on the app's own screen otherwise).
+                        if (i.getStringExtra("set") == "now") com.misura.core.widget.APP_EVENTS.firstOrNull()?.let { seen?.seen(it, System.currentTimeMillis()) }
                         val said = com.misura.core.widget.APP_EVENTS.joinToString(" | ") { e -> "${e.pkg}/${e.id}=" + (seen?.last(e)?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime().toString() } ?: "none") }
                         Log.i("MisuraEvents", said); pending.resultData = said
                     }

@@ -553,7 +553,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
         val zone = java.time.ZoneId.systemDefault()
         com.misura.phone.widget.HabitActions(
             open = { h -> openHabit(h.record.spec.target) },
-            hide = { h -> w.store.update(h.record.id) { it.hide(System.currentTimeMillis(), zone) } },
+            hide = { h -> w.store.update(h.record.id) { it.hide(System.currentTimeMillis(), zone, h.event) } },
             rename = { h, title -> w.store.update(h.record.id) { it.copy(spec = it.spec.copy(title = title)) } },
             size = { h, size -> w.store.update(h.record.id) { it.copy(spec = it.spec.copy(size = size)) } },
             markDone = { h -> w.store.update(h.record.id) { it.markDone(System.currentTimeMillis(), zone, h.minutes) } },

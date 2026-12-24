@@ -117,4 +117,40 @@ class HabitTest {
         spec().line(Size.MEDIUM, done = DoneLine("7:40", 12), week = null) shouldBe "Done at 7:40 · 12 min"
         spec().line(Size.LARGE, done = DoneLine("7:40", null), week = Week(emptyList(), 4, 5)) shouldBe "Done at 7:40"
     }
+
+    // Started by an app event (owner, 23 Dec: after the gym check-in)
+    private val gym = AfterEvent("com.urbansportsclub", "check_in")
+    private fun afterGym(whenDone: WhenDone = WhenDone.HIDE) = spec("04:00", "04:00", DoneRule(tap = true), whenDone).copy(after = gym)
+
+    @Test fun anEventHabitShowsFromTheEventUntilDoneOrTheMaximum() {
+        val h = afterGym(); val checkIn = at(23, 15, 55)
+        h.shows(at(23, 15, 0), zone, done = false, event = null) shouldBe false // never seen
+        h.shows(at(23, 15, 50), zone, done = false, event = checkIn) shouldBe false // before it
+        h.shows(at(23, 16, 0), zone, done = false, event = checkIn) shouldBe true
+        h.shows(at(23, 16, 30), zone, done = true, event = checkIn) shouldBe false // done, hide
+        h.shows(at(23, 18, 54), zone, done = false, event = checkIn) shouldBe true
+        h.shows(at(23, 18, 55), zone, done = false, event = checkIn) shouldBe false // three hours: never done, gone
+        h.shows(at(24, 16, 0), zone, done = false, event = checkIn) shouldBe false // yesterday's check-in starts nothing today
+        // Inside its window only: an evening-only habit ignores a morning check-in's first hours.
+        h.copy(window = HabitWindow("17:00", "04:00")).shows(at(23, 16, 30), zone, false, checkIn) shouldBe false
+        h.copy(window = HabitWindow("17:00", "04:00")).shows(at(23, 17, 30), zone, false, checkIn) shouldBe true
+    }
+
+    @Test fun aStartedEventHabitIsMoreUrgentThanOneWaitingForItsWindow() {
+        val checkIn = at(23, 15, 55); val now = at(23, 16, 0)
+        afterGym().urgency(now, zone, checkIn) shouldBe checkIn
+        (afterGym().urgency(now, zone, checkIn) < spec("04:00", "17:00").urgency(now, zone)) shouldBe true
+    }
+
+    @Test fun aSwipedEventHabitStaysHiddenForThisEventOnly() {
+        val checkIn = at(23, 15, 55)
+        afterGym().nextWindowStart(at(23, 16, 0), zone, checkIn) shouldBe checkIn + AFTER_EVENT_MS
+    }
+
+    @Test fun onlyReviewedEventsAreKept() {
+        afterGym().copy(target = Target.App(app)).refusal(installed) shouldBe null
+        afterGym().copy(after = AfterEvent("com.urbansportsclub", "nope")).refusal(installed)!! shouldContain "reviewed"
+        // A description without after encodes as before (pending pick cards keep their digest).
+        spec().encode().contains("after") shouldBe false
+    }
 }

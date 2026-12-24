@@ -43,7 +43,6 @@ class SpotifyTool(
     override val ownerRequest = true
     override val ownerSubject = "on Spotify"
     override val ownerRefusal = "not done: the owner did not ask for this playback change in their own words"
-    override val notDone = "Not done: "
     // Each action needs its own ask: a "pause" never covers a skip or a play in the same turn (Codex P1). Code's own verbs, never the query.
     override fun ownerAction(args: JsonObject) = when (args.str("action")) { "play" -> "play something"; "pause" -> "pause"; "resume" -> "resume playback";
         "next" -> "skip to the next track"; "previous" -> "go back a track"; else -> null }
@@ -52,7 +51,7 @@ class SpotifyTool(
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    override suspend fun run(args: JsonObject): JsonObject = refusal()?.let { err("$it.") } ?: try {
+    override suspend fun run(args: JsonObject): JsonObject = refusal()?.let { err("$it.", "blocked") } ?: try {
         when (val action = args.str("action")) {
             "now" -> now()
             "play" -> play(args.str("query")?.trim().orEmpty(), args.str("kind") ?: "playlist", args.str("uri"), args.str("device"))
@@ -60,18 +59,21 @@ class SpotifyTool(
             "resume" -> control("PUT", "/v1/me/player/play", wake = true, args.str("device"))
             "next" -> control("POST", "/v1/me/player/next", wake = false, args.str("device"))
             "previous" -> control("POST", "/v1/me/player/previous", wake = false, args.str("device"))
-            else -> err("action must be play, pause, resume, next, previous or now (got ${action ?: "none"})")
+            else -> err("action must be play, pause, resume, next, previous or now (got ${action ?: "none"})", "bad_args")
         }
-    } catch (e: SpotifyAuth.NotConnected) { err(e.message ?: "Spotify isn't connected.") }
-      catch (e: Refused) { err(e.message!!) }
+    } catch (e: SpotifyAuth.NotConnected) { err(e.message ?: "Spotify isn't connected.", e.code) }
+      // A dropped network or a timeout is a Spotify answer like any other, never a failed turn (Codex P2).
+      catch (e: java.io.IOException) { err("Spotify couldn't be reached; try again in a moment.", "network") }
+      catch (e: Refused) { err(e.message!!, e.code) }
       catch (e: Ask) { buildJsonObject {
           put("choices", buildJsonArray { e.choices.forEach { (id, label) -> add(buildJsonObject { put(e.field, id); put("label", label) }) } })
           put("ask", "Several fit: ask the owner which one, then call again with that choice's ${e.field}.") } }
 
-    private class Refused(why: String) : Exception(why)
+    private class Refused(why: String, val code: String) : Exception(why)
     /** Several things fit: the owner picks one, and the call comes back with its id ([uri] or [device]). */
     private class Ask(val field: String, val choices: List<Pair<String, String>>) : Exception()
-    private fun err(line: String) = buildJsonObject { put("error", line) }
+    /** [code] = why, as one word for the trace (never the line's words). */
+    private fun err(line: String, code: String) = buildJsonObject { put("error", line); put(com.misura.core.agent.ERROR_CODE, code) }
 
     private suspend fun now(): JsonObject {
         val body = ok(call("GET", "/v1/me/player"))
@@ -84,13 +86,13 @@ class SpotifyTool(
 
     private suspend fun play(query: String, kind: String, chosen: String?, deviceId: String?): JsonObject {
         val pick = if (chosen != null) {
-            if (!URI.matches(chosen)) return err("uri must be a spotify:playlist|track|album|artist: id from a choice")
+            if (!URI.matches(chosen)) return err("uri must be a spotify:playlist|track|album|artist: id from a choice", "bad_args")
             Found(chosen, query.ifEmpty { "your pick" })
         } else {
-            if (query.isEmpty()) return err("play needs query: what to play")
-            if (kind !in KINDS) return err("kind must be playlist, track, album or artist")
+            if (query.isEmpty()) return err("play needs query: what to play", "bad_args")
+            if (kind !in KINDS) return err("kind must be playlist, track, album or artist", "bad_args")
             (if (kind == "playlist") ownPlaylist(query) ?: search(query, kind) else search(query, kind))
-                ?: return err("Nothing on Spotify matches \"${query.take(60)}\".")
+                ?: return err("Nothing on Spotify matches \"${query.take(60)}\".", "no_match")
         }
         val (uri, name) = pick
         val device = device(wake = true, deviceId)
@@ -144,18 +146,18 @@ class SpotifyTool(
         suspend fun list() = (json.parseToJsonElement(ok(call("GET", "/v1/me/player/devices"))).jsonObject["devices"] as? JsonArray).orEmpty()
             .mapNotNull { it as? JsonObject }.filter { (it["is_restricted"] as? JsonPrimitive)?.booleanOrNull != true && it.str("id") != null }
         fun choose(ds: List<JsonObject>): Device? {
-            chosen?.let { id -> return ds.firstOrNull { it.str("id") == id }?.let { Device(id, it.str("name")!!) } ?: throw Refused("That device isn't available on Spotify now.") }
+            chosen?.let { id -> return ds.firstOrNull { it.str("id") == id }?.let { Device(id, it.str("name")!!) } ?: throw Refused("That device isn't available on Spotify now.", "no_device") }
             ds.firstOrNull { (it["is_active"] as? JsonPrimitive)?.booleanOrNull == true }?.let { return Device(it.str("id")!!, it.str("name")!!) }
             val phones = ds.filter { it.str("type") == "Smartphone" }
             if (phones.size > 1) throw Ask("device", phones.map { it.str("id")!! to it.str("name")!! })
             return phones.singleOrNull()?.let { Device(it.str("id")!!, it.str("name")!!) }
         }
         choose(list())?.let { return it }
-        if (!wake) throw Refused("Nothing is playing on Spotify right now.")
-        if (!launch()) throw Refused("Spotify couldn't be opened on this phone.")
+        if (!wake) throw Refused("Nothing is playing on Spotify right now.", "nothing_playing")
+        if (!launch()) throw Refused("Spotify couldn't be opened on this phone.", "open_failed")
         val until = System.currentTimeMillis() + wakeMs
         while (System.currentTimeMillis() < until) { delay(pollMs); choose(list())?.let { return it } }
-        throw Refused("Spotify opened but didn't show up as a device in time; try again in a moment.")
+        throw Refused("Spotify opened but didn't show up as a device in time; try again in a moment.", "wake_timeout")
     }
 
     /** One call with the owner's token; a 401 refreshes once and tries again. */
@@ -167,13 +169,13 @@ class SpotifyTool(
 
     private fun ok(r: Pair<Int, String>): String = when {
         r.first in 200..299 -> r.second
-        r.first == 403 && "PREMIUM_REQUIRED" in r.second -> throw Refused("Spotify Premium is needed for this.")
+        r.first == 403 && "PREMIUM_REQUIRED" in r.second -> throw Refused("Spotify Premium is needed for this.", "premium_required")
         // Spotify's guidance for Personal apps: name the likely causes of a 403.
-        r.first == 403 -> throw Refused("Spotify refused (403): the account may not be on the app's User Management list, the app owner may lack Premium, or a permission is missing (reconnect in Settings).")
-        r.first == 429 && "QUOTA_EXCEEDED" in r.second -> throw Refused("This Spotify app's request quota is used up for now.")
-        r.first == 404 -> throw Refused("Spotify has no device to play on right now.")
-        r.first == 429 -> throw Refused("Spotify asked to slow down; try again in a moment.")
-        else -> throw Refused("Spotify answered ${r.first}.")
+        r.first == 403 -> throw Refused("Spotify refused (403): the account may not be on the app's User Management list, the app owner may lack Premium, or a permission is missing (reconnect in Settings).", "forbidden")
+        r.first == 429 && "QUOTA_EXCEEDED" in r.second -> throw Refused("This Spotify app's request quota is used up for now.", "quota")
+        r.first == 404 -> throw Refused("Spotify has no device to play on right now.", "no_device")
+        r.first == 429 -> throw Refused("Spotify asked to slow down; try again in a moment.", "rate_limited")
+        else -> throw Refused("Spotify answered ${r.first}.", "http_${r.first}")
     }
 
     private fun describe(o: JsonObject): String {

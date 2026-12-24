@@ -159,7 +159,8 @@ class ShellService(private val context: Context) : IShellService.Stub() {
             (1 shl 12) or // ALWAYS_UNLOCKED
             (1 shl 13) or // TOUCH_FEEDBACK_DISABLED
             (1 shl 14) or // OWN_FOCUS
-            (1 shl 15)    // DEVICE_DISPLAY_GROUP
+            (1 shl 15) or // DEVICE_DISPLAY_GROUP
+            (1 shl 16)    // STEAL_TOP_FOCUS_DISABLED: hand taps never make this the phone's focused display, so the owner's keyboard stays on the main screen (24 Dec)
     }
 }
 

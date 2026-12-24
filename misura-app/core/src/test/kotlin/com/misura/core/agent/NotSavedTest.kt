@@ -15,6 +15,7 @@ class NotSavedTest {
     private class Keeper(var fails: List<Boolean>) : Tool {
         override val spec = ToolSpec("keep", "test", JsonObject(emptyMap()))
         override val ownerRequest = true
+        override val notDone = "Not saved: "
         override fun ownerAction(args: JsonObject) = (args["action"] as? JsonPrimitive)?.content?.takeIf { it != "find" }
         override suspend fun run(args: JsonObject): JsonObject {
             if (ownerAction(args) == null) return buildJsonObject { put("error", "nothing found") }
@@ -73,5 +74,39 @@ class NotSavedTest {
         val id = agent.start("note this", TurnOrigin.OWNER); advanceUntilIdle()
         (store.load(id)!!.say as Say.Answer).line.startsWith("Not saved") shouldBe true
         thread(store.turns(id)).single().answer!!.startsWith("Not saved") shouldBe true
+    }
+    /** An owner-request tool that is one route among others (playback): its failure doesn't settle the outcome ([Tool.notDone] null). */
+    private class Player : Tool {
+        override val spec = ToolSpec("player", "test", JsonObject(emptyMap()))
+        override val ownerRequest = true
+        override fun ownerAction(args: JsonObject) = "play something"
+        override suspend fun run(args: JsonObject) = buildJsonObject { put("error", "Nothing matches \"Weekly\".") }
+        override fun label(args: JsonObject) = "Playing"
+        override fun summary(result: JsonObject): String? = null
+    }
+    /** Another route to the same thing (the hand in the app), which works. */
+    private class Hand : Tool {
+        override val spec = ToolSpec("hand", "test", JsonObject(emptyMap()))
+        override val acts = true
+        override suspend fun run(args: JsonObject) = buildJsonObject { put("result", "Weekly started playing.") }
+        override fun label(args: JsonObject) = "In the app"
+        override fun summary(result: JsonObject): String? = null
+    }
+    private val playIt = call("player", buildJsonObject { put("action", "play") })
+    private val handIt = call("hand", buildJsonObject { put("goal", "play Weekly") })
+
+    /** Phone, 22 Dec (Discover Weekly): Spotify's API found no match, the hand then played it, and "Not done: Nothing matches" replaced "Playing". */
+    @Test fun anotherRouteThatWorkedKeepsItsAnswer() = runTest {
+        val store = InMemorySessionStore()
+        val agent = Agent(store, ScriptedBrain(playIt, yes, handIt, call("answer", buildJsonObject { put("line", "Playing Weekly.") })), listOf(Player(), Hand()), { 0 }, this)
+        val id = agent.start("play my weekly", TurnOrigin.OWNER); advanceUntilIdle()
+        store.load(id)!!.say shouldBe Say.Answer("Playing Weekly.")
+        thread(store.turns(id)).single().answer shouldBe "Playing Weekly."
+    }
+    @Test fun anotherRouteThatWorkedKeepsItsTextAnswer() = runTest {
+        val store = InMemorySessionStore()
+        val agent = Agent(store, ScriptedBrain(playIt, yes, handIt, text("Playing Weekly.")), listOf(Player(), Hand()), { 0 }, this)
+        val id = agent.start("play my weekly", TurnOrigin.OWNER); advanceUntilIdle()
+        store.load(id)!!.say shouldBe Say.Answer("Playing Weekly.")
     }
 }

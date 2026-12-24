@@ -27,7 +27,9 @@ data class Step(
     val turn: Int? = null)
 
 /** The item cards on screen (things a tool found in an app): ids into the session's tool results, in the model's order. A session shows places or items, never both. */
-@Serializable data class Items(val itemIds: List<String>, val pick: String? = null)
+@Serializable data class Items(val itemIds: List<String>, val pick: String? = null,
+    /** What show_items said about them, like [Places.line]: while it is still what Misura says, the voice names every card (22 Dec). */
+    val line: String? = null)
 
 /** What Misura says: plain screen text, or a card when you have something to do. */
 @Serializable

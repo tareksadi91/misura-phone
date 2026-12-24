@@ -18,7 +18,7 @@ import org.junit.Test
 /** The habit's done mark per look (owner-approved 18 Dec): drawn, never the stock ✓; TalkBack reads "Done" (design-system §13). */
 class DoneMarkTest {
     @get:org.junit.Rule val rule = androidx.compose.ui.test.junit4.createAndroidComposeRule<androidx.activity.ComponentActivity>()
-    private val face = HabitFace("Daily meditation", "Audio", "Done at 7:40 · 12 min", true, null, emptyList(), null, null)
+    private val face = HabitFace("Daily meditation", "Audio", "Done at 7:40 · 12 min", true, null, emptyList(), null, null, false)
     @After fun reset() = Looks.use(Look.MISURA)
 
     private fun show() = rule.setContent { com.misura.phone.cards.MisuraSurface {

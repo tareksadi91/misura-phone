@@ -28,7 +28,11 @@ android {
     }
     buildFeatures { compose = true; aidl = true; buildConfig = true }
     compileOptions { isCoreLibraryDesugaringEnabled = true } // the Navigation SDK needs it
-    testOptions { unitTests.isIncludeAndroidResources = true; unitTests.all { it.environment("MISURA_TOKEN", System.getenv("MISURA_TOKEN") ?: "") } }
+    testOptions { unitTests.isIncludeAndroidResources = true; unitTests.all {
+        it.environment("MISURA_TOKEN", System.getenv("MISURA_TOKEN") ?: "")
+        // A failure prints its message and stack, not just "AssertionError at X.kt:81": the load-flaky ones (23 Dec) left nothing to read.
+        it.testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
+    } }
 }
 kotlin { jvmToolchain(21) }
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }

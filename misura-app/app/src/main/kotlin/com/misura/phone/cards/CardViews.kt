@@ -187,7 +187,8 @@ fun MisuraSurface(content: @Composable () -> Unit) {
 
 // ---------- Elements ----------
 
-enum class Kind { Commit, Forward, Secondary }
+/** [OnImage]: a button on a picture (the habit tile's cover): filled white with ink text in both looks, the look's accent would fight the picture (owner, 23 Dec). */
+enum class Kind { Commit, Forward, Secondary, OnImage }
 
 /**
  * .btn: label left, arrow right for Commit and Forward; Secondary centered.
@@ -203,13 +204,14 @@ fun MButton(label: String, kind: Kind, modifier: Modifier = Modifier, enabled: B
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
     val sc by animateFloatAsState(if (pressed) 0.97f else 1f, tween(120, easing = M.ease), label = "press")
-    val fg = when (kind) { Kind.Commit -> M.ink; Kind.Forward -> if (nothing) M.text else M.orange; Kind.Secondary -> M.text }
+    val fg = when (kind) { Kind.Commit, Kind.OnImage -> M.ink; Kind.Forward -> if (nothing) M.text else M.orange; Kind.Secondary -> M.text }
     val base = if (nothing) when (kind) {
-        Kind.Commit -> Modifier.background(M.text, shape)
+        Kind.Commit, Kind.OnImage -> Modifier.background(M.text, shape)
         Kind.Forward -> Modifier.border(1.5.dp, M.text, shape)
         Kind.Secondary -> Modifier.background(M.chip, shape)
     } else when (kind) {
         Kind.Commit -> Modifier.background(M.orange, shape)
+        Kind.OnImage -> Modifier.background(M.onImage, shape)
         Kind.Forward -> Modifier.border(1.5.dp, M.orange, shape)
         Kind.Secondary -> Modifier.border(1.5.dp, M.outline, shape)
     }

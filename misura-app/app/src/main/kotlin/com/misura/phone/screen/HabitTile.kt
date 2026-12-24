@@ -109,8 +109,8 @@ fun HabitTile(face: HabitFace, large: Boolean, onPlay: () -> Unit, onMenu: () ->
                 Text(face.line, style = detail().copy(color = if (cover != null) onCover else M.text2).read(), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).padding(end = 10.u).testTag("habit-line"))
                 if (face.done) DoneMark(onTile = true, color = if (cover != null) onCover else M.text)
-                // On a cover the outline would not read, so the button is filled (Misura orange, Nothing white, as the approved mockup).
-                else MButton(if (face.plays) HABIT_PLAY else HABIT_OPEN, if (cover != null) Kind.Commit else Kind.Forward, compact = true, onClick = onPlay)
+                // On a cover the outline would not read, so the button is filled white in both looks (owner 23 Dec: orange fights the picture).
+                else MButton(if (face.plays) HABIT_PLAY else HABIT_OPEN, if (cover != null) Kind.OnImage else Kind.Forward, compact = true, onClick = onPlay)
             }
         }
     }

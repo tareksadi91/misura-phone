@@ -122,6 +122,7 @@ fun List<Note>.matching(query: String): List<Note> {
 class NoteTool(private val notebook: Notebook) : Tool {
     override val app = NOTE
     override val ownerRequest = true
+    override val notDone = "Not saved: "
     override val spec = ToolSpec(
         "note",
         "Keep, find, change or delete the owner's notes. Use it only when the owner asks to note, save or drop something, or to find or change a note. These are the owner's notes: for any note, use this tool instead of opening a notes app (Keep or another), unless the owner names that app. action = add, find, edit or delete (always one of these four words). text = one short, precise note in plain words, from what the owner asked to keep (the conversation can be the source); no preamble, no filler; at most two sentences and at most $NOTE_MAX characters. edit and delete need the id from a find. If it is unclear which point the owner means, ask one short question instead. When the owner asks you to remember something and remember is not available, save it as a note and say: Saved as a note. project = a project name only if the owner named one.",

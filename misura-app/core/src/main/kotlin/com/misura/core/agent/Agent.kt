@@ -588,7 +588,10 @@ class Agent(
             currentCoroutineContext().ensureActive() // the whole agent is going away: let it
             // Only the turn was stopped. History stays valid, the running step says so, and the words that stopped it are next in the queue.
             closeOpenCalls(id, "interrupted by the user")
-            store.load(id)?.let { s -> store.save(s.copy(steps = s.steps.closeRunning("stopped", clock()))) }
+            store.load(id)?.let { s -> store.save(s.copy(steps = s.steps.closeRunning("stopped", clock())))
+                // The trace says how every turn ended: a stopped one too, or the nightly review reads it as never ended (21 Dec).
+                // Only a turn still running: a stop landing after it settled (idle, failed) is no second end (Codex P2).
+                if (s.status == SessionStatus.THINKING) trace.record(TraceEvent.TurnEnd(id, clock(), "stopped", s.traceKind())) }
             runCatching { onStopped(id) }
             onStep("session $id turn interrupted")
         } catch (e: NoReply) {
@@ -719,12 +722,12 @@ class Agent(
             if (selected.isEmpty() && args.text("note") == null) return null
             return JsonObject((args - "replaces") + selected)
         }
-        // Changes the owner asked for ([Tool.ownerRequest]) that did not happen in this turn, by tool: the last such call's error, until a
+        // Changes the owner asked for ([Tool.ownerRequest], tools with a [Tool.notDone] only) that did not happen in this turn, by tool: the last such call's error, until a
         // later call of that tool succeeds. The outcome decides what the turn says, never the model's words: "Noted" after a save that was
         // refused or could not be sealed is replaced (Codex P1, Task 5). Typed and voice alike.
         val unsaved = LinkedHashMap<String, String>()
         fun notSaved() = unsaved.entries.lastOrNull()?.let { (name, reason) ->
-            (tools[name]?.notDone ?: "Not saved: ") + reason.replace(NOT_SAVED_PREFIX, "")
+            tools[name]?.notDone.orEmpty() + reason.replace(NOT_SAVED_PREFIX, "")
         }
         while (true) {
             if (finalReplyUsed) throw TooManySteps()
@@ -782,7 +785,7 @@ class Agent(
                                 unfinishedWork = true
                                 val skipped = error("not started: work call budget exhausted; show verified results or ask for missing details")
                                 // A change the owner asked for that never started did not happen: the ending line says so (final review P2).
-                                tools[c.name]?.takeIf { it.ownerRequest && it.ownerAction(c.args) != null }?.let { unsaved[c.name] = (skipped["error"] as JsonPrimitive).content }
+                                tools[c.name]?.takeIf { it.ownerRequest && it.notDone != null && it.ownerAction(c.args) != null }?.let { unsaved[c.name] = (skipped["error"] as JsonPrimitive).content }
                                 return@mapIndexed c to skipped
                             }
                             calls++
@@ -824,7 +827,7 @@ class Agent(
                                     else -> when (val d = drafter.draft(to, body, app).also { outside = true }) {
                                         is Draft.Ready -> view { draft(d) }
                                         // Not a view error: the model can ask who they mean, or try the name as the chat shows it.
-                                        is Draft.NoChat -> { unfinishedWork = true; JsonObject(error(missLine(d, body, app)) + (QUICK_REPLY_MISS to JsonPrimitive(d.to))) }
+                                        is Draft.NoChat -> { unfinishedWork = true; JsonObject(error(missLine(d, body, app), "quick_reply_miss") + (QUICK_REPLY_MISS to JsonPrimitive(d.to))) }
                                     }
                                 }
                             }
@@ -864,7 +867,7 @@ class Agent(
                                 ?.also { r -> preparedTask(r)?.let { tid -> drafter?.pending(tid) }?.let { d -> draft(d); ended = true; asking = true } }
                                 ?: error("unknown tool ${c.name}")
                         }
-                        tools[c.name]?.takeIf { it.ownerRequest && it.ownerAction(c.args) != null }?.let {
+                        tools[c.name]?.takeIf { it.ownerRequest && it.notDone != null && it.ownerAction(c.args) != null }?.let {
                             unsaved.remove(c.name)
                             (result["error"] as? JsonPrimitive)?.content?.let { e -> unsaved[c.name] = e }
                         }

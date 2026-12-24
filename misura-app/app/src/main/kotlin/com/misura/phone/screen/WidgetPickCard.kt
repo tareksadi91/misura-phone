@@ -1,5 +1,6 @@
 package com.misura.phone.screen
 
+import com.misura.core.widget.plays
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -54,9 +55,9 @@ import java.time.format.TextStyle
 import java.time.temporal.WeekFields
 
 /** What each size is, under the dots (the approved mockup's words). */
-internal fun sizeNote(s: Size) = when (s) {
+internal fun sizeNote(s: Size, plays: Boolean) = when (s) {
     Size.SMALL -> "a line, like a shortcut"
-    Size.MEDIUM -> "cover, title and Play"
+    Size.MEDIUM -> "cover, title and " + if (plays) "Play" else "Open" // the tile's own button word (Codex P3, 23 Dec)
     Size.LARGE -> "plus this week"
 }
 
@@ -94,7 +95,7 @@ fun WidgetPickCard(spec: HabitSpec, cover: (String) -> android.graphics.Bitmap?,
         // One height for all three sizes: the Large tile, laid out but never drawn, sets the room; the pager fills it and centres each
         // preview in it, so nothing below or above moves while the owner swipes.
         Box(Modifier.fillMaxWidth()) {
-        fun face(s: Size) = HabitFace(spec.title, appName, spec.line(s, null, wk), false, wk, labels, coverImage, mark)
+        fun face(s: Size) = HabitFace(spec.title, appName, spec.line(s, null, wk), false, wk, labels, coverImage, mark, spec.plays)
         Box(Modifier.fillMaxWidth().padding(horizontal = 28.u).graphicsLayer { alpha = 0f }.clearAndSetSemantics { }) {
             HabitTile(face(Size.LARGE), true, {}, {}, emptyList())
         }
@@ -115,8 +116,12 @@ fun WidgetPickCard(spec: HabitSpec, cover: (String) -> android.graphics.Bitmap?,
         }
         Text(buildAnnotatedString {
             withStyle(SpanStyle(color = M.text, fontWeight = FontWeight.SemiBold)) { append(size.name.lowercase().replaceFirstChar { it.uppercase() }) }
-            append(" · " + sizeNote(size))
+            append(" · " + sizeNote(size, spec.plays))
         }, style = ST.step.copy(color = M.text2), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().testTag("pick-size"))
+        // A reviewed action says what Play does (it starts playing, not just the app), in the action table's words (Astra, 23 Dec).
+        (spec.target as? com.misura.core.shortcut.Target.Link)?.let { com.misura.core.shortcut.appActionFor(it.template) }?.let { a ->
+            Text(a.does, style = ST.step.copy(color = M.text2), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().testTag("pick-action"))
+        }
       }
         Row(Modifier.padding(top = 8.u), horizontalArrangement = Arrangement.spacedBy(M.p)) {
             MButton("Add to Home", Kind.Commit, Modifier.weight(1f)) { onAdd(size) }

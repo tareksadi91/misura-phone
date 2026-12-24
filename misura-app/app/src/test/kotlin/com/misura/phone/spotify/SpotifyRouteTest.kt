@@ -88,6 +88,45 @@ class SpotifyRouteTest {
         assertTrue(p.body, p.body.contains("spotify:playlist:own1"))
     }
 
+    /** Phone, 22 Dec: the API found no "Discover Weekly", the hand then played it, and "Not done: Nothing on Spotify matches" replaced "Playing". */
+    @Test fun aNoMatchTheHandThenPlayedKeepsTheAnswer() = spotify().use { http ->
+        val hand = object : Tool {
+            override val spec = ToolSpec("use_app", "test", JsonObject(emptyMap()))
+            override val acts = true
+            override suspend fun run(args: JsonObject) = buildJsonObject { put("result", "Discover Weekly started playing.") }
+            override fun label(args: JsonObject) = "Spotify"
+            override fun summary(result: JsonObject): String? = null
+        }
+        val calls = listOf("spotify" to play("Discover Weekly"), "use_app" to buildJsonObject { put("app", "com.spotify.music"); put("goal", "play Discover Weekly") })
+        var step = 0; val results = mutableListOf<JsonObject>()
+        val brain = object : Brain {
+            override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
+                if (tools.singleOrNull()?.name == OWNER_ASKED_TOOL) return BrainReply.Calls(buildJsonObject { put("role", "model") },
+                    listOf(ToolCall(null, OWNER_ASKED_TOOL, buildJsonObject { put("asked", true) })))
+                turns.last().content["parts"]?.jsonArray?.mapNotNull { it.jsonObject["functionResponse"]?.jsonObject?.get("response")?.jsonObject }?.let { results += it }
+                val (name, args) = calls.getOrNull(step++) ?: ("answer" to buildJsonObject { put("line", "Playing Discover Weekly.") })
+                return BrainReply.Calls(buildJsonObject { put("role", "model"); putJsonArray("parts") { addJsonObject { putJsonObject("functionCall") { put("name", name); put("args", args) } } } },
+                    listOf(ToolCall(null, name, args)))
+            }
+        }
+        runBlocking {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val sessions = InMemorySessionStoreForTest()
+            val id = Agent(sessions, brain, listOf(SpotifyTool(auth(http), { false }, api = http.base), hand), System::currentTimeMillis, scope).start("play my discover weekly", TurnOrigin.OWNER)
+            withTimeout(10_000) { while (sessions.load(id)?.status !in setOf(SessionStatus.IDLE, SessionStatus.FAILED)) delay(10) }
+            scope.cancel()
+            assertTrue(results.first().toString(), results.first()["error"]!!.jsonPrimitive.content.startsWith("Nothing on Spotify matches"))
+            assertEquals("no_match", errorCode(results.first())) // the trace keeps why, never the words
+            assertEquals(Say.Answer("Playing Discover Weekly."), sessions.load(id)!!.say)
+        }
+    }
+
+    /** Codex P2 (22 Dec): Spotify unreachable was a thrown error that failed the whole turn; it is a Spotify answer like any other. */
+    @Test fun spotifyUnreachableIsAnAnswerNotAFailedTurn() = spotify().use { http ->
+        val r = turn(SpotifyTool(auth(http), { false }, api = "http://127.0.0.1:1"), play("morning run"))!!
+        assertEquals("network", errorCode(r))
+    }
+
     @Test fun aChangeTheOwnerDidNotAskForSendsNothing() = spotify().use { http ->
         val r = turn(SpotifyTool(auth(http), { false }, api = http.base), play("morning run"), asked = false)!!
         assertTrue(r.toString(), r["error"]!!.jsonPrimitive.content.contains("playback change"))

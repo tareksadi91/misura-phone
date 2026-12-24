@@ -155,10 +155,10 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float
     // The fade is this layer's alpha, not each glyph's: glyph alpha is linear in strength, so the picture is the same, and a fade
     // (the app sheet opening fades the texture to quiet, then off) no longer replays every glyph on every display frame (phone
     // trace 6 Dec, sheet opening and closing: frames over 8.3 ms about a quarter fewer).
-    Canvas(modifier.clearAndSetSemantics {}.graphicsLayer {
+    Canvas(Modifier.clearAndSetSemantics {}.graphicsLayer {
         compositingStrategy = CompositingStrategy.Offscreen
         alpha = (if (motion) shown.value else target().coerceAtLeast(0f)).coerceIn(0f, 1f)
-    }.drawWithCache {
+    }.then(modifier).drawWithCache { // the caller's modifier inside the layer: it redraws with the texture (HomeAtmosphereTest counts frames there)
         paint.textSize = 9.dp.toPx()
         // Nothing look (§13): the same field drawn as a dot-matrix display. Square grid, each cell's strength picks a dot size
         // instead of a character, no wobble, white with red only in the densest cells.

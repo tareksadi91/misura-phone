@@ -29,6 +29,9 @@ import java.time.format.DateTimeParseException
  * [migrated] turns them into [finish]; no minutes rule remains.
  */
 @Serializable data class DoneRule(val finish: Boolean = false, val tap: Boolean = false,
+    /** Done when the app's own widget says so ([APP_WIDGET_READERS], 23 Dec), after being seen not done since the habit began today. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class) @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val widget: Boolean = false,
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class) @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     @SerialName("media") val legacyMedia: kotlinx.serialization.json.JsonElement? = null)
 
@@ -44,9 +47,23 @@ fun HabitSpec.migrated(): HabitSpec =
 @Serializable data class HabitSpec(
     val kind: String = "habit", val title: String, val target: Target, val window: HabitWindow, val done: DoneRule,
     val whenDone: WhenDone = WhenDone.TICK, val size: Size = Size.MEDIUM,
+    /** Shows only after this reviewed app event ([APP_EVENTS]), inside [window]: from the event until done, at most [AFTER_EVENT_MS]. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class) @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val after: AfterEvent? = null,
 )
 
+/** A reviewed app event a habit starts after (owner, 23 Dec: the gym check-in), by the app and the event's id. */
+@Serializable data class AfterEvent(val pkg: String, val id: String)
+
+/**
+ * How long a habit started by an event can show at most when it is never done (a gym visit). ponytail: one length for every event;
+ * a per-event length when a second event needs another.
+ */
+const val AFTER_EVENT_MS = 3 * 60 * 60_000L
+
 val HabitSpec.app: String? get() = target.pkg
+/** Whether the tile's button starts the thing itself (a reviewed app action, e.g. Daily Meditation) or only opens the app (owner, 23 Dec). */
+val HabitSpec.plays: Boolean get() = (target as? Target.Link)?.let { com.misura.core.shortcut.appActionFor(it.template) } != null
 
 private val json = Json { ignoreUnknownKeys = false; encodeDefaults = true }
 
@@ -80,13 +97,18 @@ fun HabitSpec.refusal(installed: (String) -> Boolean): String? {
     if (!installed(pkg)) return "$pkg is not installed"
     (target as? Target.Link)?.let { if (it.template.uri(it.param) == null) return "the link is not valid for ${it.template}" }
     if (done.legacyMedia != null) return "done must be finish: true (a session played to the end) or tap: true; minutes are no longer a rule"
-    if (done.finish == done.tap) return "done must be exactly one of finish: true (a session played to the end) or tap: true"
+    if (listOf(done.finish, done.tap, done.widget).count { it } != 1) return "done must be exactly one of finish: true (a session played to the end), tap: true or widget: true (the app's own widget says done)"
+    if (done.widget && appWidgetReader(pkg) == null) return "widget: true needs an app whose own widget Misura reads"
     if (offsets() == null) return "the window must be from and until as HH:mm, until after from (04:00 = the end of the day)"
+    after?.let { if (appEvent(it.pkg, it.id) == null) return "after must be one of the reviewed app events (app and id)" }
     return null
 }
 
 fun accountingDay(at: Long, zone: ZoneId): LocalDate =
     Instant.ofEpochMilli(at).atZone(zone).toLocalDateTime().minusHours(DAY_START.hour.toLong()).toLocalDate()
+
+/** The start (04:00) of the accounting day [now] is in. */
+fun dayStart(now: Long, zone: ZoneId): Long = startOf(accountingDay(now, zone), zone)
 
 private fun startOf(day: LocalDate, zone: ZoneId, plusMinutes: Int = 0): Long =
     day.atTime(DAY_START).plusMinutes(plusMinutes.toLong()).atZone(zone).toInstant().toEpochMilli()
@@ -100,18 +122,35 @@ fun HabitSpec.window(day: LocalDate, zone: ZoneId): Span {
     return Span(startOf(day, zone, f), startOf(day, zone, u))
 }
 
-fun HabitSpec.isDone(evidence: Evidence, marked: Boolean): Boolean = marked || (done.finish && evidence.finished)
+fun HabitSpec.isDone(evidence: Evidence, marked: Boolean): Boolean = marked || ((done.finish || done.widget) && evidence.finished)
 
-/** Inside today's window, and either not done yet or set to show a tick until the window ends. */
-fun HabitSpec.shows(now: Long, zone: ZoneId, done: Boolean): Boolean =
-    now in window(accountingDay(now, zone), zone) && (!done || whenDone == WhenDone.TICK)
+/**
+ * When it shows on accounting day [day]: its window, and for a habit started by an event, only the part from [event] (the event's latest
+ * time, null = never seen) up to [AFTER_EVENT_MS] after it. An event from another day starts nothing today.
+ */
+fun HabitSpec.span(day: LocalDate, zone: ZoneId, event: Long?): Span {
+    val w = window(day, zone)
+    if (after == null) return w
+    if (event == null || accountingDay(event, zone) != day) return Span(0, 0)
+    val s = Span(maxOf(w.start, event), minOf(w.end, event + AFTER_EVENT_MS))
+    return if (s.end > s.start) s else Span(0, 0)
+}
 
-/** How urgent: the end of today's window (sooner = more urgent). */
-fun HabitSpec.urgency(now: Long, zone: ZoneId): Long = window(accountingDay(now, zone), zone).end
+/** Inside today's span, and either not done yet or set to show a tick until the span ends. */
+fun HabitSpec.shows(now: Long, zone: ZoneId, done: Boolean, event: Long? = null): Boolean =
+    now in span(accountingDay(now, zone), zone, event) && (!done || whenDone == WhenDone.TICK)
 
-/** Where a swipe hides it until: the next start of its window after [now]. */
-fun HabitSpec.nextWindowStart(now: Long, zone: ZoneId): Long {
+/**
+ * How urgent (sooner = more urgent): the end of today's window; for a habit started by an event, the event's time. It already happened,
+ * so while it shows it comes before every widget still waiting for its window to end (owner, 23 Dec: the workout takes the slot).
+ */
+fun HabitSpec.urgency(now: Long, zone: ZoneId, event: Long? = null): Long =
+    span(accountingDay(now, zone), zone, event).let { if (after != null) it.start else it.end }
+
+/** Where a swipe hides it until: the next start of its window after [now]; a habit started by an event, until this event's span ends. */
+fun HabitSpec.nextWindowStart(now: Long, zone: ZoneId, event: Long? = null): Long {
     val today = accountingDay(now, zone)
+    if (after != null) return maxOf(now, span(today, zone, event).end)
     val start = window(today, zone).start
     return if (now < start) start else window(today.plusDays(1), zone).start
 }

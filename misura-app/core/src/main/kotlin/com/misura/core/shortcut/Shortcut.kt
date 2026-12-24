@@ -29,6 +29,9 @@ val APP_ACTIONS = listOf(
     AppAction("daily_meditation", "org.wakingup.android", "Play Daily Meditation", "Plays Daily Meditation", LinkTemplate.WAKING_UP_DAILY),
 )
 
+/** The fixed link of reviewed action [id] in [pkg], or null when there is none: the one lookup Home shortcuts and widgets share. */
+fun appActionLink(pkg: String, id: String): Target.Link? = APP_ACTIONS.firstOrNull { it.pkg == pkg && it.id == id }?.let { Target.Link(it.template, "") }
+
 /** The reviewed action behind [template], or null for an ordinary link template. */
 fun appActionFor(template: LinkTemplate): AppAction? = APP_ACTIONS.firstOrNull { it.template == template }
 

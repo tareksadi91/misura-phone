@@ -1,5 +1,6 @@
 package com.misura.phone
 
+import com.misura.core.widget.plays
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -59,8 +60,9 @@ internal fun HomeHabit(
     val week = h.record.week(now, zone, firstDay)
     // Done always has today's mark (Widgets.current records it when a session is finished): the time it was finished and that item's minutes.
     val done = h.today.mark?.let { m -> DoneLine(android.text.format.DateFormat.getTimeFormat(ctx).format(java.util.Date(m.at)), m.minutes) }
-    val face = com.misura.phone.screen.HabitFace(spec.title, appName, spec.line(size, done, week, h.evidence), h.today.done, week,
-        (0L until 7L).map { firstDay.plus(it).getDisplayName(TextStyle.NARROW, locale) }, coverImage, mark)
+    // Not done yet: the app's own widget's words when it has some (today's workout), else the rule's line.
+    val face = com.misura.phone.screen.HabitFace(spec.title, appName, h.shown?.takeIf { done == null } ?: spec.line(size, done, week, h.evidence), h.today.done, week,
+        (0L until 7L).map { firstDay.plus(it).getDisplayName(TextStyle.NARROW, locale) }, coverImage, mark, spec.plays)
     fun run(block: suspend () -> Unit) = scope.launch { try { block() } catch (e: CancellationException) { throw e } catch (_: Exception) { } }
     var sizes by remember { mutableStateOf(false) }
     val menuActions = buildList {

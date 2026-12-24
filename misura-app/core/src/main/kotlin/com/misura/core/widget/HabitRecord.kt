@@ -17,10 +17,11 @@ private const val KEEP_DONE = 14
 /** The habit right now: done today (and the mark that says when), whether it shows, and its urgency. */
 data class HabitToday(val done: Boolean, val mark: DoneMark?, val shows: Boolean, val urgency: Long)
 
-fun HabitRecord.today(evidence: Evidence, now: Long, zone: ZoneId): HabitToday {
+/** [event] = the latest time of the habit's [HabitSpec.after] event (null = none seen, or the habit has none). */
+fun HabitRecord.today(evidence: Evidence, now: Long, zone: ZoneId, event: Long? = null): HabitToday {
     val mark = done.lastOrNull { it.day == accountingDay(now, zone).toString() }
     val isDone = spec.isDone(evidence, mark != null)
-    return HabitToday(isDone, mark, enabled && now >= hiddenUntil && spec.shows(now, zone, isDone), spec.urgency(now, zone))
+    return HabitToday(isDone, mark, enabled && now >= hiddenUntil && spec.shows(now, zone, isDone, event), spec.urgency(now, zone, event))
 }
 
 /** Today marked done at [at] ([minutes] listened, or none for the owner's own mark). */
@@ -32,11 +33,11 @@ fun HabitRecord.markDone(at: Long, zone: ZoneId, minutes: Int? = null): HabitRec
 /** Records today's done once a session was finished: at the moment it reached the finish share, with that item's minutes; unchanged otherwise. */
 fun HabitRecord.withEvidence(evidence: Evidence, now: Long, zone: ZoneId): HabitRecord {
     val t = today(evidence, now, zone)
-    return if (t.mark == null && spec.isDone(evidence, false)) markDone(evidence.finishedAt!!, zone, ((evidence.finishedMs + 30_000L) / 60_000L).toInt()) else this
+    return if (t.mark == null && spec.isDone(evidence, false)) markDone(evidence.finishedAt!!, zone, if (spec.done.finish) ((evidence.finishedMs + 30_000L) / 60_000L).toInt() else null) else this
 }
 
 /** Swiped away: hidden until its next window. */
-fun HabitRecord.hide(now: Long, zone: ZoneId): HabitRecord = copy(hiddenUntil = spec.nextWindowStart(now, zone))
+fun HabitRecord.hide(now: Long, zone: ZoneId, event: Long? = null): HabitRecord = copy(hiddenUntil = spec.nextWindowStart(now, zone, event))
 
 /** This week since the widget was made (days before it existed don't count against it). */
 fun HabitRecord.week(now: Long, zone: ZoneId, firstDay: DayOfWeek): Week =

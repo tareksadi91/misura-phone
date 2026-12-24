@@ -163,6 +163,26 @@ class ItemPhotoTest {
         photoOf(r, b(201, 520, 1020, 580), w, h)!!.second.list() shouldBe b(42, 520, 168, 646).list()
     }
 
+    /**
+     * A player bar floats over the list's bottom and the list runs on under it (phone, 24 Dec: an episode got the playing song's art).
+     * A cover partly under something drawn after it, outside its own thing, is cut, so it is nudged into view, never cropped as is.
+     */
+    @Test fun aCoverUnderAFloatingBarIsCut() {
+        fun row(top: Int, name: String) = n(b(0, top, w, top + 400), clickable = true, kids = arrayOf(
+            n(b(42, top + 20, 168, top + 146)),
+            n(b(201, top + 20, 1020, top + 80), name), n(b(201, top + 90, 600, top + 130), "A show"),
+        ))
+        val list = n(b(0, 200, w, 2300), cls = "androidx.recyclerview.widget.RecyclerView", kids = arrayOf(row(500, "Episode one"), row(1840, "Episode two")))
+        val bar = n(b(20, 1900, 1060, 2080), clickable = true, kids = arrayOf(n(b(40, 1910, 170, 2060)), n(b(200, 1930, 800, 1980), "A song")))
+        val r = root(list, bar)
+        photoOf(r, b(201, 520, 1020, 580), w, h)!!.second.list() shouldBe b(42, 520, 168, 646).list()
+        photoOf(r, b(201, 1860, 1020, 1920), w, h)!!.second shouldBe null
+        photoCutOff(r, b(201, 1860, 1020, 1920), w, h) shouldBe true
+        // The nudge moves it up clear of the bar's top (1900) with the margin, not only inside the list.
+        val nudge = nudgeFor(r, b(201, 1860, 1020, 1920), w, h)!!
+        (1986 + nudge.dy <= 1900 - h * 2 / 100) shouldBe true
+    }
+
     @Test fun twoThingsWithNothingToTellThemApartHaveNoTile() {
         photoOf(root(n(b(0, 400, w, 700), kids = arrayOf(n(b(0, 400, w, 500), "a", true), n(b(0, 500, w, 600), "b", true)))), b(0, 400, w, 500), w, h)!!.first.list() shouldBe b(0, 400, w, 500).list()
         photoOf(root(), b(5000, 0, 5001, 1), w, h) shouldBe null

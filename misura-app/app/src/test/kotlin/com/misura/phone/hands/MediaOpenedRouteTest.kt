@@ -97,8 +97,12 @@ class MediaOpenedRouteTest {
     // Element numbers as flatten numbers this screen: 0 title, 1 attachment, 2 field, 3 Send.
     private val title = 0; private val clip = 1; private val fieldAt = 2; private val send = 3
 
+    // The tapped app's own player: a tap can start it without a new player (a music app swaps its queue; owner, phone 24 Dec).
+    @Volatile private var appPlaying: String? = null
+    @Volatile private var pauses = 0
+    @Volatile private var canPause = true
     private fun hand(brain: Brain, media: () -> Int = { players }) = UseApp(Screen(), brain, maxActions = 8, ceiling = 8, budgetMs = 60_000, log = { synchronized(logs) { logs += it } }, scope = scope,
-        mediaPlayers = media).also { it.prepareSend = { "task-1" } }
+        mediaPlayers = media, appPlaying = { appPlaying }, pauseApp = { check(canPause); pauses++; appPlaying = null }).also { it.prepareSend = { "task-1" } }
     private fun goal(g: String) = buildJsonObject { put("app", "com.chat"); put("goal", g) }
 
     @Before fun setUp() {
@@ -162,5 +166,47 @@ class MediaOpenedRouteTest {
         assertEquals("no back out of the draft", 0, backs)
         assertFalse(logs.toString(), logs.any { "media-opened" in it || "media-tap refused" in it })
         assertNotNull("still the message card: $r", r["prepared"])
+    }
+
+    /**
+     * Owner, phone 24 Dec: "find me a podcast episode" played one. A run that only finds things (a count) never leaves playing what its
+     * tap started: the code pauses that app's player, the model is told to record from the list, and the tap is not made again. The app's
+     * player started without a new player on the phone (a queue swap), so the app's own state is read too (Astra).
+     */
+    @Test fun aFindingRunPausesWhatItsTapStarted() = runBlocking {
+        HiddenInput.send = { _, _, cb -> taps++; appPlaying = "An episode"; cb.onCompleted(null); true }
+        val brain = Script(call("tap", "i" to clip), call("tap", "i" to clip), call("done", "result" to "Found one"))
+        val h = hand(brain)
+        h.run(buildJsonObject { put("app", "com.chat"); put("goal", "find an episode"); put("count", 1) })
+        h.releaseParked()
+        assertEquals("paused once by the code", 1, pauses)
+        assertNull("nothing left playing", appPlaying)
+        assertEquals("the repeat is not made: ${brain.prompts}", 1, taps)
+        assertTrue(brain.prompts[1], brain.prompts[1].contains("paused it"))
+        assertTrue(logs.toString(), logs.any { "media-opened paused=1" in it })
+        assertEquals("no back pressed", 0, backs)
+    }
+
+    /** Codex: the app was already playing the user's own episode and the tap swapped it; that is the tap's too, and it is paused. */
+    @Test fun aFindingRunPausesASwapToo() = runBlocking {
+        appPlaying = "The user's own episode"
+        HiddenInput.send = { _, _, cb -> taps++; appPlaying = "Another episode"; cb.onCompleted(null); true }
+        val brain = Script(call("tap", "i" to clip), call("done", "result" to "Found one"))
+        val h = hand(brain)
+        h.run(buildJsonObject { put("app", "com.chat"); put("goal", "find an episode"); put("count", 1) })
+        h.releaseParked()
+        assertEquals(1, pauses)
+    }
+
+    /** Codex: no access to the app's player (no notification access) but a new player on the phone: back, as a send does; never "paused". */
+    @Test fun aFindingRunWithoutPlayerAccessPressesBack() = runBlocking {
+        canPause = false
+        HiddenInput.send = { _, _, cb -> if (++taps == 1) { players = 1; appPlaying = "An episode" }; cb.onCompleted(null); true }
+        val brain = Script(call("tap", "i" to clip), call("done", "result" to "Found one"))
+        val h = hand(brain)
+        h.run(buildJsonObject { put("app", "com.chat"); put("goal", "find an episode"); put("count", 1) })
+        h.releaseParked()
+        assertEquals(0, pauses); assertEquals(1, backs)
+        assertTrue(brain.prompts[1], brain.prompts[1].contains("pressed back") && !brain.prompts[1].contains("paused it"))
     }
 }

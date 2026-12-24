@@ -128,6 +128,41 @@ class ItemPhotoTest {
         p.list() shouldBe b(24, 320, 264, 540).list()
     }
 
+    /** An episode list (phone, 24 Dec): cover beside title and host, words and buttons under both, and an empty button laid over the
+     *  whole row (its touch layer). That layer is no second picture: the cards came out without covers. */
+    @Test fun anEmptyLayerOverTheWholeRowIsNoPicture() {
+        fun row(top: Int, name: String) = n(b(0, top, w, top + 633), kids = arrayOf(n(b(12, top, 1068, top + 630), clickable = true, kids = arrayOf(
+            n(b(48, top + 24, 389, top + 216)),
+            n(b(425, top + 24, 1032, top + 216), kids = arrayOf(n(b(425, top + 24, 1032, top + 156), name), n(b(425, top + 162, 800, top + 216), "A host"))),
+            n(b(48, top + 240, 1032, top + 438), kids = arrayOf(n(b(48, top + 240, 1032, top + 348), "What the episode is about"), n(b(214, top + 360, 335, top + 414), "1h 22m"))),
+            n(b(312, top + 462, 456, top + 606), clickable = true, desc = "More options, $name"),
+            n(b(12, top, 1068, top + 630), cls = "android.widget.Button"),
+        ))))
+        val r = root(n(b(0, 700, w, 2000), kids = arrayOf(row(714, "Episode one"), row(1347, "Episode two"))))
+        photoOf(r, b(425, 738, 1032, 870), w, h)!!.second.list() shouldBe b(48, 738, 389, 930).list()
+        // Pointed at the whole row: its words lie beside and under the cover, not on it.
+        photoOf(r, b(12, 714, 1068, 1344), w, h)!!.second.list() shouldBe b(48, 738, 389, 930).list()
+        // Short words cover little of the layer; it still never wins over the cover by size (Codex).
+        fun short(top: Int) = n(b(0, top, w, top + 633), kids = arrayOf(n(b(12, top, 1068, top + 630), clickable = true, kids = arrayOf(
+            n(b(48, top + 24, 389, top + 216)), n(b(425, top + 24, 560, top + 80), "Ep"), n(b(48, top + 360, 150, top + 414), "9m"),
+            n(b(12, top, 1068, top + 630), cls = "android.widget.Button")))))
+        val s = root(n(b(0, 700, w, 2000), kids = arrayOf(short(714), short(1347))))
+        photoOf(s, b(12, 714, 1068, 1344), w, h)!!.second.list() shouldBe b(48, 738, 389, 930).list()
+    }
+
+    /** A new-episodes feed (phone, 24 Dec): a 48 dp square cover (12% of the width) beside title and show. Still a picture; a labelled
+     *  button the same size is not. */
+    @Test fun aSmallSquareCoverIsAPicture() {
+        fun row(top: Int, name: String) = n(b(0, top, w, top + 560), clickable = true, kids = arrayOf(
+            n(b(42, top + 20, 168, top + 146)),
+            n(b(201, top + 20, 1020, top + 80), name), n(b(201, top + 90, 600, top + 130), "A show"),
+            n(b(42, top + 300, 320, top + 340), "Yesterday • 54min"),
+            n(b(410, top + 380, 536, top + 506), clickable = true, desc = "More options for $name"),
+        ))
+        val r = root(n(b(0, 400, w, 2000), kids = arrayOf(row(500, "Episode one"), row(1060, "Episode two"))))
+        photoOf(r, b(201, 520, 1020, 580), w, h)!!.second.list() shouldBe b(42, 520, 168, 646).list()
+    }
+
     @Test fun twoThingsWithNothingToTellThemApartHaveNoTile() {
         photoOf(root(n(b(0, 400, w, 700), kids = arrayOf(n(b(0, 400, w, 500), "a", true), n(b(0, 500, w, 600), "b", true)))), b(0, 400, w, 500), w, h)!!.first.list() shouldBe b(0, 400, w, 500).list()
         photoOf(root(), b(5000, 0, 5001, 1), w, h) shouldBe null

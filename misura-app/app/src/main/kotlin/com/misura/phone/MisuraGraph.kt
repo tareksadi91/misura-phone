@@ -147,6 +147,9 @@ object MisuraGraph {
         // A message the general hand typed and stopped before Send: pressed by this hand on that same screen (foundation step 2).
         // The run trace (debug builds, SYSTEM.md 11 Dec): the agent's turn and call events plus the hand's reviewed, word-free step lines, sealed on disk for 7 days.
         val trace = if (BuildConfig.DIAGNOSTICS) com.misura.phone.store.TraceStore(java.io.File(app.filesDir, "trace"), com.misura.phone.store.StorageCipher.shared, scope).also { traceStore = it } else null
+        // The phone's media sessions Misura may touch (notification access, App control): the media tool, and a finding run pausing what its tap started.
+        val mediaSessions = com.misura.phone.media.MediaTool.sessions(app, android.content.ComponentName(app, MisuraListener::class.java)) { p ->
+            com.misura.phone.notify.NotificationAccess(app).allows(p) && com.misura.phone.access.AppAccess.allows(p) }
         val useApp = com.misura.phone.hands.UseApp(hidden, ConfiguredHandBrain, { apps }, log = { line -> if (BuildConfig.DEBUG || BuildConfig.DIAGNOSTICS) android.util.Log.i("MisuraAgent", line)
             if (line.startsWith("use_app ")) trace?.record(com.misura.core.agent.TraceEvent.Hand(com.misura.phone.hands.UseApp.HAND_SESSION.get(), System.currentTimeMillis(), com.misura.phone.hands.UseApp.traceLine(line))) }, filesDir = app.filesDir, scope = scope,
             // One location read per near run (a fresh warm fix when Misura was opened, else one read): its city, the pins and the map's dot.
@@ -155,7 +158,9 @@ object MisuraGraph {
             pins = com.misura.phone.brain.routedPins(),
             // Any app's media players (walk 15 Dec): one more after a hand's tap = that tap opened media, which can end a live conversation.
             mediaPlayers = { app.getSystemService(android.media.AudioManager::class.java)?.activePlaybackConfigurations
-                ?.count { it.audioAttributes.usage == android.media.AudioAttributes.USAGE_MEDIA } ?: 0 })
+                ?.count { it.audioAttributes.usage == android.media.AudioAttributes.USAGE_MEDIA } ?: 0 },
+            appPlaying = { pkg -> mediaSessions().firstOrNull { it.pkg == pkg && it.playing }?.let { it.title.orEmpty() } },
+            pauseApp = { pkg -> mediaSessions().filter { it.pkg == pkg && it.playing }.forEach { it.pause() } })
         parkedApp = useApp::beforeHiddenOpen; bringParked = useApp::bringParked
         hands += com.misura.phone.hands.AppSendHand(useApp, app.getSharedPreferences("app_send_evidence", Context.MODE_PRIVATE))
         controller = Controller(tasks, hands, System::currentTimeMillis, scope).apply {
@@ -166,9 +171,7 @@ object MisuraGraph {
         val brainPrefs = app.getSharedPreferences("brain", Context.MODE_PRIVATE)
         spotify = com.misura.phone.spotify.SpotifyAuth(app.getSharedPreferences("spotify", Context.MODE_PRIVATE))
         // Playback of whatever already plays, through the phone's media sessions (no account): Misura's own app blocks apply.
-        val mediaTool = com.misura.phone.media.MediaTool(com.misura.phone.media.MediaTool.sessions(app, android.content.ComponentName(app, MisuraListener::class.java)) { p ->
-            com.misura.phone.notify.NotificationAccess(app).allows(p) && com.misura.phone.access.AppAccess.allows(p) },
-            refusal = com.misura.phone.access.AppAccess::refusal)
+        val mediaTool = com.misura.phone.media.MediaTool(mediaSessions, refusal = com.misura.phone.access.AppAccess::refusal)
         val spotifyTool = com.misura.phone.spotify.SpotifyTool(spotify, launch = {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { com.misura.phone.hands.openApp(app, "com.spotify.music") }
         }, refusal = { com.misura.phone.access.AppAccess.refusal("com.spotify.music") })

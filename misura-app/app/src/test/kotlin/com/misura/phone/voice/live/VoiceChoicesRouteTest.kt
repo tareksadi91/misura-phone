@@ -73,6 +73,8 @@ class VoiceChoicesRouteTest {
         order shouldBe order.sorted()
         suggestions shouldContain "42 min"; suggestions shouldContain "65 min"
         suggestions shouldContain "I'd start with Tech Weekly"
+        // 24 Dec pocket test: a bare list was trimmed to the pick by the voice; it is told to say all of it.
+        suggestions shouldContain com.misura.core.voice.VoiceDesk.IN_FULL
         played shouldContain "Playing Tech Weekly."
         played shouldNotContain "Design Talk"
     }

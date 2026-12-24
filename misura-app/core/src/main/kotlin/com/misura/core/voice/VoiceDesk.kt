@@ -726,6 +726,8 @@ class VoiceDesk(
         const val CHOICES = "(Its options on the phone, for you only: %s. Say them only if the question above does not already name these options.)"
         /** [VoiceSends.outcome] when every message went out: only then does Misura go on with what is left. */
         private const val SENT = "Sent."
+        /** Put before a list of cards: a pocket hears every option before the pick (owner, 24 Dec: the voice said only the pick, 153 of 853 chars). */
+        const val IN_FULL = "Say all of this, every option in order and then the pick; leave none out: "
         /** Put before a readback: the voice says it exactly. */
         const val READ = "Read this out word for word, then wait for their answer: "
         /** answer_send with no readback the owner has spoken to since. */
@@ -743,7 +745,7 @@ class VoiceDesk(
             val card = s.message?.let { if (draftWaits) NEEDS_OK else "Check the message status on the phone." }
             if (card != null && s.say == null) return card
             return listOfNotNull(when (val say = s.say) {
-                is Say.Answer -> (if (options.isEmpty()) "" else options.mapIndexed { n, o -> "${n + 1}. $o." }.joinToString(" ", "${options.size} options: ", " ")) +
+                is Say.Answer -> (if (options.isEmpty()) "" else options.mapIndexed { n, o -> "${n + 1}. $o." }.joinToString(" ", IN_FULL + "${options.size} options: ", " ")) +
                     say.line.trim().ifEmpty { found ?: "No result." }
                 // The line is what is said; the card's buttons go along for the voice only, so a line that already names the options is
                 // not followed by them again (owner, 15 Dec: travel times, then "Walk, Bike, Transit." every time).

@@ -931,13 +931,16 @@ class UseApp(
              */
             suspend fun gated(label: String, target: Seen?, what: String): Any? {
                 // Steps never pass the approval gate: refused here, before any yes is looked at, used or asked for (Codex audit P1).
-                if (batched) { dropQueue("commit"); return refused("steps", "not done: this ${what.substringBefore(' ')} sends, pays or books, which never runs inside steps (any later steps were not run). Do it as its own action") }
                 // A search (a run with a count) never sends, pays or books: refused in code, no card (phone, 12 Dec: "find me a used …" reached
                 // a listing's "Kaufen"; Astra second opinion). The prompt says so too; this holds when the model doesn't listen.
-                // Taps only: Enter in a search box the gate can't tell from a form keeps its card, or the search itself would stop (Codex P2).
+                // Enter too, when the field isn't recognised as a search box (recognised ones never reach the gate): it could be a chat's
+                // composer that sends on Enter, so it is never pressed unasked; the model is pointed at a suggestion or the app's Search button
+                // (phone 25 Dec: Spotify's search fields have no search words, two refusals sent the model round in circles; Astra).
+                // Checked before the steps refusal, so one clear line is said in both paths.
                 // Once the user has said anything into the run ("buy that one"), the count no longer holds and the gate asks as before (Codex P2).
                 // Nor on a run resumed after a question: the user may have just said yes to exactly this tap (Codex re-check).
-                if (label != "Enter" && use?.ask != true && counting()) { dropQueue("commit"); return refused("search", "not done: this is a search, it never sends, pays or books. Go back and record what the results list shows, or call done") }
+                if (use?.ask != true && counting()) { dropQueue("commit"); return refused("search", if (label == "Enter") FIND_ENTER else "not done: this is a search, it never sends, pays or books. Go back and record what the results list shows, or call done") }
+                if (batched) { dropQueue("commit"); return refused("steps", "not done: this ${what.substringBefore(' ')} sends, pays or books, which never runs inside steps (any later steps were not run). Do it as its own action") }
                 // The model took seconds to answer: judge the screen as it is now, not as it was (Codex P1). The element, the
                 // typed words and the chat name must all still be where the model saw them.
                 // The whole screen, not the model's first 150 lines: a field further down still counts (Codex browser audit).
@@ -1324,6 +1327,8 @@ class UseApp(
         // Live: a find ask spent 25 actions in filter and sort screens and recorded nothing. Twice, while nothing is recorded, the model is told to record first.
         private val NUDGE_ROUNDS = setOf(6, 12)
         /** A send run's end, said each round (walk 15 Dec): done is not among its tools. */
+        /** Enter in a finding run, in a field not recognised as a search box. */
+        const val FIND_ENTER = "not done: nothing pressed. This run only finds things: use the results on screen, tap a matching suggestion, or tap the app's Search button"
         const val SEND_END = "This run sends a message: it ends only when you tap Send with to = the chat's name (the user is then asked before it goes out). There is no done for it; if you can't get there, call fail with the reason."
         /** After a tap that opened media, what each kind of run is told (walk 15 Dec). */
         const val MEDIA_TOLD = "; it started media playing (a video, a voice note or music). If the goal doesn't ask to play or open it, press back now, and don't open attachments, files, images, videos or voice notes"

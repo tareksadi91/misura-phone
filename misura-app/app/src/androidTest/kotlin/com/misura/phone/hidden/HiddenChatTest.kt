@@ -77,9 +77,9 @@ class HiddenChatTest {
     // Every hand a test makes is let go of at the end: a screen parked after things were found must not outlive its test.
     private val hands = mutableListOf<com.misura.phone.hands.UseApp>()
     private fun mk(brain: com.misura.core.agent.Brain, maxActions: Int = 25, budgetMs: Long = 150_000, filesDir: java.io.File? = null, log: (String) -> Unit = {}, parkMs: Long = 5 * 60_000,
-        whereNow: suspend (Pair<Double, Double>?) -> String? = { null }, pins: com.misura.phone.hands.ItemPins? = null, here: suspend () -> Pair<Double, Double>? = { null }, timing: (String) -> Unit = {}) =
+        whereNow: suspend (Pair<Double, Double>?) -> String? = { null }, pins: com.misura.phone.hands.ItemPins? = null, here: suspend () -> Pair<Double, Double>? = { null }, timing: (String) -> Unit = {}, maxItems: Int = 10) =
         // The app is one task: an earlier test hand's parked screen would still hold it, so a new hand starts after those are let go (the app has one hand).
-        runBlocking { hands.forEach { it.releaseParked() } }.let { com.misura.phone.hands.UseApp(screen, brain, maxActions = maxActions, budgetMs = budgetMs, filesDir = filesDir, log = log, parkMs = parkMs, here = here, whereNow = whereNow, pins = pins, timing = timing).also { hands += it } }
+        runBlocking { hands.forEach { it.releaseParked() } }.let { com.misura.phone.hands.UseApp(screen, brain, maxActions = maxActions, budgetMs = budgetMs, filesDir = filesDir, log = log, parkMs = parkMs, here = here, whereNow = whereNow, pins = pins, timing = timing, maxItems = maxItems).also { hands += it } }
 
     @After fun tearDown(): Unit = runBlocking { hands.forEach { runCatching { it.releaseParked() } }; opened.forEach { runCatching { screen.close(it) } } }
 
@@ -606,6 +606,28 @@ class HiddenChatTest {
         val plain = useApp(brain()).run(goal())
         calls shouldBe 3
         prim(plain, "result") shouldBe "model said done"
+    }
+
+    /** No count, and the list fills up: the run ends there like a reached count, without another model call (phone, 24 Dec: a full list
+     *  of 10 episodes after 40 s, then 95 s more of scrolling and notes before the model said done). */
+    @Test fun aFullListEndsTheRunWithoutAnotherModelCall(): Unit = runBlocking {
+        var calls = 0
+        val brain = object : com.misura.core.agent.Brain {
+            override suspend fun next(system: String, turns: List<com.misura.core.agent.Turn>, tools: List<com.misura.core.agent.ToolSpec>): com.misura.core.agent.BrainReply {
+                val t = turns.last().content.toString()
+                val list = when (calls++) {
+                    0 -> listOf("tap" to args("i" to at(t, "Shop")))
+                    1 -> listOf("item" to args("i" to at(t, "Blue lamp"), "title" to "Blue lamp", "price" to "12 €"), "item" to args("i" to at(t, "Red lamp"), "title" to "Red lamp", "price" to "30 €"))
+                    else -> listOf("scroll" to args("direction" to "down"))
+                }
+                return com.misura.core.agent.BrainReply.Calls(kotlinx.serialization.json.buildJsonObject {}, list.map { (name, a) -> com.misura.core.agent.ToolCall(null, name, a) })
+            }
+        }
+        val r = mk(brain, maxActions = 6, filesDir = ctx.filesDir, maxItems = 2).run(goal())
+        calls shouldBe 2
+        prim(r, "result") shouldBe "recorded 2 things"
+        r["error"] shouldBe null
+        itemsOf(r).size shouldBe 2
     }
 
     /** A correction said into the run ("find five instead") switches the automatic stop at the old count off; the model ends the run with done. */

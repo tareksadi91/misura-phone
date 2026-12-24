@@ -33,7 +33,7 @@ fun HabitRecord.markDone(at: Long, zone: ZoneId, minutes: Int? = null): HabitRec
 /** Records today's done once a session was finished: at the moment it reached the finish share, with that item's minutes; unchanged otherwise. */
 fun HabitRecord.withEvidence(evidence: Evidence, now: Long, zone: ZoneId): HabitRecord {
     val t = today(evidence, now, zone)
-    return if (t.mark == null && spec.isDone(evidence, false)) markDone(evidence.finishedAt!!, zone, ((evidence.finishedMs + 30_000L) / 60_000L).toInt()) else this
+    return if (t.mark == null && spec.isDone(evidence, false)) markDone(evidence.finishedAt!!, zone, if (spec.done.finish) ((evidence.finishedMs + 30_000L) / 60_000L).toInt() else null) else this
 }
 
 /** Swiped away: hidden until its next window. */

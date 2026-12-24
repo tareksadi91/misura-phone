@@ -151,6 +151,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import com.misura.core.widget.app
 import com.misura.core.widget.hide
 import com.misura.core.widget.markDone
 import com.misura.core.widget.urgency
@@ -409,6 +410,9 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
         if (!resumed || widgets == null) return@produceState
         value = runCatching { widgets.current(System.currentTimeMillis(), java.time.ZoneId.systemDefault()) }.getOrDefault(value)
     }
+    // Apps' own widgets (the gym tile's workout) are listened to only while Home is in front, for the habits it has.
+    LaunchedEffect(resumed, widgets, widgetTick) { widgets?.visible(resumed) }
+    DisposableEffect(widgets) { onDispose { widgets?.hidden() } }
     LaunchedEffect(openId, lifecycle) {
         var lastPlaces: List<String>? = null
         val id = openId
@@ -642,7 +646,8 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             // Cards are only "it" while they are drawn: not under the answer or another screen, and not when a sourced answer took the whole screen.
             val cited = answer?.citations?.isNotEmpty() == true && placesTurn == null
             val cardsDrawn = when (val t = nav.top) { is Screen.Detail -> o?.facts?.get(t.placeId) != null; Screen.FullMap -> true; Screen.Root -> (places.isNotEmpty() || items.isNotEmpty()) && !cited; else -> false }
-            val lookingFront = if (cardsDrawn) front?.looking() ?: items.getOrNull(nav.index)?.looking() else null
+            // Content rows show every find at once: none is in front, so none is "it" (Codex P2, 24 Dec); the model has its own line for that.
+            val lookingFront = if (cardsDrawn) front?.looking() ?: items.takeUnless { com.misura.phone.screen.contentRows(it) }?.getOrNull(nav.index)?.looking() else null
             // The pinned card follows that: gone with the cards, back with them if the field is still being used.
             LaunchedEffect(cardsDrawn, openId) { if (!cardsDrawn) targetId = null else if (focused && !cleared) targetId = lookingFront?.id }
 

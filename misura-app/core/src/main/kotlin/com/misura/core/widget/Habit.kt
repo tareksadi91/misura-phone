@@ -29,6 +29,9 @@ import java.time.format.DateTimeParseException
  * [migrated] turns them into [finish]; no minutes rule remains.
  */
 @Serializable data class DoneRule(val finish: Boolean = false, val tap: Boolean = false,
+    /** Done when the app's own widget says so ([APP_WIDGET_READERS], 23 Dec), after being seen not done since the habit began today. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class) @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val widget: Boolean = false,
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class) @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     @SerialName("media") val legacyMedia: kotlinx.serialization.json.JsonElement? = null)
 
@@ -94,7 +97,8 @@ fun HabitSpec.refusal(installed: (String) -> Boolean): String? {
     if (!installed(pkg)) return "$pkg is not installed"
     (target as? Target.Link)?.let { if (it.template.uri(it.param) == null) return "the link is not valid for ${it.template}" }
     if (done.legacyMedia != null) return "done must be finish: true (a session played to the end) or tap: true; minutes are no longer a rule"
-    if (done.finish == done.tap) return "done must be exactly one of finish: true (a session played to the end) or tap: true"
+    if (listOf(done.finish, done.tap, done.widget).count { it } != 1) return "done must be exactly one of finish: true (a session played to the end), tap: true or widget: true (the app's own widget says done)"
+    if (done.widget && appWidgetReader(pkg) == null) return "widget: true needs an app whose own widget Misura reads"
     if (offsets() == null) return "the window must be from and until as HH:mm, until after from (04:00 = the end of the day)"
     after?.let { if (appEvent(it.pkg, it.id) == null) return "after must be one of the reviewed app events (app and id)" }
     return null
@@ -102,6 +106,9 @@ fun HabitSpec.refusal(installed: (String) -> Boolean): String? {
 
 fun accountingDay(at: Long, zone: ZoneId): LocalDate =
     Instant.ofEpochMilli(at).atZone(zone).toLocalDateTime().minusHours(DAY_START.hour.toLong()).toLocalDate()
+
+/** The start (04:00) of the accounting day [now] is in. */
+fun dayStart(now: Long, zone: ZoneId): Long = startOf(accountingDay(now, zone), zone)
 
 private fun startOf(day: LocalDate, zone: ZoneId, plusMinutes: Int = 0): Long =
     day.atTime(DAY_START).plusMinutes(plusMinutes.toLong()).atZone(zone).toInstant().toEpochMilli()
@@ -115,7 +122,7 @@ fun HabitSpec.window(day: LocalDate, zone: ZoneId): Span {
     return Span(startOf(day, zone, f), startOf(day, zone, u))
 }
 
-fun HabitSpec.isDone(evidence: Evidence, marked: Boolean): Boolean = marked || (done.finish && evidence.finished)
+fun HabitSpec.isDone(evidence: Evidence, marked: Boolean): Boolean = marked || ((done.finish || done.widget) && evidence.finished)
 
 /**
  * When it shows on accounting day [day]: its window, and for a habit started by an event, only the part from [event] (the event's latest

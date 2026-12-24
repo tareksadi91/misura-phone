@@ -253,6 +253,8 @@ class UseApp(
     private val maxActions: Int = 25,
     /** Most steps a run that keeps recording things may take ([StepBudget]). */
     private val ceiling: Int = 60,
+    /** Most things one run records (cards); a full list ends the run. */
+    private val maxItems: Int = MAX_ITEMS,
     private val budgetMs: Long = 300_000, // 150 s until 11 Dec: a run that keeps finding things may take longer (owner)
     private val log: (String) -> Unit = {},
     /** Stops taps that commit until you said yes. Wire [CommitGate.answered] to the question card. */
@@ -547,7 +549,7 @@ class UseApp(
         val thing = args.str("item")?.let { id -> recorded(id) ?: return err("no such item") }
         val show = (args["show"] as? JsonPrimitive)?.booleanOrNull == true
         // How many things to record (find or compare goals); a run that opens the app for the user has nothing to count.
-        val count = if (show) null else (args["count"] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 }?.coerceAtMost(MAX_ITEMS)
+        val count = if (show) null else (args["count"] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 }?.coerceAtMost(maxItems)
         if (!ScreenReader.connected()) return err("accessibility is off")
         near?.start()
         // Near the user the nearest may be further down: collect up to 10 (over at most 3 screens) whatever the cards wanted; the main model
@@ -645,7 +647,7 @@ class UseApp(
             // earlier one stays as it is (and so does its photo file) and the model is told (Codex P2).
             val detail = c.args.str("detail")?.take(80)
             if (things.any { it.title == title && it.price == price && it.detail == detail }) return "already recorded: $title"
-            if (things.size >= MAX_ITEMS) return "not recorded: $MAX_ITEMS things are recorded already"
+            if (things.size >= maxItems) return "not recorded: $maxItems things are recorded already"
             val id = UUID.randomUUID().toString()
             tt = System.nanoTime()
             val jpg = if (photo != null && filesDir != null) hidden.grab(s, photo, 900) else null; lap("grab", tt)
@@ -697,9 +699,9 @@ class UseApp(
         }
         /** A run that recorded things leaves its screen open on that page: a tap on a card goes on from there. */
         fun keepItems() { if (!show) keep = Parked(s, pkg, goal, false, emptyList(), session) }
-        /** The asked number is recorded: the run ends as a normal success without another model call. Once the user has said anything into this run the asked number may be stale ("find five instead"), so then only the model ends it. */
+        /** The asked number is recorded, or the list is full: the run ends as a normal success without another model call. Once the user has said anything into this run the asked number may be stale ("find five instead"), so then only the model ends it; a full list ends a collecting run anyway (not a run that opens the app for the user: Codex), nothing more can be recorded (phone, 24 Dec: 10 episodes after 40 s, then 95 s of scrolling and notes). */
         fun enough(seenWords: Int): JsonObject? =
-            if (collectOf(count, near) != null && things.size >= collectOf(count, near)!! && !heardMore(heard, seenWords) && synchronized(lock) { heard.isEmpty() }) keepItems().let { out(buildJsonObject { put("result", "recorded ${things.size} thing${if (things.size == 1) "" else "s"}"); put("actions", did.size) }) } else null
+            if (!show && things.size >= maxItems || collectOf(count, near) != null && things.size >= collectOf(count, near)!! && !heardMore(heard, seenWords) && synchronized(lock) { heard.isEmpty() }) keepItems().let { out(buildJsonObject { put("result", "recorded ${things.size} thing${if (things.size == 1) "" else "s"}"); put("actions", did.size) }) } else null
         /** The asked number still stands: it stops applying once the user has said anything into this run. */
         fun counting() = collectOf(count, near) != null && synchronized(lock) { heard.isEmpty() }
         /** Only item calls in one reply: all of them are recorded against one fresh frame, one line each. Null = go on with the next round. (Its own function: work() is at the JVM method-size limit.) */
@@ -724,7 +726,7 @@ class UseApp(
                 log("use_app $pkg #${did.size + k + 1}: item${if (k == 0) " screen=${screenMs}ms model=${modelMs}ms reread=${rereadMs}ms nodes=$nodes lines=${seen.size}$tok" else " (same round)"} act=${ms(ta)}ms$parts${why(results[k]!!)} recorded=${things.size}/${count ?: 0}")
             }
             mine.forEach { k ->
-                if (results[k] == CUT_OFF && !(counting() && things.size >= collectOf(count, near)!!)) {
+                if (results[k] == CUT_OFF && things.size < maxItems && !(counting() && things.size >= collectOf(count, near)!!)) {
                     val before = things.size; scrolled = true
                     results[k] = recordScrolled(calls[k], ScreenReader.read(s) ?: root, words.size)
                     grew(k, before)

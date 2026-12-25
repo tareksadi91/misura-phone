@@ -73,6 +73,8 @@ const val SENT_GO = "Sent. Go on with what is left of my request. If nothing is 
 const val SHOWN = "shown"
 private val NOT_SAVED_PREFIX = Regex("^not saved:\\s*", RegexOption.IGNORE_CASE)
 const val OWNER_REFUSAL = "not done: the owner did not ask for a note change in their own words"
+/** What a refused memory save after outside text says, when the owner's own words asked for it (20 Dec log). */
+const val NOT_SAVED_AFTER_OUTSIDE = "say \u201cremember \u2026\u201d again on its own."
 const val NO_RESULT_LINE = "The search returned sources, but the answer did not identify which result to show."
 
 private fun Turn.texts() = (content["parts"] as? JsonArray).orEmpty().mapNotNull { ((it as? JsonObject)?.get("text") as? JsonPrimitive)?.content }
@@ -726,8 +728,9 @@ class Agent(
         // later call of that tool succeeds. The outcome decides what the turn says, never the model's words: "Noted" after a save that was
         // refused or could not be sealed is replaced (Codex P1, Task 5). Typed and voice alike.
         val unsaved = LinkedHashMap<String, String>()
+        // A memory refused after outside text has no notDone of its own: it says Not saved too (20 Dec log).
         fun notSaved() = unsaved.entries.lastOrNull()?.let { (name, reason) ->
-            tools[name]?.notDone.orEmpty() + reason.replace(NOT_SAVED_PREFIX, "")
+            (tools[name]?.notDone ?: "Not saved: ") + reason.replace(NOT_SAVED_PREFIX, "")
         }
         while (true) {
             if (finalReplyUsed) throw TooManySteps()
@@ -747,12 +750,13 @@ class Agent(
             val reply = noReplyAfter(asked) { retryBlips { withTimeoutOrNull(callTimeoutMs) { brain.next(phone + systemPrompt(about(), disabled) + memory + finish + now, forModel(splitMixed(history)), specs.filter { it.name !in disabled && (!finishing || it.name in FINAL_VIEWS) }) } ?: throw BrainError("timeout", code = "timeout") } }
             reply.usage?.let { onStep("session $id model call: ${it.line()}") } // numbers only
             if (reply is BrainReply.Calls) savePending(id, PendingCalls())
-            if (reply is BrainReply.Text && sourcedThisTurn) {
-                val line = NO_RESULT_LINE
+            // A change the owner asked for that did not happen is said first, before the no-result line a plain reply after a lookup gets (Astra).
+            if (reply is BrainReply.Text) notSaved()?.let { line ->
                 store.append(id, Turn("model", JsonObject(userText(line) + ("role" to JsonPrimitive("model")))))
                 setSay(id, Say.Answer(line)); idle(id); return
             }
-            if (reply is BrainReply.Text) notSaved()?.let { line ->
+            if (reply is BrainReply.Text && sourcedThisTurn) {
+                val line = NO_RESULT_LINE
                 store.append(id, Turn("model", JsonObject(userText(line) + ("role" to JsonPrimitive("model")))))
                 setSay(id, Say.Answer(line)); idle(id); return
             }
@@ -834,7 +838,17 @@ class Agent(
                             else -> tools[c.name]?.let { t ->
                                 if (handed.isNotEmpty() && (c.name to t.effectKey(c.args)) in handed) error("not done again: this was already handed over in this turn", "repeat")
                                 else if (c.name == "use_app" && c.args.text("app") in handedApps) error("not done: this turn already handed something to that app; do not do it again there", "repeat_app")
-                                else if (t.userOnly && outside) error("not done: you read outside text in this turn, so nothing is written to memory now. If the user asked for it themselves, tell them to say it again on its own.", "after_outside_text")
+                                else if (t.userOnly && outside) {
+                                    // Refused before anyone looked at whether the owner asked. The isolated yes/no check (owner's words only,
+                                    // outside text never enters it): asked → the turn says Not saved, never the model's "I'll remember that";
+                                    // a preference Misura picked up itself ("I'm vegetarian, find dinner") → quiet, the real answer stays
+                                    // (20 Dec log; Astra: ownerArgs finds what is worth learning, not whether a save was asked for). A check
+                                    // that can't run (step limit, timeout, a provider error) stays quiet too: the turn never fails over it (Codex,
+                                    // Astra). ponytail: the check can take a turn's last work slot; a request still left then waits for the next turn.
+                                    val asked = try { ownerAsked(c.name, "remember") } catch (_: TooManySteps) { false } catch (_: kotlinx.coroutines.TimeoutCancellationException) { false } catch (_: BrainError) { false }
+                                    if (asked) unsaved[c.name] = NOT_SAVED_AFTER_OUTSIDE
+                                    error("not done: you read outside text in this turn, so nothing is written to memory now. If the user asked for it themselves, tell them to say it again on its own.", "after_outside_text")
+                                }
                                 else if (t.ownerRequest && t.ownerAction(c.args)?.let { !ownerAsked(c.name, it) } == true)
                                     error(t.ownerRefusal, "owner_not_asked")
                                 else {
@@ -893,7 +907,8 @@ class Agent(
                         if (ended && !dropped) pending.forEach { it() }
                         // Every ending's line goes through here (answer, ask, show_* and code's hand-over lines): after a change that did not
                         // happen it says so, whatever the model wrote; the card's places, items or choices stay (Codex re-check P1).
-                        val shown = if (ended && !dropped) notSaved()?.also { line -> replaceLine(id, line) } else null
+                        // A verified lookup answer keeps its words and sources; Not saved goes in front of it (owner, 25 Dec).
+                        val shown = if (ended && !dropped) notSaved()?.let { line -> replaceLine(id, line); (store.load(id)?.say as? Say.Answer)?.takeIf { it.citations.isNotEmpty() }?.line ?: line } else null
                         results.forEachIndexed { i, (c, r) -> trace.record(TraceEvent.Call(id, clock(), turnNo, i, if (specs.any { it.name == c.name }) c.name else "unknown", r.keys.toList(), errorCode(r))) }
                         val responses = results.map { (c, r) -> response(c, when {
                             dropped && c.name in VIEWS && r.containsKey("ok") -> error("not shown: the user said something new while you worked, see their words below", "superseded")
@@ -972,7 +987,8 @@ class Agent(
         val say = when (val now = s.say) {
             is Say.Question -> if (now.gate != null) now else now.copy(line = line)
             is Say.Problem -> now
-            is Say.Answer, null -> Say.Answer(line)
+            is Say.Answer -> if (now.citations.isNotEmpty()) now.after(line) else Say.Answer(line)
+            null -> Say.Answer(line)
         }
         if (say != s.say) store.save(s.copy(say = say, revision = s.revision + 1))
     }

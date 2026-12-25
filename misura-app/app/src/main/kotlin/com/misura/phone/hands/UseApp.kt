@@ -287,6 +287,8 @@ class UseApp(
     /** What this app's own media player is playing now (its media session's title, "" untitled), null when nothing; a tap can start or
      *  swap it without a new player (a queue swap). */
     private val appPlaying: (String) -> String? = { null },
+    /** Misura can see this app's media session (playing or not): without access [appPlaying] is always null. */
+    private val appSession: (String) -> Boolean = { false },
     /** Pause this app's own media player. */
     private val pauseApp: (String) -> Unit = {},
 ) : Tool {
@@ -799,9 +801,14 @@ class UseApp(
             mediaAt = null
             // This app's player started, or swapped to something else while already playing (Codex).
             val appStarted = appNow()?.let { it != appWas } == true
-            if (mediaNow() <= was && !appStarted) return false
-            // Only while the asked count stands: once the user has said anything ("actually, play it") the model decides (Codex).
+            // A run that only finds things goes by this app's own player alone when Misura can see it: apps make short-lived and muted
+            // players (a sound, a silent preview) that a player count can't tell from real playback (owner, phone 25 Dec: a tab tap read as
+            // "started playing", back and refusals, ~10 steps). Without that access, and in sends and other runs, players are still counted:
+            // a video can take audio focus and end the live voice (Codex).
             val finding = counting()
+            val byCount = sends || !finding || !runCatching { appSession(pkg) }.getOrDefault(false)
+            if (!appStarted && (mediaNow() <= was || !byCount)) return false
+            // Only while the asked count stands: once the user has said anything ("actually, play it") the model decides (Codex).
             if (!sends && !finding) { log("use_app $pkg: media-opened back=0"); if (did.isNotEmpty()) did[did.lastIndex] += MEDIA_TOLD; stopSteps("that tap started media playing"); return false }
             mediaTaps += key
             // Only this app's player, and only when it started with the tap: never the user's own music in another app. Without access to it

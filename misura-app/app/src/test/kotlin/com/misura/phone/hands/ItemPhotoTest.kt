@@ -335,8 +335,8 @@ class ItemPhotoTest {
      * and two unlabelled icon buttons under the description are as big as a small cover. The row is the tile, its thumbnail the photo.
      */
     @Test fun titleInATextGroupInsideATappableRowTakesTheRowsPicture() {
-        fun row(top: Int, title: String) = n(b(11, top, 1069, top + 552), clickable = true, kids = arrayOf(
-            n(b(43, top + 21, 342, top + 189)),
+        fun row(top: Int, title: String, coverTop: Int = top + 21) = n(b(11, top, 1069, top + 552), clickable = true, kids = arrayOf(
+            n(b(43, coverTop, 342, top + 189)),
             n(b(374, top + 50, 1037, top + 160), kids = arrayOf(n(b(374, top + 50, 826, top + 108), title), n(b(374, top + 113, 644, top + 160), "Show name"))),
             n(b(43, top + 210, 1037, top + 383), kids = arrayOf(n(b(43, top + 210, 1037, top + 304), "What the episode is about"), n(b(43, top + 315, 153, top + 362), "25 Aug"))),
             n(b(43, top + 404, 1037, top + 531), kids = arrayOf(
@@ -353,6 +353,10 @@ class ItemPhotoTest {
         t.list() shouldBe first.bounds.list()
         p.list() shouldBe b(43, 521, 342, 689).list()
         photoOf(r, b(374, 1105, 826, 1163), w, h)!!.second.list() shouldBe b(43, 1076, 342, 1244).list()
+        // Scrolled so only 100 px of the cover shows (Codex P2): the unlabelled buttons under the text never stand in for it.
+        val clipped = row(500, "First episode", coverTop = 589)
+        val p2 = photoOf(root(n(b(0, 300, w, 2100), kids = arrayOf(clipped))), b(374, 550, 826, 608), w, h)!!.second
+        (p2.list() in listOf(b(530, 904, 657, 1031).list(), b(911, 904, 1037, 1030).list())) shouldBe false
     }
 
     /** The other side (Astra): a plain card beside clickable neighbours, all in a clickable outer wrapper. The neighbours stop the climb, so the wrapper and their pictures stay out. */

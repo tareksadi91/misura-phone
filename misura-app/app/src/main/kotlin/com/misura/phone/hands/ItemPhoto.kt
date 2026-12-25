@@ -152,7 +152,11 @@ private fun look(root: UiNode, at: IntArray, w: Int, h: Int): Triple<IntArray, I
     // An empty box holding the thing's words is its touch layer, not a picture; covered = the words themselves lie on it, not the box
     // around them, so a cover beside the title with lines under both is uncovered (an episode list, phone 24 Dec; Codex).
     val words = all(tile).filter { it.words().isNotEmpty() }
-    val photo = all(tile).filter { p -> p !== tile && p.pictureLike(w) && !p.bounds.holds(title) && (overlay || words.sumOf { it.bounds.overlap(p.bounds) } * 10 <= p.bounds.area()) }
+    // A promoted row's picture sits beside the title or above it: an unlabelled button under the text is not its photo, even
+    // when the real cover is scrolled half away (Codex P2).
+    val near = if (tile === walked) null else wordsRect(walked) ?: at
+    val photo = all(tile).filter { p -> p !== tile && p.pictureLike(w) && !p.bounds.holds(title) && (overlay || words.sumOf { it.bounds.overlap(p.bounds) } * 10 <= p.bounds.area()) &&
+        (near == null || yOver(p.bounds, near) || (xOver(p.bounds, near) && p.bounds[3] <= near[1])) }
         .maxByOrNull { it.bounds.area() }?.bounds
     if (photo != null) return Triple(t, photo, cut(root, photo, w, h, clip, t))
     // A tile whose parts are several clickable blocks (title, rating, price, basket) reads as many things above. Then it is the smallest

@@ -408,4 +408,14 @@ class ItemPhotoTest {
         ))
         photoOf(root(n(b(0, 300, w, 2100), kids = arrayOf(shopRow))), b(320, 540, 900, 600), w, h)!!.second.list() shouldBe b(30, 520, 288, 800).list()
     }
+
+    /** The followed-shows feed (phone, 25 Dec): a small cover beside a grouped title in a tappable row was found before; it still is. */
+    @Test fun aSmallCoverBesideAGroupedTitleIsStillFound() {
+        val row = n(b(11, 500, 1069, 800), clickable = true, kids = arrayOf(
+            n(b(43, 520, 187, 664)),
+            n(b(220, 530, 1037, 640), kids = arrayOf(n(b(220, 530, 900, 588), "An episode"), n(b(220, 593, 600, 640), "A show"))),
+            n(b(911, 680, 1037, 790), clickable = true, desc = "Play"),
+        ))
+        photoOf(root(n(b(0, 300, w, 2100), kids = arrayOf(row))), b(220, 530, 900, 588), w, h)!!.second.list() shouldBe b(43, 520, 187, 664).list()
+    }
 }

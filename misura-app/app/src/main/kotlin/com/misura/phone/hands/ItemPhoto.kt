@@ -136,12 +136,20 @@ private fun look(root: UiNode, at: IntArray, w: Int, h: Int): Triple<IntArray, I
     // The tile: the biggest ancestor that still holds one title block and is not most of the screen.
     val min = w * 15 / 100
     val walked = path.asReversed().takeWhile { blocks(it, min).size <= 1 && it.bounds.area() <= w * h * 60 / 100 }.lastOrNull() ?: return null
-    // Title and subtitle in a plain text group read as two blocks and stop the walk at the title line. Going on up through boxes with
-    // nothing clickable, the first one with a clickable block is the thing's own touch target when that block is the box itself; a box
-    // holding clickable neighbours stops it (an episode playlist, phone 25 Dec; Astra). ponytail: a clickable wrapper around several
-    // plain cards, or a clickable place card with a bigger map under it, takes the biggest picture in it; accepted until seen.
-    val tile = path.asReversed().dropWhile { it !== walked }.takeWhile { it.bounds.area() <= w * h * 60 / 100 }
-        .firstOrNull { clicks(it, min).isNotEmpty() }?.takeIf { clicks(it, min).singleOrNull() === it } ?: walked
+    val first = lookIn(root, at, w, h, path, clip, min, walked, promoted = false)
+    if (first.second != null) return first
+    // Only when that finds no picture: title and subtitle in a plain text group read as two blocks and stop the walk at the title line.
+    // Going on up through boxes with nothing clickable, the first one with a clickable block is the thing's own touch target when that
+    // block is the box itself; a box holding clickable neighbours stops it (an episode playlist, phone 25 Dec; Astra). Lists that found a
+    // picture before are untouched (the followed-shows feed's small covers). ponytail: a clickable wrapper around several plain cards takes
+    // the biggest picture in it; accepted until seen.
+    val row = path.asReversed().dropWhile { it !== walked }.takeWhile { it.bounds.area() <= w * h * 60 / 100 }
+        .firstOrNull { clicks(it, min).isNotEmpty() }?.takeIf { clicks(it, min).singleOrNull() === it && it !== walked } ?: return first
+    return lookIn(root, at, w, h, path, clip, min, row, promoted = true)
+}
+
+/** [look] for one candidate [tile]. [promoted]: the tile is the row found above its title's text group (see [look]). */
+private fun lookIn(root: UiNode, at: IntArray, w: Int, h: Int, path: List<UiNode>, clip: IntArray?, min: Int, tile: UiNode, promoted: Boolean): Triple<IntArray, IntArray?, Boolean> {
     val title = blocks(tile, min).firstOrNull()?.let(::wordsRect) ?: at
     val t = tile.bounds
     fun leaves(n: UiNode): List<UiNode> = if (n.children.isEmpty()) listOf(n) else n.children.flatMap(::leaves)
@@ -155,7 +163,6 @@ private fun look(root: UiNode, at: IntArray, w: Int, h: Int): Triple<IntArray, I
     // In a promoted row a picture is at least [min] on its short side: an icon button (127 px) or a toolbar of them is not one, even when the
     // real cover is scrolled half away; and the row is the answer even with no picture, so the climb below never brings a button back
     // (Codex P2, six layouts; Astra). ponytail: a genuine thumbnail under 15% of the screen width in such a row gets no photo; accepted.
-    val promoted = tile !== walked
     val photo = all(tile).filter { p -> p !== tile && p.pictureLike(w) && !p.bounds.holds(title) && (overlay || words.sumOf { it.bounds.overlap(p.bounds) } * 10 <= p.bounds.area()) &&
         (!promoted || minOf(p.bounds[2] - p.bounds[0], p.bounds[3] - p.bounds[1]) >= min) }
         .maxByOrNull { it.bounds.area() }?.bounds

@@ -11,10 +11,11 @@ private fun norm(s: String) = s.lowercase().replace(Regex("[\\s\\u00A0\\u202F]+"
 
 /** The title blocks of a thing: clickable nodes with words under them (wide enough to be more than an icon button), else each word node. */
 private fun blocks(n: UiNode, minWidth: Int): List<UiNode> {
-    fun clicks(x: UiNode): List<UiNode> = if (x.clickable && x.bounds[2] - x.bounds[0] >= minWidth && x.wordCount() > 0) listOf(x) else x.children.flatMap(::clicks)
     fun texts(x: UiNode): List<UiNode> = (if (x.words().isNotEmpty()) listOf(x) else emptyList()) + x.children.flatMap(::texts)
-    return clicks(n).ifEmpty { texts(n) }
+    return clicks(n, minWidth).ifEmpty { texts(n) }
 }
+/** The clickable blocks under [x]: [x] itself when it is one (wide enough, with words), else the ones under it. */
+private fun clicks(x: UiNode, minWidth: Int): List<UiNode> = if (x.clickable && x.bounds[2] - x.bounds[0] >= minWidth && x.wordCount() > 0) listOf(x) else x.children.flatMap { clicks(it, minWidth) }
 private fun UiNode.wordCount(): Int = words().size + children.sumOf { it.wordCount() }
 
 /** Union rectangle of the words under [n]: the title block's real extent, even when the clickable box also wraps the photo. */
@@ -134,7 +135,13 @@ private fun look(root: UiNode, at: IntArray, w: Int, h: Int): Triple<IntArray, I
     val clip = clipOf(path)
     // The tile: the biggest ancestor that still holds one title block and is not most of the screen.
     val min = w * 15 / 100
-    val tile = path.asReversed().takeWhile { blocks(it, min).size <= 1 && it.bounds.area() <= w * h * 60 / 100 }.lastOrNull() ?: return null
+    val walked = path.asReversed().takeWhile { blocks(it, min).size <= 1 && it.bounds.area() <= w * h * 60 / 100 }.lastOrNull() ?: return null
+    // Title and subtitle in a plain text group read as two blocks and stop the walk at the title line. Going on up through boxes with
+    // nothing clickable, the first one with a clickable block is the thing's own touch target when that block is the box itself; a box
+    // holding clickable neighbours stops it (an episode playlist, phone 25 Dec; Astra). ponytail: a clickable wrapper around several
+    // plain cards, or a clickable place card with a bigger map under it, takes the biggest picture in it; accepted until seen.
+    val tile = path.asReversed().dropWhile { it !== walked }.takeWhile { it.bounds.area() <= w * h * 60 / 100 }
+        .firstOrNull { clicks(it, min).isNotEmpty() }?.takeIf { clicks(it, min).singleOrNull() === it } ?: walked
     val title = blocks(tile, min).firstOrNull()?.let(::wordsRect) ?: at
     val t = tile.bounds
     fun leaves(n: UiNode): List<UiNode> = if (n.children.isEmpty()) listOf(n) else n.children.flatMap(::leaves)

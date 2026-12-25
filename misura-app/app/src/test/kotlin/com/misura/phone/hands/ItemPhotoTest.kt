@@ -329,4 +329,43 @@ class ItemPhotoTest {
         stillShows(root(n(at, desc = "Red lamp. Preis 30 €")), at, "Blue lamp. Preis 12 €") shouldBe false   // the list moved
         stillShows(root(n(b(0, 900, 1133, 990), desc = "Blue lamp. Preis 12 €")), at, "Blue lamp. Preis 12 €") shouldBe false
     }
+
+    /**
+     * Measured on the phone (25 Dec, an editorial episode playlist): title and show name sit in a plain text group inside the tappable row,
+     * and two unlabelled icon buttons under the description are as big as a small cover. The row is the tile, its thumbnail the photo.
+     */
+    @Test fun titleInATextGroupInsideATappableRowTakesTheRowsPicture() {
+        fun row(top: Int, title: String) = n(b(11, top, 1069, top + 552), clickable = true, kids = arrayOf(
+            n(b(43, top + 21, 342, top + 189)),
+            n(b(374, top + 50, 1037, top + 160), kids = arrayOf(n(b(374, top + 50, 826, top + 108), title), n(b(374, top + 113, 644, top + 160), "Show name"))),
+            n(b(43, top + 210, 1037, top + 383), kids = arrayOf(n(b(43, top + 210, 1037, top + 304), "What the episode is about"), n(b(43, top + 315, 153, top + 362), "25 Aug"))),
+            n(b(43, top + 404, 1037, top + 531), kids = arrayOf(
+                n(b(403, top + 404, 530, top + 531), clickable = true, desc = "Share"),
+                n(b(530, top + 404, 657, top + 531), kids = arrayOf(n(b(530, top + 404, 657, top + 531), clickable = true))),
+                n(b(657, top + 404, 784, top + 531), clickable = true, desc = "Add"),
+                n(b(911, top + 404, 1037, top + 530), clickable = true),
+            )),
+            n(b(11, top, 1069, top + 552), cls = "android.widget.Button"),
+        ))
+        val first = row(500, "First episode"); val second = row(1055, "Second episode")
+        val r = root(n(b(0, 300, w, 2100), kids = arrayOf(first, second)))
+        val (t, p) = photoOf(r, b(374, 550, 826, 608), w, h)!!
+        t.list() shouldBe first.bounds.list()
+        p.list() shouldBe b(43, 521, 342, 689).list()
+        photoOf(r, b(374, 1105, 826, 1163), w, h)!!.second.list() shouldBe b(43, 1076, 342, 1244).list()
+    }
+
+    /** The other side (Astra): a plain card beside clickable neighbours, all in a clickable outer wrapper. The neighbours stop the climb, so the wrapper and their pictures stay out. */
+    @Test fun clickableNeighboursStopTheClimbBeforeAnOuterWrapper() {
+        val mine = n(b(40, 500, 1040, 800), kids = arrayOf(
+            n(b(60, 520, 360, 780)),
+            n(b(400, 540, 1000, 660), kids = arrayOf(n(b(400, 540, 900, 600), "My thing"), n(b(400, 610, 700, 660), "Its maker"))),
+        ))
+        fun neighbour(top: Int, name: String) = n(b(40, top, 1040, top + 300), clickable = true, kids = arrayOf(n(b(60, top + 20, 700, top + 280)), n(b(720, top + 40, 1000, top + 100), name)))
+        val list = n(b(0, 480, w, 1500), kids = arrayOf(mine, neighbour(820, "Neighbour one"), neighbour(1140, "Neighbour two")))
+        val r = root(n(b(0, 400, w, 1600), clickable = true, desc = "Whole section", kids = arrayOf(list)))
+        val (t, p) = photoOf(r, b(400, 540, 900, 600), w, h)!!
+        (t.list() == r.children[0].bounds.list()) shouldBe false
+        p.list() shouldBe b(60, 520, 360, 780).list()
+    }
 }

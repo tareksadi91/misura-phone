@@ -101,8 +101,9 @@ class MediaOpenedRouteTest {
     @Volatile private var appPlaying: String? = null
     @Volatile private var pauses = 0
     @Volatile private var canPause = true
+    @Volatile private var seesSession = true
     private fun hand(brain: Brain, media: () -> Int = { players }) = UseApp(Screen(), brain, maxActions = 8, ceiling = 8, budgetMs = 60_000, log = { synchronized(logs) { logs += it } }, scope = scope,
-        mediaPlayers = media, appPlaying = { appPlaying }, pauseApp = { check(canPause); pauses++; appPlaying = null }).also { it.prepareSend = { "task-1" } }
+        mediaPlayers = media, appPlaying = { appPlaying }, appSession = { seesSession }, pauseApp = { check(canPause); pauses++; appPlaying = null }).also { it.prepareSend = { "task-1" } }
     private fun goal(g: String) = buildJsonObject { put("app", "com.chat"); put("goal", g) }
 
     @Before fun setUp() {
@@ -222,6 +223,17 @@ class MediaOpenedRouteTest {
         assertEquals("both taps made: ${brain.prompts}", 2, taps)
         assertEquals(0, backs); assertEquals(0, pauses)
         assertFalse(logs.toString(), logs.any { "media-opened" in it })
+    }
+
+    /** Codex: without access to the app's media session (notification access off for it), a finding run still counts players and backs out. */
+    @Test fun aFindingRunWithoutSessionAccessStillCountsPlayers() = runBlocking {
+        seesSession = false
+        val brain = Script(call("tap", "i" to clip), call("tap", "i" to clip), call("done", "result" to "Found one"))
+        val h = hand(brain)
+        h.run(buildJsonObject { put("app", "com.chat"); put("goal", "find an episode"); put("count", 1) })
+        h.releaseParked()
+        assertEquals(1, backs)
+        assertEquals("the repeat is not made", 1, taps)
     }
 
     /** A send still counts any new player: a video can take audio focus and end the live voice (walk 15 Dec; Codex). */

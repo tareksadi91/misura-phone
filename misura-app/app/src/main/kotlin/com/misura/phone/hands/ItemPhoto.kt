@@ -11,10 +11,11 @@ private fun norm(s: String) = s.lowercase().replace(Regex("[\\s\\u00A0\\u202F]+"
 
 /** The title blocks of a thing: clickable nodes with words under them (wide enough to be more than an icon button), else each word node. */
 private fun blocks(n: UiNode, minWidth: Int): List<UiNode> {
-    fun clicks(x: UiNode): List<UiNode> = if (x.clickable && x.bounds[2] - x.bounds[0] >= minWidth && x.wordCount() > 0) listOf(x) else x.children.flatMap(::clicks)
     fun texts(x: UiNode): List<UiNode> = (if (x.words().isNotEmpty()) listOf(x) else emptyList()) + x.children.flatMap(::texts)
-    return clicks(n).ifEmpty { texts(n) }
+    return clicks(n, minWidth).ifEmpty { texts(n) }
 }
+/** The clickable blocks under [x]: [x] itself when it is one (wide enough, with words), else the ones under it. */
+private fun clicks(x: UiNode, minWidth: Int): List<UiNode> = if (x.clickable && x.bounds[2] - x.bounds[0] >= minWidth && x.wordCount() > 0) listOf(x) else x.children.flatMap { clicks(it, minWidth) }
 private fun UiNode.wordCount(): Int = words().size + children.sumOf { it.wordCount() }
 
 /** Union rectangle of the words under [n]: the title block's real extent, even when the clickable box also wraps the photo. */
@@ -134,7 +135,21 @@ private fun look(root: UiNode, at: IntArray, w: Int, h: Int): Triple<IntArray, I
     val clip = clipOf(path)
     // The tile: the biggest ancestor that still holds one title block and is not most of the screen.
     val min = w * 15 / 100
-    val tile = path.asReversed().takeWhile { blocks(it, min).size <= 1 && it.bounds.area() <= w * h * 60 / 100 }.lastOrNull() ?: return null
+    val walked = path.asReversed().takeWhile { blocks(it, min).size <= 1 && it.bounds.area() <= w * h * 60 / 100 }.lastOrNull() ?: return null
+    val first = lookIn(root, at, w, h, path, clip, min, walked, promoted = false)
+    if (first.second != null) return first
+    // Only when that finds no picture: title and subtitle in a plain text group read as two blocks and stop the walk at the title line.
+    // Going on up through boxes with nothing clickable, the first one with a clickable block is the thing's own touch target when that
+    // block is the box itself; a box holding clickable neighbours stops it (an episode playlist, phone 25 Dec; Astra). Lists that found a
+    // picture before are untouched (the followed-shows feed's small covers). ponytail: a clickable wrapper around several plain cards takes
+    // the biggest picture in it; accepted until seen.
+    val row = path.asReversed().dropWhile { it !== walked }.takeWhile { it.bounds.area() <= w * h * 60 / 100 }
+        .firstOrNull { clicks(it, min).isNotEmpty() }?.takeIf { clicks(it, min).singleOrNull() === it && it !== walked } ?: return first
+    return lookIn(root, at, w, h, path, clip, min, row, promoted = true)
+}
+
+/** [look] for one candidate [tile]. [promoted]: the tile is the row found above its title's text group (see [look]). */
+private fun lookIn(root: UiNode, at: IntArray, w: Int, h: Int, path: List<UiNode>, clip: IntArray?, min: Int, tile: UiNode, promoted: Boolean): Triple<IntArray, IntArray?, Boolean> {
     val title = blocks(tile, min).firstOrNull()?.let(::wordsRect) ?: at
     val t = tile.bounds
     fun leaves(n: UiNode): List<UiNode> = if (n.children.isEmpty()) listOf(n) else n.children.flatMap(::leaves)
@@ -145,9 +160,14 @@ private fun look(root: UiNode, at: IntArray, w: Int, h: Int): Triple<IntArray, I
     // An empty box holding the thing's words is its touch layer, not a picture; covered = the words themselves lie on it, not the box
     // around them, so a cover beside the title with lines under both is uncovered (an episode list, phone 24 Dec; Codex).
     val words = all(tile).filter { it.words().isNotEmpty() }
-    val photo = all(tile).filter { p -> p !== tile && p.pictureLike(w) && !p.bounds.holds(title) && (overlay || words.sumOf { it.bounds.overlap(p.bounds) } * 10 <= p.bounds.area()) }
+    // In a promoted row a picture is at least [min] on its short side: an icon button (127 px) or a toolbar of them is not one, even when the
+    // real cover is scrolled half away; and the row is the answer even with no picture, so the climb below never brings a button back
+    // (Codex P2, six layouts; Astra). ponytail: a genuine thumbnail under 15% of the screen width in such a row gets no photo; accepted.
+    val photo = all(tile).filter { p -> p !== tile && p.pictureLike(w) && !p.bounds.holds(title) && (overlay || words.sumOf { it.bounds.overlap(p.bounds) } * 10 <= p.bounds.area()) &&
+        (!promoted || minOf(p.bounds[2] - p.bounds[0], p.bounds[3] - p.bounds[1]) >= min) }
         .maxByOrNull { it.bounds.area() }?.bounds
     if (photo != null) return Triple(t, photo, cut(root, photo, w, h, clip, t))
+    if (promoted) return Triple(t, null, false)
     // A tile whose parts are several clickable blocks (title, rating, price, basket) reads as many things above. Then it is the smallest
     // ancestor that holds exactly one picture: the next one up holds the neighbours' pictures too (checked against a real shopping list).
     for (a in path.asReversed().dropWhile { it !== tile }.drop(1)) {

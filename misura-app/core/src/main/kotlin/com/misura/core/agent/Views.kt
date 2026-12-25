@@ -39,8 +39,12 @@ fun parseShowItems(args: JsonObject, known: Map<String, ItemFact>): Pair<Items, 
     if (ids.isEmpty() || ids.size > MAX_ITEMS) throw ViewError("show 1 to $MAX_ITEMS items, got ${ids.size}")
     ids.firstOrNull { it !in known }?.let { throw ViewError("\"$it\" is not an item id from a tool result; use the id values the tool returned") }
     val said = args.str("pick")
-    val pick = said?.takeIf { it in ids } ?: said?.let { n -> ids.firstOrNull { known[it]!!.title.equals(n, ignoreCase = true) } }
-    return Items(ids, pick) to args.str("line")
+    // An off-list pick counts only by its exact id: a title can match an older find of the same name (Codex).
+    val pick = said?.takeIf { it in known } ?: said?.let { n -> ids.firstOrNull { known[it]!!.title.equals(n, ignoreCase = true) } }
+    // The line names the pick: a found pick left out of itemIds gets its card (phone 24 Dec: line named A, the one card was B).
+    // Last, so the cards the model listed keep their places for "the second one" (Codex). ponytail: with 10 listed it takes the last place.
+    val shown = if (pick == null || pick in ids) ids else ids.take(MAX_ITEMS - 1) + pick
+    return Items(shown, pick) to args.str("line")
 }
 
 fun parseAsk(args: JsonObject): Say.Question {

@@ -96,6 +96,15 @@ class ItemsTest {
         val id = agent.start("x", TurnOrigin.OWNER); advanceUntilIdle()
         store.load(id)!!.items shouldBe Items(listOf("i2"), null)
     }
+    /** Phone, 24 Dec: "I would start with <A>" above a single card for <B>, no swipe. The pick was a found item left out of itemIds and was
+     *  dropped, so the line named a thing with no card. The pick always gets a card, after the listed ones. */
+    @Test fun aPickLeftOutOfTheCardsGetsItsCard() = runTest {
+        val (store, agent) = run(ScriptedBrain(call("use_app"), call("show_items", j("""{"itemIds":["i2"],"pick":"i1","line":"Start with the jacket"}"""))), FakeTool(useApp) { j(found) })
+        val id = agent.start("x", TurnOrigin.OWNER); advanceUntilIdle()
+        store.load(id)!!.items shouldBe Items(listOf("i2", "i1"), "i1", "Start with the jacket")
+        // The model reads the order on screen, so "the last one" is the jacket (Codex re-check).
+        store.turns(id).toString().contains("shown_itemIds") shouldBe true
+    }
     @Test fun unknownItemIdIsRejectedLikePlaces() = runTest {
         val bad = call("show_items", j("""{"itemIds":["zzz"]}"""))
         val (store, agent) = run(ScriptedBrain(call("use_app"), bad, bad), FakeTool(useApp) { j(found) })

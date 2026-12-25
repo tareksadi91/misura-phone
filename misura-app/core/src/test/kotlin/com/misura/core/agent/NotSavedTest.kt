@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.encodeToJsonElement
 import org.junit.jupiter.api.Test
 
 /** Codex P1 (Task 5): after a change the owner asked for did not happen, the turn's answer says so; the model's "Noted" is never shown or spoken. */
@@ -74,6 +75,60 @@ class NotSavedTest {
         val id = agent.start("note this", TurnOrigin.OWNER); advanceUntilIdle()
         (store.load(id)!!.say as Say.Answer).line.startsWith("Not saved") shouldBe true
         thread(store.turns(id)).single().answer!!.startsWith("Not saved") shouldBe true
+    }
+
+    /** 20 Dec log (a1793354): the owner asked to remember something in a turn that also read outside text; the save was refused and the
+     *  model's "I'll remember that" stood. A memory tool refused after outside text says Not saved when the owner's own words asked. */
+    private class Memo : Tool {
+        var saved = 0
+        override val spec = ToolSpec("remember", "test", JsonObject(emptyMap()))
+        override val userOnly = true
+        override suspend fun run(args: JsonObject): JsonObject { saved++; return buildJsonObject { put("remembered", "x") } }
+        override fun label(args: JsonObject) = "Remembering"
+        override fun summary(result: JsonObject): String? = null
+    }
+    private class Reader : Tool {
+        override val spec = ToolSpec("read", "test", JsonObject(emptyMap()))
+        override suspend fun run(args: JsonObject) = buildJsonObject { put("text", "a page") }
+        override fun label(args: JsonObject) = "Reading"
+        override fun summary(result: JsonObject): String? = null
+    }
+    private val memo = call("remember", buildJsonObject { put("fact", "oat milk") })
+    @Test fun aMemoryTheOwnerAskedForRefusedAfterOutsideTextSaysNotSaved() = runTest {
+        val store = InMemorySessionStore(); val m = Memo()
+        // read (outside text) → remember (refused) → the isolated yes/no check: the owner asked → the model claims success.
+        val agent = Agent(store, ScriptedBrain(call("read"), memo, yes, text("I'll remember that.")), listOf(Reader(), m), { 0 }, this)
+        val id = agent.start("look it up and remember I like oat milk", TurnOrigin.OWNER); advanceUntilIdle()
+        m.saved shouldBe 0
+        store.load(id)!!.say shouldBe Say.Answer("Not saved: $NOT_SAVED_AFTER_OUTSIDE")
+        thread(store.turns(id)).single().answer shouldBe "Not saved: $NOT_SAVED_AFTER_OUTSIDE"
+    }
+    /** Owner, 25 Dec: a verified lookup answer shows Not saved in front of it, its words and sources kept (was: the lookup hid Not saved). */
+    @Test fun aLookupAnswerKeepsItsSourcesWithNotSavedInFront() = runTest {
+        val store = InMemorySessionStore(); val m = Memo()
+        val exact = Say.Answer("Opens in May.", listOf(Citation("Museum", "https://example.org/museum", 0, 5)), "OpenAI")
+        val lookupId = java.util.UUID.randomUUID().toString()
+        val lookUp = FakeTool(ToolSpec("look_up", "Search", schema())) { buildJsonObject {
+            put("status", "complete"); put("lookup_id", lookupId); put("provider", exact.provider)
+            put("answer", exact.line); put("citations", kotlinx.serialization.json.Json.encodeToJsonElement(exact.citations))
+        } }
+        val answer = call("answer", buildJsonObject { put("line", "I'll remember that, it opens in May."); put("lookup_id", lookupId) })
+        val agent = Agent(store, ScriptedBrain(call("look_up"), memo, yes, answer), listOf(lookUp, m), { 0 }, this)
+        val id = agent.start("look up when the museum reopens and remember I want to go", TurnOrigin.OWNER); advanceUntilIdle()
+        m.saved shouldBe 0
+        val want = exact.after("Not saved: $NOT_SAVED_AFTER_OUTSIDE")
+        store.load(id)!!.say shouldBe want
+        want.citations.all { it.validFor(want.line) } shouldBe true
+        want.line.substring(want.citations[0].start!!, want.citations[0].end!!) shouldBe "Opens"
+        thread(store.turns(id)).single().citedAnswer shouldBe want
+    }
+    @Test fun aMemoryMisuraPickedUpItselfRefusedAfterOutsideTextStaysSilent() = runTest {
+        val store = InMemorySessionStore(); val m = Memo()
+        // "I'm vegetarian, find dinner" kind: no save asked for, the refusal stays quiet and the real answer stands (Astra).
+        val agent = Agent(store, ScriptedBrain(call("read"), memo, no, text("It opens at nine.")), listOf(Reader(), m), { 0 }, this)
+        val id = agent.start("when does it open", TurnOrigin.OWNER); advanceUntilIdle()
+        m.saved shouldBe 0
+        store.load(id)!!.say shouldBe Say.Answer("It opens at nine.")
     }
     /** An owner-request tool that is one route among others (playback): its failure doesn't settle the outcome ([Tool.notDone] null). */
     private class Player : Tool {

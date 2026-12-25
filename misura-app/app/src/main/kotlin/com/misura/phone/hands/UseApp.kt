@@ -52,6 +52,20 @@ import java.io.File
 import java.util.UUID
 
 /** One thing the model can see or act on. [bounds] = left, top, right, bottom on the hidden display. */
+/**
+ * The elements that show [title] (the model may name it by its first words) and pass [ok], keeping only those that say it most plainly:
+ * a row's buttons can say it too ("More options for <title>") and resolve to the whole row, a second tile for the same thing (phone
+ * 25 Dec, an episode's download, share and play buttons after a scroll repair).
+ */
+fun plainestTitleHits(seen: List<Seen>, title: String, ok: (Seen) -> Boolean): List<Seen> {
+    fun norm(x: String) = x.lowercase().trim().replace(Regex("\\s+"), " ")
+    val t = norm(title)
+    fun extra(e: Seen) = e.words.split(" / ").map(::norm).filter { it.contains(t) }.minOfOrNull { it.length - t.length }
+    val all = seen.filter { extra(it) != null && ok(it) }
+    val plainest = all.minOfOrNull { extra(it)!! } ?: return emptyList()
+    return all.filter { extra(it) == plainest }
+}
+
 data class Seen(
     val index: Int, val line: String, val bounds: IntArray, val editable: Boolean,
     /** Text plus label, whole: the commit gate reads these, so a long label can't push "Submit" out of sight. Only [line] is cut for the model. */
@@ -704,7 +718,7 @@ class UseApp(
                 val seen = flatten(root, W, H)
                 fun norm(x: String) = x.lowercase().trim().replace(Regex("\\s+"), " ")
                 // Same rule recording uses (onTile): the model may name a long title by its first words; several tiles = left to the model below.
-                val hits = seen.filter { e -> e.words.split(" / ").any { norm(it).contains(norm(title)) } && photoOf(root, e.bounds, W, H) != null }
+                val hits = plainestTitleHits(seen, title) { photoOf(root, it.bounds, W, H) != null }
                 // ponytail: the match is unique on the current screen only. A second listing with the same title and price scrolling in while the
                 // first scrolls out would lend its photo (same facts, wrong twin's picture). Upgrade: require the tile to have moved by about the swipe distance.
                 val tiles = hits.mapNotNull { photoOf(root, it.bounds, W, H)?.first?.toList() }.distinct()

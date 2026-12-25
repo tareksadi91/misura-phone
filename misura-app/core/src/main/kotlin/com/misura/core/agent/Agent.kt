@@ -797,7 +797,13 @@ class Agent(
                         onStep("session $id tool: ${if (specs.any { it.name == c.name }) c.name else "unknown"}") // a model-made name can be any text: only declared names are logged
                         val result = if (c.name in disabled) error("tool unavailable this turn") else when (c.name) {
                             "show_places" -> view { val (p, line) = parseShowPlaces(c.args, facts.keys, facts.mapValues { it.value.label }); pending += { setPlaces(id, p, line) } }
-                            "show_items" -> view { val (i, line) = parseShowItems(c.args, items); pending += { setItems(id, i, line) } }
+                            "show_items" -> {
+                                var shownIds: List<String>? = null
+                                val r = view { val (i, line) = parseShowItems(c.args, items); pending += { setItems(id, i, line) }; shownIds = i.itemIds }
+                                // The pick got a card the model didn't list: it learns the order on screen, so "the last one" means that card (Codex).
+                                val listed = (c.args["itemIds"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }?.distinct()
+                                shownIds?.takeIf { it != listed && r.containsKey("ok") }?.let { ids -> JsonObject(r + ("shown_itemIds" to JsonArray(ids.map(::JsonPrimitive)))) } ?: r
+                            }
                             "ask" -> view { val q = parseAsk(c.args); pending += { setSay(id, q) } }
                             "answer" -> if (reply.calls.any { tools[it.name]?.handsOver == true }) error("not shown: answer on its own, once you see what was handed over; never say it is set")
                             else if ((c.args["quiet"] as? JsonPrimitive)?.content == "true") {

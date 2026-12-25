@@ -102,6 +102,8 @@ class ItemsTest {
         val (store, agent) = run(ScriptedBrain(call("use_app"), call("show_items", j("""{"itemIds":["i2"],"pick":"i1","line":"Start with the jacket"}"""))), FakeTool(useApp) { j(found) })
         val id = agent.start("x", TurnOrigin.OWNER); advanceUntilIdle()
         store.load(id)!!.items shouldBe Items(listOf("i2", "i1"), "i1", "Start with the jacket")
+        // The model reads the order on screen, so "the last one" is the jacket (Codex re-check).
+        store.turns(id).toString().contains("shown_itemIds") shouldBe true
     }
     @Test fun unknownItemIdIsRejectedLikePlaces() = runTest {
         val bad = call("show_items", j("""{"itemIds":["zzz"]}"""))

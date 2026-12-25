@@ -372,4 +372,16 @@ class ItemPhotoTest {
         (t.list() == r.children[0].bounds.list()) shouldBe false
         p.list() shouldBe b(60, 520, 360, 780).list()
     }
+
+    /** A tappable article card: headline and byline in a text group, the lead image right under them (Codex P2): still its photo. */
+    @Test fun leadImageUnderAGroupedHeadlineInATappableCard() {
+        val card = n(b(20, 400, 1060, 1300), clickable = true, kids = arrayOf(
+            n(b(40, 420, 1040, 560), kids = arrayOf(n(b(40, 420, 1000, 500), "A headline"), n(b(40, 510, 400, 560), "By a writer"))),
+            n(b(40, 580, 1040, 1160)),
+            n(b(40, 1180, 1040, 1280), "Two lines of summary"),
+        ))
+        val (t, p) = photoOf(root(n(b(0, 300, w, 2100), kids = arrayOf(card))), b(40, 420, 1000, 500), w, h)!!
+        t.list() shouldBe card.bounds.list()
+        p.list() shouldBe b(40, 580, 1040, 1160).list()
+    }
 }

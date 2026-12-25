@@ -152,11 +152,13 @@ private fun look(root: UiNode, at: IntArray, w: Int, h: Int): Triple<IntArray, I
     // An empty box holding the thing's words is its touch layer, not a picture; covered = the words themselves lie on it, not the box
     // around them, so a cover beside the title with lines under both is uncovered (an episode list, phone 24 Dec; Codex).
     val words = all(tile).filter { it.words().isNotEmpty() }
-    // A promoted row's picture sits beside the title or above it: an unlabelled button under the text is not its photo, even
-    // when the real cover is scrolled half away (Codex P2).
-    val near = if (tile === walked) null else wordsRect(walked) ?: at
-    val photo = all(tile).filter { p -> p !== tile && p.pictureLike(w) && !p.bounds.holds(title) && (overlay || words.sumOf { it.bounds.overlap(p.bounds) } * 10 <= p.bounds.area()) &&
-        (near == null || yOver(p.bounds, near) || (xOver(p.bounds, near) && p.bounds[3] <= near[1])) }
+    // A promoted row's picture sits beside the title's text group, above it, or below it with no other words in between: an unlabelled
+    // button under the description is not its photo, even when the real cover is scrolled half away; an article's lead image right under
+    // headline and byline is (Codex P2, twice).
+    val near = if (tile === walked) null else wordsRect(path.getOrNull(path.indexOf(tile) + 1) ?: walked) ?: at
+    fun lined(p: IntArray) = near == null || yOver(p, near) || xOver(p, near) &&
+        (p[3] <= near[1] || p[1] >= near[3] && words.none { x -> x.bounds[1] >= near[3] && x.bounds[3] <= p[1] && xOver(x.bounds, p) })
+    val photo = all(tile).filter { p -> p !== tile && p.pictureLike(w) && !p.bounds.holds(title) && (overlay || words.sumOf { it.bounds.overlap(p.bounds) } * 10 <= p.bounds.area()) && lined(p.bounds) }
         .maxByOrNull { it.bounds.area() }?.bounds
     if (photo != null) return Triple(t, photo, cut(root, photo, w, h, clip, t))
     // A tile whose parts are several clickable blocks (title, rating, price, basket) reads as many things above. Then it is the smallest

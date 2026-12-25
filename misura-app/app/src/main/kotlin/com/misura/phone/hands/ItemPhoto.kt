@@ -152,12 +152,15 @@ private fun look(root: UiNode, at: IntArray, w: Int, h: Int): Triple<IntArray, I
     // An empty box holding the thing's words is its touch layer, not a picture; covered = the words themselves lie on it, not the box
     // around them, so a cover beside the title with lines under both is uncovered (an episode list, phone 24 Dec; Codex).
     val words = all(tile).filter { it.words().isNotEmpty() }
-    // In a promoted row the row takes the tap: a box tappable on its own, or inside one, is a control (an unlabelled play button as big as
-    // a small cover), never the row's picture, even when the real cover is scrolled half away (Codex P2, three layouts).
-    val controls = if (tile === walked) emptyList() else all(tile).filter { it !== tile && it.clickable }.flatMap(::all)
-    val photo = all(tile).filter { p -> p !== tile && p.pictureLike(w) && !p.bounds.holds(title) && (overlay || words.sumOf { it.bounds.overlap(p.bounds) } * 10 <= p.bounds.area()) && controls.none { it === p } }
+    // In a promoted row a picture is at least [min] on its short side: an icon button (127 px) or a toolbar of them is not one, even when the
+    // real cover is scrolled half away; and the row is the answer even with no picture, so the climb below never brings a button back
+    // (Codex P2, six layouts; Astra). ponytail: a genuine thumbnail under 15% of the screen width in such a row gets no photo; accepted.
+    val promoted = tile !== walked
+    val photo = all(tile).filter { p -> p !== tile && p.pictureLike(w) && !p.bounds.holds(title) && (overlay || words.sumOf { it.bounds.overlap(p.bounds) } * 10 <= p.bounds.area()) &&
+        (!promoted || minOf(p.bounds[2] - p.bounds[0], p.bounds[3] - p.bounds[1]) >= min) }
         .maxByOrNull { it.bounds.area() }?.bounds
     if (photo != null) return Triple(t, photo, cut(root, photo, w, h, clip, t))
+    if (promoted) return Triple(t, null, false)
     // A tile whose parts are several clickable blocks (title, rating, price, basket) reads as many things above. Then it is the smallest
     // ancestor that holds exactly one picture: the next one up holds the neighbours' pictures too (checked against a real shopping list).
     for (a in path.asReversed().dropWhile { it !== tile }.drop(1)) {

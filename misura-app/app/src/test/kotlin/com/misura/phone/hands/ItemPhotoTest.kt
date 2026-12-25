@@ -393,4 +393,19 @@ class ItemPhotoTest {
         t.list() shouldBe card.bounds.list()
         p.list() shouldBe b(40, 580, 1040, 1160).list()
     }
+
+    /** Codex's last two (re-check 3): a toolbar of directly clickable buttons is no cover, and a thumbnail that opens a gallery still is. */
+    @Test fun toolbarIsNoCoverAndATappableThumbnailStillIs() {
+        val toolbarRow = n(b(11, 500, 1069, 1052), clickable = true, kids = arrayOf(
+            n(b(43, 521, 342, 689)),
+            n(b(374, 550, 1037, 660), kids = arrayOf(n(b(374, 550, 826, 608), "First episode"), n(b(374, 613, 644, 660), "Show name"))),
+            n(b(43, 904, 1037, 1031), kids = arrayOf(n(b(403, 904, 530, 1031), clickable = true), n(b(911, 904, 1037, 1030), clickable = true))),
+        ))
+        photoOf(root(n(b(0, 300, w, 2100), kids = arrayOf(toolbarRow))), b(374, 550, 826, 608), w, h)!!.second.list() shouldBe b(43, 521, 342, 689).list()
+        val shopRow = n(b(11, 500, 1069, 820), clickable = true, kids = arrayOf(
+            n(b(30, 520, 288, 800), clickable = true),
+            n(b(320, 540, 1037, 700), kids = arrayOf(n(b(320, 540, 900, 600), "Blue jacket"), n(b(320, 620, 500, 680), "12,99 €"))),
+        ))
+        photoOf(root(n(b(0, 300, w, 2100), kids = arrayOf(shopRow))), b(320, 540, 900, 600), w, h)!!.second.list() shouldBe b(30, 520, 288, 800).list()
+    }
 }

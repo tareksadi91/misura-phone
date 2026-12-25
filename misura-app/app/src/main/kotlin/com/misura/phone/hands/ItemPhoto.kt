@@ -220,8 +220,13 @@ fun nudgeFor(root: UiNode, at: IntArray, w: Int, h: Int): Nudge? {
     val clip = clipOf(pathTo(root, at))?.takeIf { it[3] - it[1] >= h / 4 }
     var top = maxOf(h * 8 / 100, clip?.get(1) ?: 0); var bottom = minOf(h - 2, clip?.get(3) ?: h)
     // Something floating on the photo (a player bar) is an edge too: the photo moves clear of it, away from the side it sits on.
-    coverOf(root, photo, tile)?.let { c -> if (c.centre()[1] > photo.centre()[1]) bottom = minOf(bottom, c[1]) else top = maxOf(top, c[3]) }
     val m = h * 2 / 100
+    // A bar that reaches the bottom (or top) edge sits there, whatever the centres say: a cover running off the screen pulls its centre
+    // below a bottom tab bar that lies on it (phone 25 Dec: read as above it, no nudge).
+    coverOf(root, photo, tile)?.let { c ->
+        val below = when { c[3] >= bottom - m && c[1] > top + m -> true; c[1] <= top + m && c[3] < bottom - m -> false; else -> c.centre()[1] > photo.centre()[1] }
+        if (below) bottom = minOf(bottom, c[1]) else top = maxOf(top, c[3])
+    }
     fun need(a: Int, b: Int) = when { a < top + m -> top + m - a; b > bottom - m -> bottom - m - b; else -> 0 }
     val both = need(minOf(tile[1], photo[1]), maxOf(tile[3], photo[3]))
     val fits = maxOf(tile[3], photo[3]) - minOf(tile[1], photo[1]) <= bottom - top - 2 * m
@@ -232,6 +237,14 @@ fun nudgeFor(root: UiNode, at: IntArray, w: Int, h: Int): Nudge? {
     val y1 = (top + bottom) / 2 - d / 2
     val x = clip?.let { (maxOf(0, it[0]) + minOf(w, it[2])) / 2 } ?: (w / 2)
     return Nudge(d, y1, y1 + d, x)
+}
+
+/** Bounds only (never words), for the log when [nudgeFor] finds no move: what it measured. */
+fun nudgeGeometry(root: UiNode, at: IntArray, w: Int, h: Int): String {
+    val (tile, photo, cut) = look(root, at, w, h) ?: return "no_look"
+    fun b(a: IntArray?) = a?.joinToString(",") ?: "-"
+    val clip = clipOf(pathTo(root, at))
+    return "screen=$w,$h tile=${b(tile)} photo=${b(photo)} cut=$cut clip=${b(clip)} cover=${b(photo?.let { coverOf(root, it, tile) })}"
 }
 
 /** True when the thing has a photo but the screen cuts it off: the model is told to scroll it fully into view. */

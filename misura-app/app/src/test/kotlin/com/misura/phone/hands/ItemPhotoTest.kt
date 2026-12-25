@@ -183,6 +183,25 @@ class ItemPhotoTest {
         (1986 + nudge.dy <= 1900 - h * 2 / 100) shouldBe true
     }
 
+    /**
+     * Phone, 25 Dec (bounds from the log): the last episode's cover runs off the screen's bottom, and the app's bottom tab bar lies on it,
+     * reaching higher than the cover's top. Compared by centres (the cover's off-screen part pulls its centre down) the bar read as above
+     * the cover, the band went negative and no nudge came: the model scrolled itself and recorded an old one again (3 of 4 runs).
+     * A bar that reaches the screen's or list's bottom edge sits at the bottom.
+     */
+    @Test fun aBottomBarOverACoverRunningOffTheScreenStillMovesItUp() {
+        val row = n(b(42, 2311, 1038, h), clickable = true, kids = arrayOf(
+            n(b(42, 2311, 168, 2437)), n(b(201, 2320, 1020, 2370), "Episode three"),
+        ))
+        val list = n(b(0, 147, w, h), cls = "androidx.recyclerview.widget.RecyclerView", kids = arrayOf(row))
+        val tab = n(b(0, 2272, 270, h), "Home", clickable = true)
+        val r = root(list, tab)
+        val at = b(201, 2320, 1020, 2370)
+        photoCutOff(r, at, w, h) shouldBe true
+        val nudge = nudgeFor(r, at, w, h)!!
+        (2437 + nudge.dy <= 2272 - h * 2 / 100) shouldBe true
+    }
+
     @Test fun twoThingsWithNothingToTellThemApartHaveNoTile() {
         photoOf(root(n(b(0, 400, w, 700), kids = arrayOf(n(b(0, 400, w, 500), "a", true), n(b(0, 500, w, 600), "b", true)))), b(0, 400, w, 500), w, h)!!.first.list() shouldBe b(0, 400, w, 500).list()
         photoOf(root(), b(5000, 0, 5001, 1), w, h) shouldBe null

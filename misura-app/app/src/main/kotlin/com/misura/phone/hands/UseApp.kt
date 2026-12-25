@@ -713,7 +713,7 @@ class UseApp(
                 val args = buildJsonObject { c.args.forEach { (k, v) -> put(k, v) }; put("i", e.index) }
                 val r = recordItem(ToolCall(c.id, c.name, args), root, seen, priceless = false) { _, _ -> }
                 if (r != CUT_OFF || tries == 2) return done(r, tries)
-                val nudge = nudgeFor(root, e.bounds, W, H) ?: return done(CUT_OFF, tries, "no_nudge")
+                val nudge = nudgeFor(root, e.bounds, W, H) ?: return done(CUT_OFF, tries, "no_nudge " + nudgeGeometry(root, e.bounds, W, H))
                 if (late() || synchronized(lock) { heard.size > shown }) return done(CUT_OFF, tries, "late_or_heard")
                 HiddenInput.swipe(s, nudge.x, nudge.y1, nudge.x, nudge.y2); px += kotlin.math.abs(nudge.dy)
                 delay(SETTLE_MS)

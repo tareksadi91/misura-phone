@@ -225,4 +225,15 @@ class MediaOpenedRouteTest {
         assertEquals(0, backs); assertEquals(0, pauses)
         assertFalse(logs.toString(), logs.any { "media-opened" in it })
     }
+
+    /** Codex: in a send, a silent video still takes audio focus and can end the live voice, so a new player counts without audio. */
+    @Test fun aSendStillBacksOutOfASilentPlayer() = runBlocking {
+        music = false
+        val brain = Script(call("tap", "i" to clip), call("tap", "i" to clip), call("type", "i" to fieldAt, "text" to "running late"), call("tap", "i" to send, "to" to title))
+        val h = hand(brain)
+        h.run(goal("send exactly \"running late\" to FriendB"))
+        h.releaseParked()
+        assertEquals(1, backs)
+        assertTrue(logs.toString(), logs.any { "media-opened back=1" in it })
+    }
 }

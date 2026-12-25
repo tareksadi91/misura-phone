@@ -357,6 +357,15 @@ class ItemPhotoTest {
         val clipped = row(500, "First episode", coverTop = 589)
         val p2 = photoOf(root(n(b(0, 300, w, 2100), kids = arrayOf(clipped))), b(374, 550, 826, 608), w, h)!!.second
         (p2.list() in listOf(b(530, 904, 657, 1031).list(), b(911, 904, 1037, 1030).list())) shouldBe false
+        // Title, show name and description in one box (Codex re-check): same answer.
+        val buttons = n(b(43, 904, 1037, 1031), kids = arrayOf(n(b(530, 904, 657, 1031), kids = arrayOf(n(b(530, 904, 657, 1031), clickable = true, kids = arrayOf(n(b(562, 936, 625, 999), desc = "Download"), n(b(530, 904, 657, 1031)))))), n(b(911, 904, 1037, 1030), clickable = true)))
+        val grouped = n(b(11, 500, 1069, 1052), clickable = true, kids = arrayOf(
+            n(b(43, 589, 342, 689)),
+            n(b(43, 550, 1037, 883), kids = arrayOf(n(b(374, 550, 826, 608), "First episode"), n(b(374, 613, 644, 660), "Show name"), n(b(43, 710, 1037, 883), "What the episode is about"))),
+            buttons,
+        ))
+        val p3 = photoOf(root(n(b(0, 300, w, 2100), kids = arrayOf(grouped))), b(374, 550, 826, 608), w, h)!!.second
+        (p3.list() in listOf(b(530, 904, 657, 1031).list(), b(911, 904, 1037, 1030).list())) shouldBe false
     }
 
     /** The other side (Astra): a plain card beside clickable neighbours, all in a clickable outer wrapper. The neighbours stop the climb, so the wrapper and their pictures stay out. */

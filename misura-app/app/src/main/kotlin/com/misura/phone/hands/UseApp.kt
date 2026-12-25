@@ -699,22 +699,25 @@ class UseApp(
             val price = c.args.str("price"); val detail = c.args.str("detail")?.take(80)
             if (things.any { it.title == title && it.price == price && it.detail == detail }) return "already recorded: $title"
             var root = first; var px = 0; val t0 = System.nanoTime()
-            fun done(r: String, tries: Int): String { log("use_app $pkg: scroll repair attempts=$tries px=$px ms=${ms(t0)} recorded=${things.size}/${count ?: 0}"); return r }
+            fun done(r: String, tries: Int, why: String = ""): String { log("use_app $pkg: scroll repair attempts=$tries px=$px ms=${ms(t0)}${if (why.isEmpty()) "" else " why=$why"} recorded=${things.size}/${count ?: 0}"); return r }
             for (tries in 0..2) {
                 val seen = flatten(root, W, H)
                 fun norm(x: String) = x.lowercase().trim().replace(Regex("\\s+"), " ")
                 // Same rule recording uses (onTile): the model may name a long title by its first words; several tiles = left to the model below.
-                val hits = seen.filter { e -> e.words.split(" / ").any { norm(it).contains(norm(title)) } && photoOf(root, e.bounds, W, H) != null }
+                // Only a thing with a picture (whole or cut) is the one being repaired: a "Play <title>" button inside the row has none (Codex).
+                val hits = seen.filter { e -> e.words.split(" / ").any { norm(it).contains(norm(title)) } && hasPicture(root, e.bounds, W, H) }
                 // ponytail: the match is unique on the current screen only. A second listing with the same title and price scrolling in while the
                 // first scrolls out would lend its photo (same facts, wrong twin's picture). Upgrade: require the tile to have moved by about the swipe distance.
-                val tiles = hits.mapNotNull { photoOf(root, it.bounds, W, H)?.first?.toList() }.distinct()
-                if (tiles.size != 1) return done(CUT_OFF, tries)
-                val e = hits.first()
+                // Tiles that hold one another are one thing: a row's buttons name its title too ("More options for <title>") and resolve
+                // to the whole row around the title's tile (phone 25 Dec). Two rows side by side stay two: the repair leaves them to the model.
+                val tile = oneThing(hits.mapNotNull { photoOf(root, it.bounds, W, H)?.first })
+                    ?: return done(CUT_OFF, tries, "tiles_hits${hits.size}")
+                val e = hits.first { photoOf(root, it.bounds, W, H)?.first?.contentEquals(tile) == true }
                 val args = buildJsonObject { c.args.forEach { (k, v) -> put(k, v) }; put("i", e.index) }
                 val r = recordItem(ToolCall(c.id, c.name, args), root, seen, priceless = false) { _, _ -> }
                 if (r != CUT_OFF || tries == 2) return done(r, tries)
-                val nudge = nudgeFor(root, e.bounds, W, H) ?: return done(CUT_OFF, tries)
-                if (late() || synchronized(lock) { heard.size > shown }) return done(CUT_OFF, tries)
+                val nudge = nudgeFor(root, e.bounds, W, H) ?: return done(CUT_OFF, tries, "no_nudge " + nudgeGeometry(root, e.bounds, W, H))
+                if (late() || synchronized(lock) { heard.size > shown }) return done(CUT_OFF, tries, "late_or_heard")
                 HiddenInput.swipe(s, nudge.x, nudge.y1, nudge.x, nudge.y2); px += kotlin.math.abs(nudge.dy)
                 delay(SETTLE_MS)
                 root = ScreenReader.read(s) ?: return done(CUT_OFF, tries + 1)

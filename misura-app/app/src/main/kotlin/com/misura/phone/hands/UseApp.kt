@@ -83,6 +83,13 @@ private fun searchy(x: String) = x.substringAfter(":id/").split(Regex("[^\\p{L}]
 fun buttonWord(label: String): String = cardLabel(label).trim().let { w -> if (w.length <= BUTTON_MAX) w else deleteWord(w)?.replaceFirstChar { it.uppercase() } ?: "Go ahead" }
 private const val BUTTON_MAX = 20
 
+/** Words for a step line, at most [max] characters: cut after the last whole word and marked "…", never mid-word (owner, 25 Dec: step lines looked broken). */
+fun clipWords(x: String, max: Int): String {
+    if (x.length <= max) return x
+    val cut = x.take(max - 1)
+    val end = cut.lastIndexOf(' ').takeIf { it > max / 2 } ?: cut.length
+    return cut.take(end).trimEnd(' ', ',', ';', ':', '.', '-', '(') + "…"
+}
 fun cardWords(label: String): String = cardLabel(label).let { l -> l.take(30).takeIf { commitWord(it) != null } ?: commitWord(l)?.replaceFirstChar { it.uppercase() } ?: l.take(30) }
 
 /** Text and hidden label that differ only in case ("DELETE / Delete", a tester's Clock card, Nov 2026) read once: the one not all in capitals. */
@@ -295,7 +302,7 @@ class UseApp(
     private fun name(pkg: String?) = apps.firstOrNull { it.second == pkg }?.first ?: pkg?.substringAfterLast('.') ?: "an app"
     // A message sent through the app: the step names who it is for; the card under it carries the words (no line said twice).
     override fun label(args: JsonObject) = args.str("goal").orEmpty().let { g ->
-        "${name(args.str("app"))}: " + (SEND_GOAL.find(g)?.let { "message to ${it.groupValues[1].take(40)}" } ?: g.take(60))
+        "${name(args.str("app"))}: " + (SEND_GOAL.find(g)?.let { "message to ${clipWords(it.groupValues[1], 40)}" } ?: clipWords(g, 60))
     }
     /** Null: the done step keeps its label; the outcome itself is Misura's answer, so it isn't said twice. */
     override fun summary(result: JsonObject): String? = null
@@ -734,7 +741,7 @@ class UseApp(
             // Whatever is fully visible goes first; the cut-off ones then scroll into view one by one, each against a fresh read.
             mine.forEach { k ->
                 val ic = calls[k]
-                note("$app: saving ${ic.args.str("title").orEmpty().take(30)}")
+                note("$app: saving ${clipWords(ic.args.str("title").orEmpty(), 30)}")
                 val ta = System.nanoTime(); val parts = StringBuilder(); val before = things.size
                 results[k] = recordItem(ic, root, seen) { what, from -> parts.append(" $what=${ms(from)}ms") }
                 grew(k, before)
@@ -1216,13 +1223,13 @@ class UseApp(
 
     /** What the step line says for [c] right now, in plain words ([e] = its element); null for done/fail (the step closes). */
     private fun stepLine(c: ToolCall, e: Seen?): String? = when (c.name) {
-        "tap" -> e?.let { "tap “${it.words.take(30).ifEmpty { "a button" }}”" }
-        "type" -> "type “${c.args.str("text").orEmpty().take(30)}”"
+        "tap" -> e?.let { "tap “${clipWords(it.words, 30).ifEmpty { "a button" }}”" }
+        "type" -> "type “${clipWords(c.args.str("text").orEmpty(), 30)}”"
         "key" -> c.args.str("name")
         "scroll" -> "scroll ${c.args.str("direction") ?: "down"}"
         "wait" -> "waiting for the screen"
         "note" -> "noting what it found"
-        "item" -> "saving ${c.args.str("title").orEmpty().take(30)}"
+        "item" -> "saving ${clipWords(c.args.str("title").orEmpty(), 30)}"
         else -> null
     }
 

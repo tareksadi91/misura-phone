@@ -239,6 +239,12 @@ fun nudgeFor(root: UiNode, at: IntArray, w: Int, h: Int): Nudge? {
     return Nudge(d, y1, y1 + d, x)
 }
 
+/** The innermost of [tiles] when they all hold one another (one thing seen through its parts), else null (none, or two things). */
+fun oneThing(tiles: List<IntArray>): IntArray? {
+    val inner = tiles.minByOrNull { it.area() } ?: return null
+    return inner.takeIf { tiles.all { t -> t.holds(inner) } }
+}
+
 /** Bounds only (never words), for the log when [nudgeFor] finds no move: what it measured. */
 fun nudgeGeometry(root: UiNode, at: IntArray, w: Int, h: Int): String {
     val (tile, photo, cut) = look(root, at, w, h) ?: return "no_look"

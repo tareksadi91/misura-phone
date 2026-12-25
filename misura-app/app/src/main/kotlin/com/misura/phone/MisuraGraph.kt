@@ -160,6 +160,7 @@ object MisuraGraph {
             mediaPlayers = { app.getSystemService(android.media.AudioManager::class.java)?.activePlaybackConfigurations
                 ?.count { it.audioAttributes.usage == android.media.AudioAttributes.USAGE_MEDIA } ?: 0 },
             appPlaying = { pkg -> mediaSessions().firstOrNull { it.pkg == pkg && it.playing }?.let { it.title.orEmpty() } },
+            musicActive = { app.getSystemService(android.media.AudioManager::class.java)?.isMusicActive ?: true },
             pauseApp = { pkg -> mediaSessions().filter { it.pkg == pkg && it.playing }.forEach { it.pause() } })
         parkedApp = useApp::beforeHiddenOpen; bringParked = useApp::bringParked
         hands += com.misura.phone.hands.AppSendHand(useApp, app.getSharedPreferences("app_send_evidence", Context.MODE_PRIVATE))

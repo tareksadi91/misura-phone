@@ -287,6 +287,8 @@ class UseApp(
     /** What this app's own media player is playing now (its media session's title, "" untitled), null when nothing; a tap can start or
      *  swap it without a new player (a queue swap). */
     private val appPlaying: (String) -> String? = { null },
+    /** Media audio is playing on the phone right now (AudioManager.isMusicActive). */
+    private val musicActive: () -> Boolean = { true },
     /** Pause this app's own media player. */
     private val pauseApp: (String) -> Unit = {},
 ) : Tool {
@@ -799,7 +801,9 @@ class UseApp(
             mediaAt = null
             // This app's player started, or swapped to something else while already playing (Codex).
             val appStarted = appNow()?.let { it != appWas } == true
-            if (mediaNow() <= was && !appStarted) return false
+            // One more player counts only while media audio plays: an app makes short-lived players (a sound, a preview) that stay listed,
+            // idle, after they stop (owner, phone 25 Dec: a tab tap read as "started playing", back and refusals, ~10 steps).
+            if ((mediaNow() <= was || !runCatching { musicActive() }.getOrDefault(true)) && !appStarted) return false
             // Only while the asked count stands: once the user has said anything ("actually, play it") the model decides (Codex).
             val finding = counting()
             if (!sends && !finding) { log("use_app $pkg: media-opened back=0"); if (did.isNotEmpty()) did[did.lastIndex] += MEDIA_TOLD; stopSteps("that tap started media playing"); return false }

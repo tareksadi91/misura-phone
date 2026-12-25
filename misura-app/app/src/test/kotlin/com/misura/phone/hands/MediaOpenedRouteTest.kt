@@ -101,8 +101,9 @@ class MediaOpenedRouteTest {
     @Volatile private var appPlaying: String? = null
     @Volatile private var pauses = 0
     @Volatile private var canPause = true
+    @Volatile private var music = true
     private fun hand(brain: Brain, media: () -> Int = { players }) = UseApp(Screen(), brain, maxActions = 8, ceiling = 8, budgetMs = 60_000, log = { synchronized(logs) { logs += it } }, scope = scope,
-        mediaPlayers = media, appPlaying = { appPlaying }, pauseApp = { check(canPause); pauses++; appPlaying = null }).also { it.prepareSend = { "task-1" } }
+        mediaPlayers = media, appPlaying = { appPlaying }, musicActive = { music }, pauseApp = { check(canPause); pauses++; appPlaying = null }).also { it.prepareSend = { "task-1" } }
     private fun goal(g: String) = buildJsonObject { put("app", "com.chat"); put("goal", g) }
 
     @Before fun setUp() {
@@ -208,5 +209,20 @@ class MediaOpenedRouteTest {
         h.releaseParked()
         assertEquals(0, pauses); assertEquals(1, backs)
         assertTrue(brain.prompts[1], brain.prompts[1].contains("pressed back") && !brain.prompts[1].contains("paused it"))
+    }
+
+    /**
+     * Owner, phone 25 Dec: a tab tap made the app create a short-lived player (a sound, a preview) that stays listed, idle. One more player
+     * with no media audio playing is not "started playing": no back, no refusal, and the same tap can be made again.
+     */
+    @Test fun anIdlePlayerIsNotMediaOpened() = runBlocking {
+        music = false
+        val brain = Script(call("tap", "i" to clip), call("tap", "i" to clip), call("done", "result" to "Found one"))
+        val h = hand(brain)
+        h.run(buildJsonObject { put("app", "com.chat"); put("goal", "find an episode"); put("count", 1) })
+        h.releaseParked()
+        assertEquals("both taps made: ${brain.prompts}", 2, taps)
+        assertEquals(0, backs); assertEquals(0, pauses)
+        assertFalse(logs.toString(), logs.any { "media-opened" in it })
     }
 }

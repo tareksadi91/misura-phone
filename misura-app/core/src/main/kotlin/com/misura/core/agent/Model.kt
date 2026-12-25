@@ -146,6 +146,14 @@ interface Tool {
     val ownerRequest: Boolean get() = false
     /** Object of [ownerAction] in the isolated owner-request check; code-owned, never outside text. */
     val ownerSubject: String get() = "a note"
+    /** With [ownerRequest]: what the model hears when the owner did not ask for it in their own words. */
+    val ownerRefusal: String get() = OWNER_REFUSAL
+    /**
+     * With [ownerRequest]: how the turn's answer starts when a change the owner asked for did not happen ("Not saved: …"), whatever the model
+     * says. Only for a tool whose failure settles the outcome (notes, a discard: nothing else does the same thing). Null (default): the
+     * failure is a result the model reads, since another route (the hand in the app) may still do it (phone, 22 Dec; Astra).
+     */
+    val notDone: String? get() = null
     /** With [ownerRequest]: what the owner must have asked for in this call ("add", "edit", "delete"); null = this call needs no ask (a read). */
     fun ownerAction(args: JsonObject): String? = null
     /**

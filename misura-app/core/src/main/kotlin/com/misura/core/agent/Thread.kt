@@ -40,7 +40,9 @@ fun thread(turns: List<Turn>): List<Exchange> {
                             .takeIf { a -> a.citations.isNotEmpty() && a.citations.all { it.validFor(a.line) } }
                     } catch (_: IllegalArgumentException) { null } else null
                     val shown = ((result["response"] as? JsonObject)?.get(SHOWN) as? JsonPrimitive)?.content
-                    if (shown != null) say(shown) else if (cited != null) say(cited.line, cited) else if (display == null) say(((call["args"] as? JsonObject)?.get("line") as? JsonPrimitive)?.content)
+                    // A Not saved line in front of a verified lookup: the sources stay, moved with the words.
+                    val front = if (shown != null && cited != null && shown.endsWith("\n\n" + cited.line)) shown.removeSuffix("\n\n" + cited.line) else null
+                    if (front != null) say(shown, cited!!.after(front)) else if (shown != null) say(shown) else if (cited != null) say(cited.line, cited) else if (display == null) say(((call["args"] as? JsonObject)?.get("line") as? JsonPrimitive)?.content)
                 }
             }
             if (texts.isEmpty() || SENT_NOTE in texts) continue // tool results, or the app's own "sent" word

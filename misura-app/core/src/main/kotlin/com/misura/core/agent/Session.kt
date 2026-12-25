@@ -27,12 +27,17 @@ data class Step(
     val turn: Int? = null)
 
 /** The item cards on screen (things a tool found in an app): ids into the session's tool results, in the model's order. A session shows places or items, never both. */
-@Serializable data class Items(val itemIds: List<String>, val pick: String? = null)
+@Serializable data class Items(val itemIds: List<String>, val pick: String? = null,
+    /** What show_items said about them, like [Places.line]: while it is still what Misura says, the voice names every card (22 Dec). */
+    val line: String? = null)
 
 /** What Misura says: plain screen text, or a card when you have something to do. */
 @Serializable
 sealed interface Say {
-    @Serializable @SerialName("answer") data class Answer(val line: String, val citations: List<Citation> = emptyList(), val provider: String? = null) : Say
+    @Serializable @SerialName("answer") data class Answer(val line: String, val citations: List<Citation> = emptyList(), val provider: String? = null) : Say {
+        /** [first] in front of this answer, its sources moved with the words (a Not saved line beside a verified lookup, 25 Dec). */
+        fun after(first: String): Answer { val add = "$first\n\n"; return copy(line = add + line, citations = citations.map { c -> c.copy(start = c.start?.plus(add.length), end = c.end?.plus(add.length)) }) }
+    }
     @Serializable @SerialName("question") data class Question(val line: String, val choices: List<String> = emptyList(),
         /** Set when a tool's own code asked (a tap that commits, stopped for your OK): the tool's id for this question; first choice = go ahead. Never set from the model's `ask`. */
         val gate: String? = null,

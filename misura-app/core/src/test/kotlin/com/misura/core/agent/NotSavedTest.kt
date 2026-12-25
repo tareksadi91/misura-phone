@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.encodeToJsonElement
 import org.junit.jupiter.api.Test
 
 /** Codex P1 (Task 5): after a change the owner asked for did not happen, the turn's answer says so; the model's "Noted" is never shown or spoken. */
@@ -15,6 +16,7 @@ class NotSavedTest {
     private class Keeper(var fails: List<Boolean>) : Tool {
         override val spec = ToolSpec("keep", "test", JsonObject(emptyMap()))
         override val ownerRequest = true
+        override val notDone = "Not saved: "
         override fun ownerAction(args: JsonObject) = (args["action"] as? JsonPrimitive)?.content?.takeIf { it != "find" }
         override suspend fun run(args: JsonObject): JsonObject {
             if (ownerAction(args) == null) return buildJsonObject { put("error", "nothing found") }
@@ -101,6 +103,25 @@ class NotSavedTest {
         store.load(id)!!.say shouldBe Say.Answer("Not saved: $NOT_SAVED_AFTER_OUTSIDE")
         thread(store.turns(id)).single().answer shouldBe "Not saved: $NOT_SAVED_AFTER_OUTSIDE"
     }
+    /** Owner, 25 Dec: a verified lookup answer shows Not saved in front of it, its words and sources kept (was: the lookup hid Not saved). */
+    @Test fun aLookupAnswerKeepsItsSourcesWithNotSavedInFront() = runTest {
+        val store = InMemorySessionStore(); val m = Memo()
+        val exact = Say.Answer("Opens in May.", listOf(Citation("Museum", "https://example.org/museum", 0, 5)), "OpenAI")
+        val lookupId = java.util.UUID.randomUUID().toString()
+        val lookUp = FakeTool(ToolSpec("look_up", "Search", schema())) { buildJsonObject {
+            put("status", "complete"); put("lookup_id", lookupId); put("provider", exact.provider)
+            put("answer", exact.line); put("citations", kotlinx.serialization.json.Json.encodeToJsonElement(exact.citations))
+        } }
+        val answer = call("answer", buildJsonObject { put("line", "I'll remember that, it opens in May."); put("lookup_id", lookupId) })
+        val agent = Agent(store, ScriptedBrain(call("look_up"), memo, yes, answer), listOf(lookUp, m), { 0 }, this)
+        val id = agent.start("look up when the museum reopens and remember I want to go", TurnOrigin.OWNER); advanceUntilIdle()
+        m.saved shouldBe 0
+        val want = exact.after("Not saved: $NOT_SAVED_AFTER_OUTSIDE")
+        store.load(id)!!.say shouldBe want
+        want.citations.all { it.validFor(want.line) } shouldBe true
+        want.line.substring(want.citations[0].start!!, want.citations[0].end!!) shouldBe "Opens"
+        thread(store.turns(id)).single().citedAnswer shouldBe want
+    }
     @Test fun aMemoryMisuraPickedUpItselfRefusedAfterOutsideTextStaysSilent() = runTest {
         val store = InMemorySessionStore(); val m = Memo()
         // "I'm vegetarian, find dinner" kind: no save asked for, the refusal stays quiet and the real answer stands (Astra).
@@ -108,5 +129,39 @@ class NotSavedTest {
         val id = agent.start("when does it open", TurnOrigin.OWNER); advanceUntilIdle()
         m.saved shouldBe 0
         store.load(id)!!.say shouldBe Say.Answer("It opens at nine.")
+    }
+    /** An owner-request tool that is one route among others (playback): its failure doesn't settle the outcome ([Tool.notDone] null). */
+    private class Player : Tool {
+        override val spec = ToolSpec("player", "test", JsonObject(emptyMap()))
+        override val ownerRequest = true
+        override fun ownerAction(args: JsonObject) = "play something"
+        override suspend fun run(args: JsonObject) = buildJsonObject { put("error", "Nothing matches \"Weekly\".") }
+        override fun label(args: JsonObject) = "Playing"
+        override fun summary(result: JsonObject): String? = null
+    }
+    /** Another route to the same thing (the hand in the app), which works. */
+    private class Hand : Tool {
+        override val spec = ToolSpec("hand", "test", JsonObject(emptyMap()))
+        override val acts = true
+        override suspend fun run(args: JsonObject) = buildJsonObject { put("result", "Weekly started playing.") }
+        override fun label(args: JsonObject) = "In the app"
+        override fun summary(result: JsonObject): String? = null
+    }
+    private val playIt = call("player", buildJsonObject { put("action", "play") })
+    private val handIt = call("hand", buildJsonObject { put("goal", "play Weekly") })
+
+    /** Phone, 22 Dec (Discover Weekly): Spotify's API found no match, the hand then played it, and "Not done: Nothing matches" replaced "Playing". */
+    @Test fun anotherRouteThatWorkedKeepsItsAnswer() = runTest {
+        val store = InMemorySessionStore()
+        val agent = Agent(store, ScriptedBrain(playIt, yes, handIt, call("answer", buildJsonObject { put("line", "Playing Weekly.") })), listOf(Player(), Hand()), { 0 }, this)
+        val id = agent.start("play my weekly", TurnOrigin.OWNER); advanceUntilIdle()
+        store.load(id)!!.say shouldBe Say.Answer("Playing Weekly.")
+        thread(store.turns(id)).single().answer shouldBe "Playing Weekly."
+    }
+    @Test fun anotherRouteThatWorkedKeepsItsTextAnswer() = runTest {
+        val store = InMemorySessionStore()
+        val agent = Agent(store, ScriptedBrain(playIt, yes, handIt, text("Playing Weekly.")), listOf(Player(), Hand()), { 0 }, this)
+        val id = agent.start("play my weekly", TurnOrigin.OWNER); advanceUntilIdle()
+        store.load(id)!!.say shouldBe Say.Answer("Playing Weekly.")
     }
 }

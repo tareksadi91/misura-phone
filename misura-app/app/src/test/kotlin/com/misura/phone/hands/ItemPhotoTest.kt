@@ -128,6 +128,61 @@ class ItemPhotoTest {
         p.list() shouldBe b(24, 320, 264, 540).list()
     }
 
+    /** An episode list (phone, 24 Dec): cover beside title and host, words and buttons under both, and an empty button laid over the
+     *  whole row (its touch layer). That layer is no second picture: the cards came out without covers. */
+    @Test fun anEmptyLayerOverTheWholeRowIsNoPicture() {
+        fun row(top: Int, name: String) = n(b(0, top, w, top + 633), kids = arrayOf(n(b(12, top, 1068, top + 630), clickable = true, kids = arrayOf(
+            n(b(48, top + 24, 389, top + 216)),
+            n(b(425, top + 24, 1032, top + 216), kids = arrayOf(n(b(425, top + 24, 1032, top + 156), name), n(b(425, top + 162, 800, top + 216), "A host"))),
+            n(b(48, top + 240, 1032, top + 438), kids = arrayOf(n(b(48, top + 240, 1032, top + 348), "What the episode is about"), n(b(214, top + 360, 335, top + 414), "1h 22m"))),
+            n(b(312, top + 462, 456, top + 606), clickable = true, desc = "More options, $name"),
+            n(b(12, top, 1068, top + 630), cls = "android.widget.Button"),
+        ))))
+        val r = root(n(b(0, 700, w, 2000), kids = arrayOf(row(714, "Episode one"), row(1347, "Episode two"))))
+        photoOf(r, b(425, 738, 1032, 870), w, h)!!.second.list() shouldBe b(48, 738, 389, 930).list()
+        // Pointed at the whole row: its words lie beside and under the cover, not on it.
+        photoOf(r, b(12, 714, 1068, 1344), w, h)!!.second.list() shouldBe b(48, 738, 389, 930).list()
+        // Short words cover little of the layer; it still never wins over the cover by size (Codex).
+        fun short(top: Int) = n(b(0, top, w, top + 633), kids = arrayOf(n(b(12, top, 1068, top + 630), clickable = true, kids = arrayOf(
+            n(b(48, top + 24, 389, top + 216)), n(b(425, top + 24, 560, top + 80), "Ep"), n(b(48, top + 360, 150, top + 414), "9m"),
+            n(b(12, top, 1068, top + 630), cls = "android.widget.Button")))))
+        val s = root(n(b(0, 700, w, 2000), kids = arrayOf(short(714), short(1347))))
+        photoOf(s, b(12, 714, 1068, 1344), w, h)!!.second.list() shouldBe b(48, 738, 389, 930).list()
+    }
+
+    /** A new-episodes feed (phone, 24 Dec): a 48 dp square cover (12% of the width) beside title and show. Still a picture; a labelled
+     *  button the same size is not. */
+    @Test fun aSmallSquareCoverIsAPicture() {
+        fun row(top: Int, name: String) = n(b(0, top, w, top + 560), clickable = true, kids = arrayOf(
+            n(b(42, top + 20, 168, top + 146)),
+            n(b(201, top + 20, 1020, top + 80), name), n(b(201, top + 90, 600, top + 130), "A show"),
+            n(b(42, top + 300, 320, top + 340), "Yesterday • 54min"),
+            n(b(410, top + 380, 536, top + 506), clickable = true, desc = "More options for $name"),
+        ))
+        val r = root(n(b(0, 400, w, 2000), kids = arrayOf(row(500, "Episode one"), row(1060, "Episode two"))))
+        photoOf(r, b(201, 520, 1020, 580), w, h)!!.second.list() shouldBe b(42, 520, 168, 646).list()
+    }
+
+    /**
+     * A player bar floats over the list's bottom and the list runs on under it (phone, 24 Dec: an episode got the playing song's art).
+     * A cover partly under something drawn after it, outside its own thing, is cut, so it is nudged into view, never cropped as is.
+     */
+    @Test fun aCoverUnderAFloatingBarIsCut() {
+        fun row(top: Int, name: String) = n(b(0, top, w, top + 400), clickable = true, kids = arrayOf(
+            n(b(42, top + 20, 168, top + 146)),
+            n(b(201, top + 20, 1020, top + 80), name), n(b(201, top + 90, 600, top + 130), "A show"),
+        ))
+        val list = n(b(0, 200, w, 2300), cls = "androidx.recyclerview.widget.RecyclerView", kids = arrayOf(row(500, "Episode one"), row(1840, "Episode two")))
+        val bar = n(b(20, 1900, 1060, 2080), clickable = true, kids = arrayOf(n(b(40, 1910, 170, 2060)), n(b(200, 1930, 800, 1980), "A song")))
+        val r = root(list, bar)
+        photoOf(r, b(201, 520, 1020, 580), w, h)!!.second.list() shouldBe b(42, 520, 168, 646).list()
+        photoOf(r, b(201, 1860, 1020, 1920), w, h)!!.second shouldBe null
+        photoCutOff(r, b(201, 1860, 1020, 1920), w, h) shouldBe true
+        // The nudge moves it up clear of the bar's top (1900) with the margin, not only inside the list.
+        val nudge = nudgeFor(r, b(201, 1860, 1020, 1920), w, h)!!
+        (1986 + nudge.dy <= 1900 - h * 2 / 100) shouldBe true
+    }
+
     @Test fun twoThingsWithNothingToTellThemApartHaveNoTile() {
         photoOf(root(n(b(0, 400, w, 700), kids = arrayOf(n(b(0, 400, w, 500), "a", true), n(b(0, 500, w, 600), "b", true)))), b(0, 400, w, 500), w, h)!!.first.list() shouldBe b(0, 400, w, 500).list()
         photoOf(root(), b(5000, 0, 5001, 1), w, h) shouldBe null
@@ -273,5 +328,94 @@ class ItemPhotoTest {
         stillShows(root(n(at, desc = "Blue lamp. Preis 12 €")), at, "Blue lamp. Preis 12 €") shouldBe true
         stillShows(root(n(at, desc = "Red lamp. Preis 30 €")), at, "Blue lamp. Preis 12 €") shouldBe false   // the list moved
         stillShows(root(n(b(0, 900, 1133, 990), desc = "Blue lamp. Preis 12 €")), at, "Blue lamp. Preis 12 €") shouldBe false
+    }
+
+    /**
+     * Measured on the phone (25 Dec, an editorial episode playlist): title and show name sit in a plain text group inside the tappable row,
+     * and two unlabelled icon buttons under the description are as big as a small cover. The row is the tile, its thumbnail the photo.
+     */
+    @Test fun titleInATextGroupInsideATappableRowTakesTheRowsPicture() {
+        fun row(top: Int, title: String, coverTop: Int = top + 21) = n(b(11, top, 1069, top + 552), clickable = true, kids = arrayOf(
+            n(b(43, coverTop, 342, top + 189)),
+            n(b(374, top + 50, 1037, top + 160), kids = arrayOf(n(b(374, top + 50, 826, top + 108), title), n(b(374, top + 113, 644, top + 160), "Show name"))),
+            n(b(43, top + 210, 1037, top + 383), kids = arrayOf(n(b(43, top + 210, 1037, top + 304), "What the episode is about"), n(b(43, top + 315, 153, top + 362), "25 Aug"))),
+            n(b(43, top + 404, 1037, top + 531), kids = arrayOf(
+                n(b(403, top + 404, 530, top + 531), clickable = true, desc = "Share"),
+                n(b(530, top + 404, 657, top + 531), kids = arrayOf(n(b(530, top + 404, 657, top + 531), clickable = true))),
+                n(b(657, top + 404, 784, top + 531), clickable = true, desc = "Add"),
+                n(b(911, top + 404, 1037, top + 530), clickable = true),
+            )),
+            n(b(11, top, 1069, top + 552), cls = "android.widget.Button"),
+        ))
+        val first = row(500, "First episode"); val second = row(1055, "Second episode")
+        val r = root(n(b(0, 300, w, 2100), kids = arrayOf(first, second)))
+        val (t, p) = photoOf(r, b(374, 550, 826, 608), w, h)!!
+        t.list() shouldBe first.bounds.list()
+        p.list() shouldBe b(43, 521, 342, 689).list()
+        photoOf(r, b(374, 1105, 826, 1163), w, h)!!.second.list() shouldBe b(43, 1076, 342, 1244).list()
+        // Scrolled so only 100 px of the cover shows (Codex P2): the unlabelled buttons under the text never stand in for it.
+        val clipped = row(500, "First episode", coverTop = 589)
+        val p2 = photoOf(root(n(b(0, 300, w, 2100), kids = arrayOf(clipped))), b(374, 550, 826, 608), w, h)!!.second
+        (p2.list() in listOf(b(530, 904, 657, 1031).list(), b(911, 904, 1037, 1030).list())) shouldBe false
+        // Title, show name and description in one box (Codex re-check): same answer.
+        val buttons = n(b(43, 904, 1037, 1031), kids = arrayOf(n(b(530, 904, 657, 1031), kids = arrayOf(n(b(530, 904, 657, 1031), clickable = true, kids = arrayOf(n(b(562, 936, 625, 999), desc = "Download"), n(b(530, 904, 657, 1031)))))), n(b(911, 904, 1037, 1030), clickable = true)))
+        val grouped = n(b(11, 500, 1069, 1052), clickable = true, kids = arrayOf(
+            n(b(43, 589, 342, 689)),
+            n(b(43, 550, 1037, 883), kids = arrayOf(n(b(374, 550, 826, 608), "First episode"), n(b(374, 613, 644, 660), "Show name"), n(b(43, 710, 1037, 883), "What the episode is about"))),
+            buttons,
+        ))
+        val p3 = photoOf(root(n(b(0, 300, w, 2100), kids = arrayOf(grouped))), b(374, 550, 826, 608), w, h)!!.second
+        (p3.list() in listOf(b(530, 904, 657, 1031).list(), b(911, 904, 1037, 1030).list())) shouldBe false
+    }
+
+    /** The other side (Astra): a plain card beside clickable neighbours, all in a clickable outer wrapper. The neighbours stop the climb, so the wrapper and their pictures stay out. */
+    @Test fun clickableNeighboursStopTheClimbBeforeAnOuterWrapper() {
+        val mine = n(b(40, 500, 1040, 800), kids = arrayOf(
+            n(b(60, 520, 360, 780)),
+            n(b(400, 540, 1000, 660), kids = arrayOf(n(b(400, 540, 900, 600), "My thing"), n(b(400, 610, 700, 660), "Its maker"))),
+        ))
+        fun neighbour(top: Int, name: String) = n(b(40, top, 1040, top + 300), clickable = true, kids = arrayOf(n(b(60, top + 20, 700, top + 280)), n(b(720, top + 40, 1000, top + 100), name)))
+        val list = n(b(0, 480, w, 1500), kids = arrayOf(mine, neighbour(820, "Neighbour one"), neighbour(1140, "Neighbour two")))
+        val r = root(n(b(0, 400, w, 1600), clickable = true, desc = "Whole section", kids = arrayOf(list)))
+        val (t, p) = photoOf(r, b(400, 540, 900, 600), w, h)!!
+        (t.list() == r.children[0].bounds.list()) shouldBe false
+        p.list() shouldBe b(60, 520, 360, 780).list()
+    }
+
+    /** A tappable article card: headline and byline in a text group, the lead image right under them (Codex P2): still its photo. */
+    @Test fun leadImageUnderAGroupedHeadlineInATappableCard() {
+        val card = n(b(20, 400, 1060, 1300), clickable = true, kids = arrayOf(
+            n(b(40, 420, 1040, 560), kids = arrayOf(n(b(40, 420, 1000, 500), "A headline"), n(b(40, 510, 400, 560), "By a writer"))),
+            n(b(40, 580, 1040, 1160)),
+            n(b(40, 1180, 1040, 1280), "Two lines of summary"),
+        ))
+        val (t, p) = photoOf(root(n(b(0, 300, w, 2100), kids = arrayOf(card))), b(40, 420, 1000, 500), w, h)!!
+        t.list() shouldBe card.bounds.list()
+        p.list() shouldBe b(40, 580, 1040, 1160).list()
+    }
+
+    /** Codex's last two (re-check 3): a toolbar of directly clickable buttons is no cover, and a thumbnail that opens a gallery still is. */
+    @Test fun toolbarIsNoCoverAndATappableThumbnailStillIs() {
+        val toolbarRow = n(b(11, 500, 1069, 1052), clickable = true, kids = arrayOf(
+            n(b(43, 521, 342, 689)),
+            n(b(374, 550, 1037, 660), kids = arrayOf(n(b(374, 550, 826, 608), "First episode"), n(b(374, 613, 644, 660), "Show name"))),
+            n(b(43, 904, 1037, 1031), kids = arrayOf(n(b(403, 904, 530, 1031), clickable = true), n(b(911, 904, 1037, 1030), clickable = true))),
+        ))
+        photoOf(root(n(b(0, 300, w, 2100), kids = arrayOf(toolbarRow))), b(374, 550, 826, 608), w, h)!!.second.list() shouldBe b(43, 521, 342, 689).list()
+        val shopRow = n(b(11, 500, 1069, 820), clickable = true, kids = arrayOf(
+            n(b(30, 520, 288, 800), clickable = true),
+            n(b(320, 540, 1037, 700), kids = arrayOf(n(b(320, 540, 900, 600), "Blue jacket"), n(b(320, 620, 500, 680), "12,99 €"))),
+        ))
+        photoOf(root(n(b(0, 300, w, 2100), kids = arrayOf(shopRow))), b(320, 540, 900, 600), w, h)!!.second.list() shouldBe b(30, 520, 288, 800).list()
+    }
+
+    /** The followed-shows feed (phone, 25 Dec): a small cover beside a grouped title in a tappable row was found before; it still is. */
+    @Test fun aSmallCoverBesideAGroupedTitleIsStillFound() {
+        val row = n(b(11, 500, 1069, 800), clickable = true, kids = arrayOf(
+            n(b(43, 520, 187, 664)),
+            n(b(220, 530, 1037, 640), kids = arrayOf(n(b(220, 530, 900, 588), "An episode"), n(b(220, 593, 600, 640), "A show"))),
+            n(b(911, 680, 1037, 790), clickable = true, desc = "Play"),
+        ))
+        photoOf(root(n(b(0, 300, w, 2100), kids = arrayOf(row))), b(220, 530, 900, 588), w, h)!!.second.list() shouldBe b(43, 520, 187, 664).list()
     }
 }

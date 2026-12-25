@@ -39,6 +39,8 @@ object MisuraGraph {
     lateinit var tripFacts: com.misura.phone.store.RoomTripFactStore; private set
     /** Home's habit widgets (18 Dec): store, listened time, covers. */
     lateinit var widgets: com.misura.phone.widget.Widgets; private set
+    /** The owner's own Spotify login (personal Web API use, owner 21 Dec); the tool is offered only while connected. */
+    lateinit var spotify: com.misura.phone.spotify.SpotifyAuth; private set
     /** The run trace, debug builds only (read by DebugReceiver `cmd trace`). */
     var traceStore: com.misura.phone.store.TraceStore? = null; private set
     lateinit var controller: Controller; private set
@@ -145,6 +147,9 @@ object MisuraGraph {
         // A message the general hand typed and stopped before Send: pressed by this hand on that same screen (foundation step 2).
         // The run trace (debug builds, SYSTEM.md 11 Dec): the agent's turn and call events plus the hand's reviewed, word-free step lines, sealed on disk for 7 days.
         val trace = if (BuildConfig.DIAGNOSTICS) com.misura.phone.store.TraceStore(java.io.File(app.filesDir, "trace"), com.misura.phone.store.StorageCipher.shared, scope).also { traceStore = it } else null
+        // The phone's media sessions Misura may touch (notification access, App control): the media tool, and a finding run pausing what its tap started.
+        val mediaSessions = com.misura.phone.media.MediaTool.sessions(app, android.content.ComponentName(app, MisuraListener::class.java)) { p ->
+            com.misura.phone.notify.NotificationAccess(app).allows(p) && com.misura.phone.access.AppAccess.allows(p) }
         val useApp = com.misura.phone.hands.UseApp(hidden, ConfiguredHandBrain, { apps }, log = { line -> if (BuildConfig.DEBUG || BuildConfig.DIAGNOSTICS) android.util.Log.i("MisuraAgent", line)
             if (line.startsWith("use_app ")) trace?.record(com.misura.core.agent.TraceEvent.Hand(com.misura.phone.hands.UseApp.HAND_SESSION.get(), System.currentTimeMillis(), com.misura.phone.hands.UseApp.traceLine(line))) }, filesDir = app.filesDir, scope = scope,
             // One location read per near run (a fresh warm fix when Misura was opened, else one read): its city, the pins and the map's dot.
@@ -153,7 +158,10 @@ object MisuraGraph {
             pins = com.misura.phone.brain.routedPins(),
             // Any app's media players (walk 15 Dec): one more after a hand's tap = that tap opened media, which can end a live conversation.
             mediaPlayers = { app.getSystemService(android.media.AudioManager::class.java)?.activePlaybackConfigurations
-                ?.count { it.audioAttributes.usage == android.media.AudioAttributes.USAGE_MEDIA } ?: 0 })
+                ?.count { it.audioAttributes.usage == android.media.AudioAttributes.USAGE_MEDIA } ?: 0 },
+            appPlaying = { pkg -> mediaSessions().firstOrNull { it.pkg == pkg && it.playing }?.let { it.title.orEmpty() } },
+            appSession = { pkg -> mediaSessions().any { it.pkg == pkg } },
+            pauseApp = { pkg -> mediaSessions().filter { it.pkg == pkg && it.playing }.forEach { it.pause() } })
         parkedApp = useApp::beforeHiddenOpen; bringParked = useApp::bringParked
         hands += com.misura.phone.hands.AppSendHand(useApp, app.getSharedPreferences("app_send_evidence", Context.MODE_PRIVATE))
         controller = Controller(tasks, hands, System::currentTimeMillis, scope).apply {
@@ -162,6 +170,12 @@ object MisuraGraph {
             onProblem = { t -> ProblemAlert.show(app, t); com.misura.phone.notify.SessionAlerts.sendFailed(app, scope, t.id, sessions::sessionForTask) }
         }
         val brainPrefs = app.getSharedPreferences("brain", Context.MODE_PRIVATE)
+        spotify = com.misura.phone.spotify.SpotifyAuth(app.getSharedPreferences("spotify", Context.MODE_PRIVATE))
+        // Playback of whatever already plays, through the phone's media sessions (no account): Misura's own app blocks apply.
+        val mediaTool = com.misura.phone.media.MediaTool(mediaSessions, refusal = com.misura.phone.access.AppAccess::refusal)
+        val spotifyTool = com.misura.phone.spotify.SpotifyTool(spotify, launch = {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { com.misura.phone.hands.openApp(app, "com.spotify.music") }
+        }, refusal = { com.misura.phone.access.AppAccess.refusal("com.spotify.music") })
         credentials = com.misura.phone.setup.CredentialSettings(brainPrefs)
         if (BuildConfig.DEBUG) voiceAbout = { com.misura.phone.brain.aboutWithNotes(brainPrefs.privateString(com.misura.phone.debug.ABOUT_KEY), com.misura.phone.brain.notes(brainPrefs), max = com.misura.phone.voice.live.VOICE_ABOUT_MAX, notesRoom = 700) }
         if (BuildConfig.DEBUG) references = com.misura.phone.brain.References(java.io.File(app.filesDir, "references"), brainPrefs, System::currentTimeMillis,
@@ -196,7 +210,8 @@ object MisuraGraph {
                 ?.takeIf { it.text != com.misura.phone.hidden.HiddenInput.pasted } })
         // Home widgets phase 2 (18 Dec): make_widget offers a pick card; its Add tap keeps the habit in the widget store.
         val widgetStore = com.misura.phone.widget.RoomWidgetStore(db)
-        val makeWidget = com.misura.phone.widget.MakeWidgetTool(widgetStore, installed = { p -> runCatching { app.packageManager.getPackageInfo(p, 0) }.isSuccess })
+        val makeWidget = com.misura.phone.widget.MakeWidgetTool(widgetStore, installed = { p -> runCatching { app.packageManager.getPackageInfo(p, 0) }.isSuccess },
+            refusal = com.misura.phone.access.AppAccess::refusal)
         val gates = cardGates(calendar, routineTool, shortcutTool, useApp, makeWidget)
         // Debug builds only: the owner's notes and reference files, one shared notebook (its lock must be the only one).
         notebook = references?.let { com.misura.phone.brain.Notebook(brainPrefs, System::currentTimeMillis) }
@@ -212,14 +227,15 @@ object MisuraGraph {
         val agentSessions = lights?.let { sessions.watchedBy(it) } ?: sessions
         // read_listings: one word-free line per read and pick (host, shape, counts, why-codes; never page words), to logcat and the run trace.
         val shopLog: (String) -> Unit = { line -> if (BuildConfig.DEBUG || BuildConfig.DIAGNOSTICS) android.util.Log.i("MisuraAgent", line); trace?.record(com.misura.core.agent.TraceEvent.Hand(null, System.currentTimeMillis(), line)) }
-        agent = Agent(agentSessions, ConfiguredBrain, listOf(com.misura.phone.notify.ReadNotifications(app), places, lookup, com.misura.phone.brain.Remember(brainPrefs)) + (memory?.let { (notebook, refs) -> listOf(com.misura.phone.brain.NoteTool(notebook), com.misura.phone.brain.RecallTool(notebook, refs)) } ?: emptyList()) + listOf(useApp, com.misura.phone.hands.OpenApp(app, { apps }) { bringParked(it) }, calendar, com.misura.phone.hands.Clock(app, useApp::beforeHiddenOpen), com.misura.phone.hands.Contacts(app), com.misura.core.agent.Directions({ url -> openDirections(app, url) }, guide = com.misura.phone.nav.Guides, times = com.misura.phone.brain.routedTravelTimes(app)), routineTool, shortcutTool, makeWidget) + com.misura.phone.brain.shopTools(app.filesDir, log = shopLog), System::currentTimeMillis, scope, trace = trace ?: com.misura.core.agent.TraceSink.NONE, turnTimeoutMs = 720_000, /* 11 Dec: room for two full app runs (300 s each, while they keep finding things) and the model calls around them */ callTimeoutMs = 60_000, // the call after a long app run carries its items and was timing out at 30 s on a slow evening
+        agent = Agent(agentSessions, ConfiguredBrain, listOf(com.misura.phone.notify.ReadNotifications(app), places, lookup, com.misura.phone.brain.Remember(brainPrefs)) + (memory?.let { (notebook, refs) -> listOf(com.misura.phone.brain.NoteTool(notebook), com.misura.phone.brain.RecallTool(notebook, refs)) } ?: emptyList()) + listOf(useApp, com.misura.phone.hands.OpenApp(app, { apps }) { bringParked(it) }, calendar, com.misura.phone.hands.Clock(app, useApp::beforeHiddenOpen), com.misura.phone.hands.Contacts(app), com.misura.core.agent.Directions({ url -> openDirections(app, url) }, guide = com.misura.phone.nav.Guides, times = com.misura.phone.brain.routedTravelTimes(app)), routineTool, shortcutTool, makeWidget, mediaTool, spotifyTool) + com.misura.phone.brain.shopTools(app.filesDir, log = shopLog), System::currentTimeMillis, scope, trace = trace ?: com.misura.core.agent.TraceSink.NONE, turnTimeoutMs = 720_000, /* 11 Dec: room for two full app runs (300 s each, while they keep finding things) and the model calls around them */ callTimeoutMs = 60_000, // the call after a long app run carries its items and was timing out at 30 s on a slow evening
             // Each turn also starts the phone's location read (11 Dec): by the time a near-me search asks, it has had the model call's seconds too.
             turnContext = { com.misura.phone.brain.PhoneLocation.warm(app, scope); routes.capture() },
             // Matching notes and reference excerpts, per model call; a refresh starts in the background when the last one is over 30 minutes old and the turn never waits for it.
             context = { words -> memory?.let { (notebook, refs) -> refs.refreshIfStale(scope); runCatching { com.misura.phone.brain.memoryContext(words, notebook, refs) }.getOrDefault("") }.orEmpty() },
             onSettled = voice.joined(settled), onAllSent = allSent, // result / needs-you alerts (SYSTEM §5 M3)
             unavailableTools = { val route = ModelRouteContext.current().route
-                (if (route.googleAvailable) emptySet() else setOf("find_places", "show_places", "directions")) + com.misura.phone.brain.shopUnavailable(route) },
+                (if (route.googleAvailable) emptySet() else setOf("find_places", "show_places", "directions")) + com.misura.phone.brain.shopUnavailable(route) +
+                    (if (spotify.connected()) emptySet() else setOf("spotify")) },
             openUrl = { url -> openDirections(app, url) },
             // Route to the card's owner by its id prefix (CardGates): use_app's no also drops its parked screen.
             onChoose = gates.onChoose, onStopped = gates.onStopped, chooseNote = gates.chooseNote,
@@ -243,7 +259,13 @@ object MisuraGraph {
             log = { if (BuildConfig.DEBUG || BuildConfig.DIAGNOSTICS) android.util.Log.i("MisuraAgent", it) }), scope)
         MisuraListener.onShown = tripFeed::posted
         // Habit widgets (18 Dec): listened time from media sessions, read through the listener's access; done is recorded as soon as it is seen.
-        widgets = com.misura.phone.widget.Widgets(widgetStore, com.misura.phone.widget.MediaTallies(app), com.misura.phone.widget.CoverArt(app, keepAlways = { widgets.keptApps }))
+        val seenEvents = com.misura.phone.widget.SeenEvents(app) // the gym check-in (23 Dec)
+        com.misura.phone.widget.AppEventWatch.events = seenEvents
+        widgets = com.misura.phone.widget.Widgets(widgetStore, com.misura.phone.widget.MediaTallies(app), com.misura.phone.widget.CoverArt(app, keepAlways = { widgets.keptApps }), seenEvents)
+        // A new event (a check-in) changes which widget shows: Home reads again.
+        scope.launch { seenEvents.changes.collect { widgets.evidenceChanged() } }
+        // Apps' own widgets read for habit tiles (23 Dec): a new read changes the tile's line, cover or done.
+        widgets.hosted = com.misura.phone.widget.HostedWidgets(app, widgets.art) { widgets.recordEvidence(scope) }
         val media = com.misura.phone.widget.MediaWatcher(app, widgets.tallies, widgets.art, widgets::wanted, onChange = { widgets.recordEvidence(scope) })
         widgets.watcher = media
         val listener = android.content.ComponentName(app, MisuraListener::class.java)

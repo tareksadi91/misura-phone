@@ -299,6 +299,27 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                         searchChoice = SearchProvider.entries.first { it.label == label }
                     }
                     Text("Optional. Providers may charge per search.", style = ST.nav)
+                    // The owner's own Spotify developer app (personal use, owner 21 Dec): client ID once, then sign in through Spotify.
+                    Text("Spotify client ID", style = ST.nav)
+                    var spotifyId by remember { mutableStateOf(com.misura.phone.MisuraGraph.spotify.clientId.orEmpty()) }
+                    var spotifyOn by remember { mutableStateOf(com.misura.phone.MisuraGraph.spotify.connected()) }
+                    val spotifyScope = rememberCoroutineScope()
+                    // Sign-in finishes in the browser: the row follows the live state, so Disconnect shows on return (Codex).
+                    // ponytail: a 1 s poll while this page is open; a listener on the prefs if it ever matters.
+                    LaunchedEffect(Unit) { while (true) { spotifyOn = com.misura.phone.MisuraGraph.spotify.connected(); kotlinx.coroutines.delay(1_000) } }
+                    Field(spotifyId, { spotifyId = it }, "Spotify client ID", singleLine = true,
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii))
+                    Text("Optional. From your own app at developer.spotify.com, with Redirect URI ${com.misura.phone.spotify.SpotifyAuth.REDIRECT_HINT}. Needs Premium.", style = ST.nav)
+                    if (spotifyOn) MButton("Disconnect Spotify", Kind.Secondary, Modifier.fillMaxWidth()) {
+                        com.misura.phone.MisuraGraph.spotify.disconnect(); spotifyOn = false
+                    } else MButton("Connect Spotify", Kind.Secondary, Modifier.fillMaxWidth(), enabled = spotifyId.isNotBlank()) {
+                        // Scoped to this page: leaving Settings ends the sign-in and closes its listener (Codex).
+                        spotifyScope.launch {
+                            val r = com.misura.phone.MisuraGraph.spotify.connect(spotifyId, { url ->
+                                runCatching { activity.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) } })
+                            message = if (r.isSuccess) "Spotify connected." else "Spotify not connected: ${r.exceptionOrNull()?.message ?: "try again"}"
+                        }
+                    }
                     if (search != null && search != SearchProvider.NATIVE) SecretField(searchKey, { searchKey = it }, "${search.label} key",
                         keyHint(search in saved.searchKeys, search in saved.unreadableSearchKeys, "Enter ${search.label} key"), !saving)
                     // Debug builds only, like the voice itself (debug manifest).

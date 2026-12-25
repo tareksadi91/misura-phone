@@ -58,10 +58,13 @@ import com.misura.phone.cards.u
 data class HabitFace(
     val title: String, val appName: String?, val line: String, val done: Boolean, val week: Week?, val weekLabels: List<String>,
     val cover: ImageBitmap?, val mark: ImageBitmap?,
+    /** The button starts it (a reviewed app action) instead of only opening the app: "▶ Play" vs "Open". */
+    val plays: Boolean,
 )
 
-/** The button's label: the same glyph-and-word as the approved mockup. */
+/** The button's label: the same glyph-and-word as the approved mockup, only when the tap starts it; otherwise it says it opens (owner, 23 Dec). */
 const val HABIT_PLAY = "▶ Play"
+const val HABIT_OPEN = "Open"
 
 /** The tile's label type on a cover, and the soft shadow that keeps text readable over any picture. */
 private val textShadow get() = Shadow(M.scrim.copy(alpha = .5f), Offset(0f, 1f), 8f)
@@ -106,8 +109,8 @@ fun HabitTile(face: HabitFace, large: Boolean, onPlay: () -> Unit, onMenu: () ->
                 Text(face.line, style = detail().copy(color = if (cover != null) onCover else M.text2).read(), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).padding(end = 10.u).testTag("habit-line"))
                 if (face.done) DoneMark(onTile = true, color = if (cover != null) onCover else M.text)
-                // On a cover the outline would not read, so Play is filled (Misura orange, Nothing white, as the approved mockup); it still only opens.
-                else MButton(HABIT_PLAY, if (cover != null) Kind.Commit else Kind.Forward, compact = true, onClick = onPlay)
+                // On a cover the outline would not read, so the button is filled white in both looks (owner 23 Dec: orange fights the picture).
+                else MButton(if (face.plays) HABIT_PLAY else HABIT_OPEN, if (cover != null) Kind.OnImage else Kind.Forward, compact = true, onClick = onPlay)
             }
         }
     }
@@ -138,7 +141,7 @@ private fun WeekRow(week: Week, labels: List<String>, onImage: Boolean) {
 @Composable
 fun HabitLine(face: HabitFace, onOpen: () -> Unit, onMenu: () -> Unit, menuActions: List<CustomAccessibilityAction>, modifier: Modifier = Modifier) {
     Row(modifier.fillMaxWidth().heightIn(min = 48.dp)
-        .combinedClickable(role = Role.Button, onClickLabel = "Open", onLongClickLabel = "Rename, change size, mark done or remove", onLongClick = onMenu, onClick = onOpen)
+        .combinedClickable(role = Role.Button, onClickLabel = if (face.plays) "Play" else "Open", onLongClickLabel = "Rename, change size, mark done or remove", onLongClick = onMenu, onClick = onOpen)
         .semantics(mergeDescendants = true) { contentDescription = face.title + if (face.done) ", done today" else ""; customActions = menuActions }
         .padding(vertical = 12.dp).testTag("habit-row"),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.u)) {

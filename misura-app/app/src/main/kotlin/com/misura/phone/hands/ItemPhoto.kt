@@ -11,10 +11,11 @@ private fun norm(s: String) = s.lowercase().replace(Regex("[\\s\\u00A0\\u202F]+"
 
 /** The title blocks of a thing: clickable nodes with words under them (wide enough to be more than an icon button), else each word node. */
 private fun blocks(n: UiNode, minWidth: Int): List<UiNode> {
-    fun clicks(x: UiNode): List<UiNode> = if (x.clickable && x.bounds[2] - x.bounds[0] >= minWidth && x.wordCount() > 0) listOf(x) else x.children.flatMap(::clicks)
     fun texts(x: UiNode): List<UiNode> = (if (x.words().isNotEmpty()) listOf(x) else emptyList()) + x.children.flatMap(::texts)
-    return clicks(n).ifEmpty { texts(n) }
+    return clicks(n, minWidth).ifEmpty { texts(n) }
 }
+/** The clickable blocks under [x]: [x] itself when it is one (wide enough, with words), else the ones under it. */
+private fun clicks(x: UiNode, minWidth: Int): List<UiNode> = if (x.clickable && x.bounds[2] - x.bounds[0] >= minWidth && x.wordCount() > 0) listOf(x) else x.children.flatMap { clicks(it, minWidth) }
 private fun UiNode.wordCount(): Int = words().size + children.sumOf { it.wordCount() }
 
 /** Union rectangle of the words under [n]: the title block's real extent, even when the clickable box also wraps the photo. */
@@ -25,29 +26,48 @@ private fun wordsRect(n: UiNode): IntArray? {
     return all.takeIf { it.isNotEmpty() }?.let { r -> intArrayOf(r.minOf { it[0] }, r.minOf { it[1] }, r.maxOf { it[2] }, r.maxOf { it[3] }) }
 }
 
-/** Same test the photo search uses: a childless node with no words, at least 15% of the screen wide and 10% (of the width) tall. */
+/** Same test the photo search uses: a childless node with no words, at least 10% of the screen width on each side (a 48 dp cover on a
+ *  phone: a new-episodes feed, 24 Dec; was 15% wide, which dropped it). Labelled buttons never count: they have words. */
 /** A picture node that photoLike misses: a wordless box whose children are only small buttons on it (a heart), no text under it, so a
  *  card's own background or a strip of labelled products never counts (Kleinanzeigen, 12 Dec; Codex). */
 private fun UiNode.pictureLike(w: Int): Boolean {
     fun texty(n: UiNode): Boolean = !n.text.isNullOrBlank() || n.children.any(::texty)
-    return words().isEmpty() && !texty(this) && !editable && bounds[2] - bounds[0] >= w * 15 / 100 && bounds[3] - bounds[1] >= w * 10 / 100 &&
+    return words().isEmpty() && !texty(this) && !editable && bounds[2] - bounds[0] >= w * 10 / 100 && bounds[3] - bounds[1] >= w * 10 / 100 &&
         children.all { it.clickable && it.bounds.area() * 100 < bounds.area() * 15 } // only buttons on it, never small labelled products (Codex)
 }
 
-private fun UiNode.photoLike(w: Int) = children.isEmpty() && words().isEmpty() && !editable && bounds[2] - bounds[0] >= w * 15 / 100 && bounds[3] - bounds[1] >= w * 10 / 100
+private fun UiNode.photoLike(w: Int) = children.isEmpty() && words().isEmpty() && !editable && bounds[2] - bounds[0] >= w * 10 / 100 && bounds[3] - bounds[1] >= w * 10 / 100
 
 /**
  * The photo rectangle sits under the app's top bar or touches the bottom edge, or touches a side edge while another photo on the screen
  * is clearly wider (10%+): then this one is probably clipped. A photo that fills the width, or a grid that runs to the edge, is whole (Codex P2).
  */
-private fun cut(root: UiNode, p: IntArray, w: Int, h: Int, clip: IntArray? = null): Boolean {
+private fun cut(root: UiNode, p: IntArray, w: Int, h: Int, clip: IntArray? = null, tile: IntArray? = null): Boolean {
     if (p[1] < h * 8 / 100 || p[3] >= h - 2) return true
+    if (tile != null && coverOf(root, p, tile) != null) return true
     // A list or web page clips what scrolls inside it above and below: a photo that touches or crosses that edge is cut there (live: a tile under a bottom tab bar).
     if (clip != null && (p[1] <= clip[1] + 2 || p[3] >= clip[3] - 2)) return true
     if (p[0] > 2 && p[2] < w - 2) return false
     fun others(n: UiNode): List<UiNode> = (if (n.photoLike(w) && n.bounds !== p && !n.bounds.contentEquals(p)) listOf(n) else emptyList()) + n.children.flatMap(::others)
     val mine = p[2] - p[0]
     return others(root).any { (it.bounds[2] - it.bounds[0]) * 10 >= mine * 11 }
+}
+
+/**
+ * Something drawn after the thing [tile] (later in the tree, so on top), outside it, lies on its photo [p]: a player bar floating over a
+ * list that runs on under it (phone, 24 Dec: an episode cropped the playing song's art). Only a part with words or a tap counts; a box
+ * over the whole thing is an empty overlay, not a cover.
+ * ponytail: tree order stands in for drawing order (Codex: not guaranteed); read AccessibilityNodeInfo.getDrawingOrder if a later, lower card drops a visible photo.
+ */
+private fun coverOf(root: UiNode, p: IntArray, tile: IntArray): IntArray? {
+    var after = false
+    fun walk(n: UiNode): IntArray? {
+        if (after && !n.bounds.holds(tile) && n.bounds.overlap(p) > 0 && (n.clickable || n.words().isNotEmpty())) return n.bounds
+        if (!after && n.bounds.contentEquals(tile)) { after = true; return null } // its own parts are not on top of it
+        for (c in n.children) walk(c)?.let { return it }
+        return null
+    }
+    return walk(root)
 }
 
 /**
@@ -115,7 +135,21 @@ private fun look(root: UiNode, at: IntArray, w: Int, h: Int): Triple<IntArray, I
     val clip = clipOf(path)
     // The tile: the biggest ancestor that still holds one title block and is not most of the screen.
     val min = w * 15 / 100
-    val tile = path.asReversed().takeWhile { blocks(it, min).size <= 1 && it.bounds.area() <= w * h * 60 / 100 }.lastOrNull() ?: return null
+    val walked = path.asReversed().takeWhile { blocks(it, min).size <= 1 && it.bounds.area() <= w * h * 60 / 100 }.lastOrNull() ?: return null
+    val first = lookIn(root, at, w, h, path, clip, min, walked, promoted = false)
+    if (first.second != null) return first
+    // Only when that finds no picture: title and subtitle in a plain text group read as two blocks and stop the walk at the title line.
+    // Going on up through boxes with nothing clickable, the first one with a clickable block is the thing's own touch target when that
+    // block is the box itself; a box holding clickable neighbours stops it (an episode playlist, phone 25 Dec; Astra). Lists that found a
+    // picture before are untouched (the followed-shows feed's small covers). ponytail: a clickable wrapper around several plain cards takes
+    // the biggest picture in it; accepted until seen.
+    val row = path.asReversed().dropWhile { it !== walked }.takeWhile { it.bounds.area() <= w * h * 60 / 100 }
+        .firstOrNull { clicks(it, min).isNotEmpty() }?.takeIf { clicks(it, min).singleOrNull() === it && it !== walked } ?: return first
+    return lookIn(root, at, w, h, path, clip, min, row, promoted = true)
+}
+
+/** [look] for one candidate [tile]. [promoted]: the tile is the row found above its title's text group (see [look]). */
+private fun lookIn(root: UiNode, at: IntArray, w: Int, h: Int, path: List<UiNode>, clip: IntArray?, min: Int, tile: UiNode, promoted: Boolean): Triple<IntArray, IntArray?, Boolean> {
     val title = blocks(tile, min).firstOrNull()?.let(::wordsRect) ?: at
     val t = tile.bounds
     fun leaves(n: UiNode): List<UiNode> = if (n.children.isEmpty()) listOf(n) else n.children.flatMap(::leaves)
@@ -123,19 +157,28 @@ private fun look(root: UiNode, at: IntArray, w: Int, h: Int): Triple<IntArray, I
     // A label as big as the tile is the row's screen-reader text laid over everything, not words drawn over the photo (Kleinanzeigen).
     // One label node that big, not several labels added up (a carousel's product names: Codex).
     val overlay = all(tile).any { it.words().isNotEmpty() && it.bounds.area() * 10 >= t.area() * 9 }
-    val photo = all(tile).filter { it !== tile && it.pictureLike(w) && (overlay || it.bounds.overlap(title) * 10 <= it.bounds.area()) }
+    // An empty box holding the thing's words is its touch layer, not a picture; covered = the words themselves lie on it, not the box
+    // around them, so a cover beside the title with lines under both is uncovered (an episode list, phone 24 Dec; Codex).
+    val words = all(tile).filter { it.words().isNotEmpty() }
+    // In a promoted row a picture is at least [min] on its short side: an icon button (127 px) or a toolbar of them is not one, even when the
+    // real cover is scrolled half away; and the row is the answer even with no picture, so the climb below never brings a button back
+    // (Codex P2, six layouts; Astra). ponytail: a genuine thumbnail under 15% of the screen width in such a row gets no photo; accepted.
+    val photo = all(tile).filter { p -> p !== tile && p.pictureLike(w) && !p.bounds.holds(title) && (overlay || words.sumOf { it.bounds.overlap(p.bounds) } * 10 <= p.bounds.area()) &&
+        (!promoted || minOf(p.bounds[2] - p.bounds[0], p.bounds[3] - p.bounds[1]) >= min) }
         .maxByOrNull { it.bounds.area() }?.bounds
-    if (photo != null) return Triple(t, photo, cut(root, photo, w, h, clip))
+    if (photo != null) return Triple(t, photo, cut(root, photo, w, h, clip, t))
+    if (promoted) return Triple(t, null, false)
     // A tile whose parts are several clickable blocks (title, rating, price, basket) reads as many things above. Then it is the smallest
     // ancestor that holds exactly one picture: the next one up holds the neighbours' pictures too (checked against a real shopping list).
     for (a in path.asReversed().dropWhile { it !== tile }.drop(1)) {
         if (a.bounds.area() > w * h * 60 / 100) break
-        val pics = leaves(a).filter { it.photoLike(w) }
+        // An empty box holding the thing's words is its touch layer, not a picture (as above).
+        val pics = leaves(a).filter { it.photoLike(w) && !it.bounds.holds(title) }
         if (pics.size >= 2) break
         if (pics.size == 1) {
             // Two things side by side where only one has a picture node would otherwise both climb to this row and borrow it.
             if (!ownsPicture(blocks(a, min).map { it.bounds }, at, pics[0].bounds)) break
-            return Triple(a.bounds, pics[0].bounds, cut(root, pics[0].bounds, w, h, clip))
+            return Triple(a.bounds, pics[0].bounds, cut(root, pics[0].bounds, w, h, clip, a.bounds))
         }
     }
     // No picture node in the tree (some apps draw them without one): the part of the tile above its words.
@@ -144,12 +187,12 @@ private fun look(root: UiNode, at: IntArray, w: Int, h: Int): Triple<IntArray, I
     // crop words; add a pixel check if one turns up.
     if (all(tile).all { it.bounds.contentEquals(t) } && all(tile).any { it.words().isNotEmpty() } && t[3] - t[1] >= (t[2] - t[0]) * 14 / 10 && t[2] - t[0] >= min) {
         val top = intArrayOf(t[0], t[1], t[2], t[1] + (t[2] - t[0]))
-        return Triple(t, top, cut(root, top, w, h, clip))
+        return Triple(t, top, cut(root, top, w, h, clip, t))
     }
     val above = intArrayOf(t[0], t[1], t[2], title[1]).takeIf { it[2] - it[0] >= min && it[3] - it[1] >= min }
     // ponytail: a thing's own page (Vinted: one gallery image above the title, its own subtree) finds no photo here: no price can't be a
     // wrong price, no photo can't be another thing's. A screen-wide "only big image" guess lent banners to listings (Codex, three rounds), so none.
-    return Triple(t, above, above != null && cut(root, above, w, h, clip))
+    return Triple(t, above, above != null && cut(root, above, w, h, clip, t))
 }
 
 /**
@@ -175,7 +218,9 @@ fun nudgeFor(root: UiNode, at: IntArray, w: Int, h: Int): Nudge? {
     if (!cut || photo == null) return null
     // A web page's wrapper can be a few px tall; a band under a quarter of the screen is not a list.
     val clip = clipOf(pathTo(root, at))?.takeIf { it[3] - it[1] >= h / 4 }
-    val top = maxOf(h * 8 / 100, clip?.get(1) ?: 0); val bottom = minOf(h - 2, clip?.get(3) ?: h)
+    var top = maxOf(h * 8 / 100, clip?.get(1) ?: 0); var bottom = minOf(h - 2, clip?.get(3) ?: h)
+    // Something floating on the photo (a player bar) is an edge too: the photo moves clear of it, away from the side it sits on.
+    coverOf(root, photo, tile)?.let { c -> if (c.centre()[1] > photo.centre()[1]) bottom = minOf(bottom, c[1]) else top = maxOf(top, c[3]) }
     val m = h * 2 / 100
     fun need(a: Int, b: Int) = when { a < top + m -> top + m - a; b > bottom - m -> bottom - m - b; else -> 0 }
     val both = need(minOf(tile[1], photo[1]), maxOf(tile[3], photo[3]))

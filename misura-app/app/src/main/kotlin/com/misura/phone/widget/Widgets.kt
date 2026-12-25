@@ -12,13 +12,32 @@ import java.time.ZoneId
 import kotlinx.coroutines.launch
 
 /** A habit as Home shows it now: the kept record, how it stands today, and what today's playback says. */
-data class HabitNow(val record: HabitRecord, val today: HabitToday, val evidence: com.misura.core.widget.Evidence)
+data class HabitNow(val record: HabitRecord, val today: HabitToday, val evidence: com.misura.core.widget.Evidence,
+    /** The latest time of the habit's after-event (the gym check-in), or null. */
+    val event: Long? = null,
+    /** The line its app's own widget gives (hosted, read; 23 Dec), or null: the rule's line then. */
+    val shown: String? = null)
 
 /**
  * Home's habit widgets: the store, the listened time and the covers in one place. [current] is the one read: it records today's done once
  * the evidence reaches the rule (so the tile ticks without a tap and the week keeps it) and answers how each habit stands.
  */
-class Widgets(val store: RoomWidgetStore, val tallies: MediaTallies, val art: CoverArt) {
+class Widgets(val store: RoomWidgetStore, val tallies: MediaTallies, val art: CoverArt, val events: SeenEvents? = null) {
+    /** Apps' own widgets, hosted out of sight (set by the app graph). */
+    var hosted: HostedWidgets? = null
+
+    /**
+     * Home came to the front ([on]) or its habits changed: hosted widgets listen only while it is in front, and only for the apps of the
+     * habits kept on now, read from the store (Codex P2: the habits Home last showed can be stale on return, and Android hands over the
+     * cached widget at once). An app blocked in App control is never read.
+     */
+    suspend fun visible(on: Boolean, allowed: (String) -> Boolean = com.misura.phone.access.AppAccess::allows) {
+        val apps = if (on) store.all().filter { it.enabled }.mapNotNull { it.spec.app }.filter(allowed).toSet() else emptySet()
+        hosted?.visible(on, apps)
+    }
+
+    /** Home left: stop listening. */
+    fun hidden() { hosted?.visible(false, emptySet()) }
     @Volatile private var watching: Set<String> = emptySet()
     private val tick = MutableStateFlow(0)
     /** Ticks when listened time or a cover changed (the store has its own [RoomWidgetStore.changes]). */
@@ -73,10 +92,23 @@ class Widgets(val store: RoomWidgetStore, val tallies: MediaTallies, val art: Co
         val all = store.all()
         rewatch(all) // the first read after start; later changes arrive through the store
         return all.map { r ->
-            val evidence = r.spec.app?.takeIf { r.spec.done.finish }?.let { tallies.evidence(it, now, zone) } ?: com.misura.core.widget.Evidence()
+            val event = r.spec.after?.let { a -> com.misura.core.widget.appEvent(a.pkg, a.id)?.let { events?.last(it) } }
+            val pkg = r.spec.app
+            val evidence = when {
+                pkg == null -> com.misura.core.widget.Evidence()
+                r.spec.done.finish -> tallies.evidence(pkg, now, zone)
+                // The app's widget changed to done after the habit began today: today's check-in (none yet = nothing counts; Codex P1: a
+                // morning workout measured from yesterday's check-in closed tonight's tile), else the start of today. Never yesterday's done.
+                r.spec.done.widget -> com.misura.core.widget.Evidence(finishedAt = run {
+                    val today = com.misura.core.widget.dayStart(now, zone)
+                    val since = if (r.spec.after != null) event?.takeIf { it >= today } else today
+                    since?.let { hosted?.seen(pkg)?.doneAfter(it) }
+                })
+                else -> com.misura.core.widget.Evidence()
+            }
             val kept = r.withEvidence(evidence, now, zone)
             if (kept != r) store.update(r.id) { it.withEvidence(evidence, now, zone) }
-            HabitNow(kept, kept.today(evidence, now, zone), evidence)
+            HabitNow(kept, kept.today(evidence, now, zone, event), evidence, event, pkg?.let { hosted?.line(it) })
         }
     }
 }

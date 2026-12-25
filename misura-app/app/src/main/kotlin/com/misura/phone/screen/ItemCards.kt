@@ -54,6 +54,13 @@ import androidx.compose.ui.platform.LocalContext
 import com.misura.phone.cards.LocalRadii
 import com.misura.phone.cards.M
 import com.misura.phone.cards.T
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import com.misura.phone.cards.ST
+import com.misura.phone.setup.groupLabel
+import com.misura.phone.setup.groupName
 import com.misura.phone.cards.u
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -70,6 +77,7 @@ import java.io.File
 fun ItemScreen(items: List<ItemFact>, pick: String?, line: String?, index: Int, onIndex: (Int) -> Unit, onOpen: (ItemFact) -> Unit, modifier: Modifier = Modifier,
     stale: Boolean = false, onDirections: ((String) -> Unit)? = null, you: Pair<Double, Double>? = null, cantOpen: Map<String, String> = emptyMap()) {
     if (items.any { it.near }) return NearItems(items, pick, line, index, onIndex, onOpen, modifier, stale, onDirections, you, cantOpen)
+    if (contentRows(items)) return ContentRows(items, pick, line, onOpen, modifier, cantOpen)
     // The cards are never squeezed by a long answer above them (14 Dec): the column is at least the screen high with everything at the
     // bottom, and when answer + cards are taller than the screen it scrolls instead.
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -92,6 +100,57 @@ fun ItemScreen(items: List<ItemFact>, pick: String?, line: String?, index: Int, 
 }
 
 const val ITEM_PHOTO_TAG = "item-photo"
+const val CONTENT_ROW_TAG = "content-row"
+
+/**
+ * Content rather than products (owner, 24 Dec: episodes): found in one app and none has a price. Those show as rows ([ContentRows]); anything
+ * with a price, or from the web or several apps, keeps its cards. ponytail: price = product; a reviewed per-kind flag if a priceless product list reads badly as rows.
+ */
+internal fun contentRows(items: List<ItemFact>): Boolean =
+    items.isNotEmpty() && items.all { it.price == null && it.pkg != null && it.url == null && !it.near } && items.map { it.pkg }.distinct().size == 1
+
+/**
+ * Content rows (design-system §6, owner-approved mockup 24 Dec, option A): no card. Misura's line, the app's name as a group name, then
+ * one plain screen line per find, like Home's and Notes' lines: the cover at about its own size (Spotify's covers are 48 dp; a big card
+ * blew them up 3.5×), the title and its detail beside it. The pick says PICK after Misura's accent dot. A line opens its find.
+ * Photos are all or nothing per set, as on cards.
+ */
+@Composable
+private fun ContentRows(items: List<ItemFact>, pick: String?, line: String?, onOpen: (ItemFact) -> Unit, modifier: Modifier, cantOpen: Map<String, String>) {
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            Column(Modifier.heightIn(min = this@BoxWithConstraints.maxHeight).padding(bottom = M.p), verticalArrangement = Arrangement.Bottom) {
+                if (line != null) AnswerText(line, Modifier.padding(horizontal = M.gutter - M.m), aboveCards = true)
+                val photos = items.all { it.photo != null }
+                Column(Modifier.padding(horizontal = M.gutter).padding(top = 14.u)) {
+                    items.first().app?.let { Text(groupLabel(it), style = groupName, modifier = Modifier.padding(bottom = 4.u).semantics { heading() }) }
+                    items.forEach { i -> ContentRow(i, i.id == pick, photos, cantOpen[i.id]) { onOpen(i) } }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContentRow(i: ItemFact, isPick: Boolean, photo: Boolean, cantOpen: String?, onOpen: () -> Unit) = Row(
+    Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClickLabel = "Open ${i.title}", onClick = onOpen)
+        .padding(vertical = 6.u).testTag(CONTENT_ROW_TAG),
+    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.u),
+) {
+    if (photo) Box(Modifier.size(40.u).clip(RoundedCornerShape(8.dp)).background(M.sunk)) {
+        itemPhoto(i.photo, 240)?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+    }
+    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.u)) {
+        Text(i.title, style = ST.step.copy(fontWeight = FontWeight.Medium), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (isPick) {
+                Box(Modifier.size(5.u).background(M.orange, CircleShape))
+                Text("PICK", style = T.src.copy(color = M.text), maxLines = 1, modifier = Modifier.padding(start = 4.u, end = 6.u))
+            }
+            Text(cantOpen?.let(::cantOpenLine) ?: i.detail.orEmpty(), style = ST.date, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
 
 @Composable
 private fun NearItems(items: List<ItemFact>, pick: String?, line: String?, index: Int, onIndex: (Int) -> Unit, onOpen: (ItemFact) -> Unit, modifier: Modifier,

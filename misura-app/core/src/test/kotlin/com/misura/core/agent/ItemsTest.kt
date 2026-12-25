@@ -88,7 +88,7 @@ class ItemsTest {
         val (store, agent) = run(ScriptedBrain(call("use_app"), showI1()), FakeTool(useApp) { j(found) })
         val id = agent.start("jackets on vinted", TurnOrigin.OWNER); advanceUntilIdle()
         val s = store.load(id)!!
-        s.items shouldBe Items(listOf("i1", "i2"), "i1"); s.say shouldBe Say.Answer("The jacket"); s.places shouldBe null
+        s.items shouldBe Items(listOf("i1", "i2"), "i1", "The jacket"); s.say shouldBe Say.Answer("The jacket"); s.places shouldBe null
         s.status shouldBe SessionStatus.IDLE
     }
     @Test fun findAndShowInOneReplyWorks() = runTest {
@@ -111,7 +111,7 @@ class ItemsTest {
         val id = agent.start("x", TurnOrigin.OWNER); advanceUntilIdle()
         store.load(id)!!.let { it.places?.copy(turn = null) shouldBe Places(listOf("A"), "A"); it.items shouldBe null }
         agent.followUp(id, "and jackets"); advanceUntilIdle()
-        store.load(id)!!.let { it.items shouldBe Items(listOf("i1", "i2"), "i1"); it.places shouldBe null }
+        store.load(id)!!.let { it.items shouldBe Items(listOf("i1", "i2"), "i1", "The jacket"); it.places shouldBe null }
         agent.followUp(id, "back to food"); advanceUntilIdle()
         store.load(id)!!.let { it.places?.copy(turn = null) shouldBe Places(listOf("A"), "A"); it.items shouldBe null }
     }
@@ -285,7 +285,7 @@ class ItemsTest {
         val (store, agent) = run(ScriptedBrain(call("use_app"), both), FakeTool(useApp) { wall })
         val id = agent.start("jackets on vinted", TurnOrigin.OWNER); advanceUntilIdle()
         val s = store.load(id)!!
-        s.items shouldBe Items(listOf("i1", "i2"), "i1")
+        s.items shouldBe Items(listOf("i1", "i2"), "i1", "Found two before the sign-in.")
         s.say.shouldBeInstanceOf<Say.Question>().choices shouldBe listOf("Open Vinted to sign in", "Not now")
     }
     @Test fun aToolKnowsWhichSessionItRunsFor() = runTest {

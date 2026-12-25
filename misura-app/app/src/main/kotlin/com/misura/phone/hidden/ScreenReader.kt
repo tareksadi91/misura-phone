@@ -79,6 +79,7 @@ object SideKey {
 class MisuraAccessibility : AccessibilityService() {
     override fun onServiceConnected() {
         instance = this
+        com.misura.phone.widget.AppEventWatch.reset()
         A11yHeal.current?.serviceConnected()
         SideKey.load(this)
         // The system keeps this service bound, so it also holds the wake watcher when WorkingService could not start.
@@ -87,9 +88,13 @@ class MisuraAccessibility : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         // Windows came or went: every app the user now has on the main screen is told to the hand, which lets go of a screen it parked on that app.
         // (The window list is read here, not the event's package: at the state-changed event the list can still lag.)
+        // A reviewed app's own events (the gym check-in, 23 Dec): content changes are heard only while such an app is in front.
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) { com.misura.phone.widget.AppEventWatch.content(event.packageName?.toString()); return }
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED && event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val apps = ScreenReader.mainApps()
+        com.misura.phone.widget.AppEventWatch.windows(this, apps)
         val cb = ScreenReader.userOpened ?: return
-        ScreenReader.mainApps().forEach(cb)
+        apps.forEach(cb)
     }
     /** Learns the first vendor key with a scan code but no Android key code. Auto-repeats while held are dropped. */
     override fun onKeyEvent(e: KeyEvent): Boolean {

@@ -239,6 +239,9 @@ fun nudgeFor(root: UiNode, at: IntArray, w: Int, h: Int): Nudge? {
     return Nudge(d, y1, y1 + d, x)
 }
 
+/** The thing at [at] has a picture, whole or cut off: a button inside a row is a tile of its own with none (Codex). */
+fun hasPicture(root: UiNode, at: IntArray, w: Int, h: Int) = look(root, at, w, h)?.second != null
+
 /** The innermost of [tiles] when they all hold one another (one thing seen through its parts), else null (none, or two things). */
 fun oneThing(tiles: List<IntArray>): IntArray? {
     val inner = tiles.minByOrNull { it.area() } ?: return null

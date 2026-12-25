@@ -202,6 +202,18 @@ class ItemPhotoTest {
         (2437 + nudge.dy <= 2272 - h * 2 / 100) shouldBe true
     }
 
+    /** A "Play <title>" button inside an episode row: here it climbs to the row and its cover, the same tile as the title, so the scroll
+     *  repair sees one thing. Where a button is a tile of its own, it has no picture and the repair leaves it out (`hasPicture`, Codex). */
+    @Test fun aButtonInsideARowIsTheSameThingAsItsTitle() {
+        val row = n(b(42, 1900, 1038, 2300), clickable = true, kids = arrayOf(
+            n(b(42, 1900, 168, 2026)), n(b(201, 1910, 1020, 1960), "Episode three"),
+            n(b(900, 2200, 1000, 2290), desc = "Play Episode three", clickable = true),
+        ))
+        val r = root(n(b(0, 147, w, h), cls = "androidx.recyclerview.widget.RecyclerView", kids = arrayOf(row)))
+        hasPicture(r, b(201, 1910, 1020, 1960), w, h) shouldBe true
+        oneThing(listOf(photoOf(r, b(201, 1910, 1020, 1960), w, h)!!.first, photoOf(r, b(900, 2200, 1000, 2290), w, h)!!.first))!!.toList() shouldBe b(42, 1900, 1038, 2300).toList()
+    }
+
     @Test fun twoThingsWithNothingToTellThemApartHaveNoTile() {
         photoOf(root(n(b(0, 400, w, 700), kids = arrayOf(n(b(0, 400, w, 500), "a", true), n(b(0, 500, w, 600), "b", true)))), b(0, 400, w, 500), w, h)!!.first.list() shouldBe b(0, 400, w, 500).list()
         photoOf(root(), b(5000, 0, 5001, 1), w, h) shouldBe null

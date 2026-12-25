@@ -704,7 +704,8 @@ class UseApp(
                 val seen = flatten(root, W, H)
                 fun norm(x: String) = x.lowercase().trim().replace(Regex("\\s+"), " ")
                 // Same rule recording uses (onTile): the model may name a long title by its first words; several tiles = left to the model below.
-                val hits = seen.filter { e -> e.words.split(" / ").any { norm(it).contains(norm(title)) } && photoOf(root, e.bounds, W, H) != null }
+                // Only a thing with a picture (whole or cut) is the one being repaired: a "Play <title>" button inside the row has none (Codex).
+                val hits = seen.filter { e -> e.words.split(" / ").any { norm(it).contains(norm(title)) } && hasPicture(root, e.bounds, W, H) }
                 // ponytail: the match is unique on the current screen only. A second listing with the same title and price scrolling in while the
                 // first scrolls out would lend its photo (same facts, wrong twin's picture). Upgrade: require the tile to have moved by about the swipe distance.
                 // Tiles that hold one another are one thing: a row's buttons name its title too ("More options for <title>") and resolve

@@ -48,6 +48,19 @@ class SpotifyTool(
     // Each action needs its own ask: a "pause" never covers a skip or a play in the same turn (Codex P1). Code's own verbs, never the query.
     override fun ownerAction(args: JsonObject) = when (args.str("action")) { "play" -> "play something"; "pause" -> "pause"; "resume" -> "resume playback";
         "next" -> "skip to the next track"; "previous" -> "go back a track"; else -> null }
+    /** The choices this tool returned (uri or device id → Spotify's own label): what a yes to "Play X?" is matched against, never the model's words. */
+    // ponytail: in memory; after a restart a picked uri has no label, so only the owner's own words count (today's behaviour).
+    private val offered = java.util.concurrent.ConcurrentHashMap<String, String>()
+    override fun ownerTarget(args: JsonObject): String? {
+        val action = ownerAction(args) ?: return null
+        val what = when {
+            args.str("action") != "play" -> action
+            args.str("uri") != null -> args.str("uri")!!.let { uri -> offered[uri]?.let { "play “$it” ($uri)" } } ?: return null
+            else -> "play “${args.str("query")?.trim().orEmpty()}” (${args.str("kind") ?: "playlist"})"
+        }
+        val on = args.str("device")?.let { offered[it] ?: return null }
+        return if (on == null) what else "$what on $on"
+    }
     override fun label(args: JsonObject) = when (args.str("action")) { "play" -> "Playing on Spotify"; "now" -> "Checking Spotify"; else -> "Spotify" }
     override fun summary(result: JsonObject) = (result["playing"] as? JsonPrimitive)?.content
 
@@ -67,7 +80,7 @@ class SpotifyTool(
       // A dropped network or a timeout is a Spotify answer like any other, never a failed turn (Codex P2).
       catch (e: java.io.IOException) { err("Spotify couldn't be reached; try again in a moment.", "network") }
       catch (e: Refused) { err(e.message!!, e.code) }
-      catch (e: Ask) { buildJsonObject {
+      catch (e: Ask) { offered.putAll(e.choices); buildJsonObject {
           put("choices", buildJsonArray { e.choices.forEach { (id, label) -> add(buildJsonObject { put(e.field, id); put("label", label) }) } })
           put("ask", "Several fit: ask the owner which one, then call again with that choice's ${e.field}.") } }
 

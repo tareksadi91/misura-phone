@@ -65,7 +65,12 @@ enum class TurnOrigin { OWNER, SHORTCUT, ROUTINE, DEBUG, APP }
     /** Tools the turn these words began may not use (said by voice); kept so trying the same words again is limited the same way. */
     val deny: Set<String> = emptySet(),
     /** The words came by voice (a voice conversation's hand-over), never from "a call is open": a typed Home turn is false. Kept like [deny], so Try again and card taps go on as they were. */
-    val voice: Boolean = false)
+    val voice: Boolean = false,
+    /**
+     * The question Misura asked that these owner words answer, as code recorded it: the question line Home showed, or the voice's own spoken
+     * words just before the owner's reply. Never a yes the voice made up. Only the owner-ask check of a tool with an [Tool.ownerTarget] reads it.
+     */
+    val asked: String? = null)
 
 data class ToolSpec(val name: String, val description: String, val parameters: JsonObject)
 /** [id] is the model's own call id; null when the model gave none (then none goes back on the wire). */
@@ -156,6 +161,12 @@ interface Tool {
     val notDone: String? get() = null
     /** With [ownerRequest]: what the owner must have asked for in this call ("add", "edit", "delete"); null = this call needs no ask (a read). */
     fun ownerAction(args: JsonObject): String? = null
+    /**
+     * With [ownerRequest]: what exactly this call would change, in code's words ("play “Focus (by Me, 7 songs)” spotify:playlist:…"); a label
+     * comes from what the tool itself returned, never the model. Non-null lets a clear owner yes to Misura's question ([Turn.asked]) count
+     * as the ask when that question asked for this same thing; null (default) = only the owner's own words count. Playback only (26 Dec).
+     */
+    fun ownerTarget(args: JsonObject): String? = null
     /**
      * Words the user said while this tool is running. True = the tool took them and carries on from where it is;
      * false = it can't (the default): then the running work is stopped and the words start a new turn.

@@ -80,8 +80,9 @@ class VoiceDesk(
     private val scope: CoroutineScope,
     /** Opens a session with these words (and the transcript as background) and returns its id. */
     private val start: suspend (text: String, context: String?) -> String,
-    /** Says these words to the session; the job ends when the turn they began has ended (at once when a running step took them). */
-    private val followUp: suspend (id: String, text: String, context: String?) -> Job,
+    /** Says these words to the session; the job ends when the turn they began has ended (at once when a running step took them).
+     *  [asked]: the voice's own spoken question these words answer, or null. */
+    private val followUp: suspend (id: String, text: String, context: String?, asked: String?) -> Job,
     private val load: suspend (String) -> Session?,
     /** The owner's latest words in that session, wherever they were said. */
     private val latestWords: suspend (String) -> String?,
@@ -194,6 +195,8 @@ class VoiceDesk(
         val from: From, var deadline: Long? = null) {
         /** Which speaker call gave it to the voice (0 = not yet). */
         var given = 0
+        /** [Transcript.saidSoFar] when it was given: only a line the voice said after that can be its question (Codex: a late transcript left the old one). */
+        var saidBefore = 0
         /** Its speech request went out: from here it can take an answer. A yes over it counts (owner, 4 Dec); no playback check. */
         var spoken = false
         /** The first owner speech begun after it was spoken: only that turn can approve a readback (small talk between = read again). */
@@ -207,7 +210,8 @@ class VoiceDesk(
     private var watching = false
 
     // ---- Owner turns: one breath is one decision, against what was at the front when the owner began. ----
-    private class Start(val n: Int, val front: Item?)
+    /** [asked]: the voice's last spoken line when this owner speech began: the question it answers, whatever is said or transcribed after (Codex). */
+    private class Start(val n: Int, val front: Item?, val asked: String?)
     private var starts = 0
     private var lastStart: Start? = null
     private val startOf = HashMap<String, Start>()
@@ -296,7 +300,7 @@ class VoiceDesk(
     /** The owner began to speak: what is at the front and already asked for is what their words answer. */
     private fun begin(): Start {
         val front = floor.firstOrNull()?.takeIf { it.spoken && it.kind != FloorKind.RESULT }
-        val s = Start(++starts, front)
+        val s = Start(++starts, front, front?.let { transcript.lastSaid(after = it.saidBefore) })
         if (front != null && front.firstStart == 0) front.firstStart = s.n
         lastStart = s
         return s
@@ -416,7 +420,7 @@ class VoiceDesk(
         onStep("owner turn: " + (target?.let { "${it.kind.name.lowercase()} thread ${threadOf(it.session) ?: "?"}" } ?: "none") + ", ${b.calls.size} calls")
         when (target?.kind) {
             FloorKind.READBACK -> toReadback(target, cs, start, text, lastWords)
-            FloorKind.QUESTION -> toQuestion(target, cs, text)
+            FloorKind.QUESTION -> toQuestion(target, cs, text, start?.asked)
             else -> for (c in cs) when (c) {
                 // A yes the voice made up with nothing said since the readback was given: read it again (never a send).
                 is VoiceEvent.Answer -> if (start == null && head?.kind == FloorKind.READBACK && head.spoken) answerReadback(head, c.callId, c.send, first = false)
@@ -448,15 +452,18 @@ class VoiceDesk(
     }
 
     /** The owner's turn to Misura's question: its answer goes on in the question's thread, in the owner's own words; it never sends. */
-    private suspend fun toQuestion(item: Item, cs: List<VoiceEvent>, text: String) {
+    private suspend fun toQuestion(item: Item, cs: List<VoiceEvent>, text: String, asked: String?) {
         val n = threadOf(item.session)
         // The voice's answer tool, else the part it gave that thread, else the first part it gave no thread (the front's thread is the default).
         val answer = cs.firstOrNull { it is VoiceEvent.Answer } ?: cs.firstOrNull { it is VoiceEvent.HandOver && n != null && it.thread == n }
             ?: cs.firstOrNull { it is VoiceEvent.HandOver && it.thread == null }
         if (answer == null) { for (c in cs) if (c is VoiceEvent.HandOver) handOver(c.callId, c.thread, c.words ?: text); return } // other threads only: it still waits
         floor.remove(item); onStep("floor pop question thread $n: answered")
-        val words = ownWords(answer) ?: text.takeIf { it.isNotEmpty() && cs.size == 1 } ?: (answer as? VoiceEvent.Answer)?.let { if (it.send) "yes" else "no" } ?: text
-        handOver(id(answer), n, words)
+        val own = ownWords(answer) ?: text.takeIf { it.isNotEmpty() && cs.size == 1 }
+        val words = own ?: (answer as? VoiceEvent.Answer)?.let { if (it.send) "yes" else "no" } ?: text
+        // The question these words answer is what the voice actually said, never the card's line. Only the reply's own words answer it: a
+        // yes the voice made up answers nothing, even beside other words in the same breath (Astra; Codex P1).
+        handOver(id(answer), n, words, asked = own?.let { asked })
         for (c in cs) if (c !== answer) when (c) {
             is VoiceEvent.HandOver -> handOver(c.callId, c.thread, c.words ?: text)
             is VoiceEvent.Answer -> reply(c.callId, NOTHING_ASKED)
@@ -512,7 +519,7 @@ class VoiceDesk(
         reply(c.callId, STOPPED)
     }
 
-    private suspend fun handOver(call: String, thread: Int?, text: String) {
+    private suspend fun handOver(call: String, thread: Int?, text: String, asked: String? = null) {
         if (text.isEmpty()) { onStep("hand-over without words"); reply(call, NO_WORDS); return }
         onStep("hand-over (${text.length} chars)${thread?.let { " to thread $it" } ?: ""}")
         try {
@@ -529,7 +536,7 @@ class VoiceDesk(
                 look()
             } else {
                 stopped -= id; ours.getOrPut(id) { mutableListOf() } += text; register(id, call)
-                val job = followUp(id, text, context); running += id; scope.launch { job.join(); work.trySend { running -= id; look() } }
+                val job = followUp(id, text, context, asked); running += id; scope.launch { job.join(); work.trySend { running -= id; look() } }
             }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) { onStep("hand-over failed ${e.javaClass.simpleName}"); reply(call, FAILED) }
@@ -651,6 +658,7 @@ class VoiceDesk(
             if (head.call == null && !voiceReady) return false
             if (!fresh(head)) { requeue(head.session); return true }
             this.last = head.session
+            head.saidBefore = transcript.saidSoFar()
             head.given = if (head.call != null) reply(head.call!!, tag(head.session) + head.text) else tell(tag(head.session) + head.text)
             onStep("floor give ${head.kind.name.lowercase()} thread ${threadOf(head.session) ?: "?"} (${head.text.length} chars)")
             // Every item stays until its speech request went out (Codex P2, 16 Dec: a line lost while the provider still held it carries it

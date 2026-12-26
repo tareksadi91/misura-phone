@@ -80,6 +80,88 @@ class SpotifyRouteTest {
     private fun play(q: String) = buildJsonObject { put("action", "play"); put("query", q) }
     private fun plays(http: TinyHttp) = synchronized(http.requests) { http.requests.filter { it.path.startsWith("/v1/me/player/play") } }
 
+    /**
+     * One session, two owner turns, through the REAL owner-ask check: the first turn makes [first] calls and ends with Misura's [question]
+     * (null = a plain answer); the owner's [reply] (typed on Home, or by voice with [spoken] = what the voice said) makes the model call
+     * spotify with [call]. The checker stand-in answers only from what it is given: the owner's own "play …" words, or a whole yes to a
+     * question in the data that names this call's target. Returns the result of [call].
+     */
+    private fun exchange(tool: SpotifyTool, question: String?, reply: String, call: JsonObject, first: List<JsonObject> = emptyList(),
+                         voice: Boolean = false, spoken: String? = null, opening: String = "find me something for my run"): JsonObject? = runBlocking {
+        val results = mutableListOf<JsonObject>(); var step = 0
+        val script: List<Pair<String, JsonObject?>> = first.map { "spotify" to it } + ("text" to null) + ("spotify" to call) + ("text" to null)
+        val brain = object : Brain {
+            override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
+                if (tools.singleOrNull()?.name == OWNER_ASKED_TOOL) return BrainReply.Calls(buildJsonObject { put("role", "model") },
+                    listOf(ToolCall(null, OWNER_ASKED_TOOL, buildJsonObject { put("asked", checker(system, turns)) })))
+                turns.last().content["parts"]?.jsonArray?.mapNotNull { it.jsonObject["functionResponse"]?.jsonObject?.get("response")?.jsonObject }?.let { results += it }
+                val (kind, args) = script[step++]
+                if (kind == "text") { val line = if (step <= first.size + 1) question ?: "Okay." else "Done."
+                    return BrainReply.Text(buildJsonObject { put("role", "model"); putJsonArray("parts") { addJsonObject { put("text", line) } } }, line) }
+                return BrainReply.Calls(buildJsonObject { put("role", "model"); putJsonArray("parts") { addJsonObject { putJsonObject("functionCall") { put("name", "spotify"); put("args", args!!) } } } },
+                    listOf(ToolCall(null, "spotify", args!!)))
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val sessions = InMemorySessionStoreForTest()
+        val agent = Agent(sessions, brain, listOf(tool), System::currentTimeMillis, scope)
+        suspend fun settled(id: String) = withTimeout(10_000) { while (sessions.load(id)?.status !in setOf(SessionStatus.IDLE, SessionStatus.FAILED)) delay(10) }
+        val id = agent.start(opening, TurnOrigin.OWNER, voice = voice); settled(id)
+        val before = results.size
+        agent.followUp(id, reply, voice = voice, asked = spoken).join(); settled(id)
+        scope.cancel(); results.drop(before).lastOrNull()
+    }
+    private fun checker(system: String, turns: List<Turn>): Boolean {
+        val texts = turns.map { it.content["parts"]!!.jsonArray.first().jsonObject["text"]!!.jsonPrimitive.content }
+        val last = texts.last().trim().lowercase().trimEnd('.', '!')
+        if (last.startsWith("play")) return true
+        if ("misura_asked" !in system) return false
+        val data = texts.getOrNull(texts.size - 2)?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() } ?: return false
+        val label = Regex("“(.+?)”").find(data["this_call"]!!.jsonPrimitive.content)?.groupValues?.get(1) ?: return false
+        return last in setOf("yes", "yeah", "yes please") && data["misura_asked"]!!.jsonPrimitive.content.contains(label, ignoreCase = true)
+    }
+
+    /** 26 Dec: "Should I play …?" "Yes." was refused twice and nothing played. A yes to the question Home showed now plays, once. */
+    @Test fun aYesToTheQuestionHomeShowedPlaysOnce() = spotify().use { http ->
+        val r = exchange(SpotifyTool(auth(http), { false }, api = http.base), "Should I play Morning Run?", "Yes.", play("morning run"))!!
+        assertEquals(r.toString(), "Playing Morning Run on Pixel.", r["playing"]?.jsonPrimitive?.content)
+        assertTrue(plays(http).single().body.contains("spotify:playlist:own1"))
+    }
+    @Test fun aYesToTheQuestionTheVoiceSaidPlaysOnce() = spotify().use { http ->
+        val r = exchange(SpotifyTool(auth(http), { false }, api = http.base), "Should I play Morning Run?", "yes", play("morning run"),
+            voice = true, spoken = "Want me to put on your Morning Run playlist?")!!
+        assertNotNull(r.toString(), r["playing"])
+        assertEquals(1, plays(http).size)
+    }
+    /** A yes the voice made up carries no question: refused as before, whatever the card said. */
+    @Test fun aYesTheVoiceMadeUpPlaysNothing() = spotify().use { http ->
+        val r = exchange(SpotifyTool(auth(http), { false }, api = http.base), "Should I play Morning Run?", "yes", play("morning run"), voice = true, spoken = null)!!
+        assertEquals("owner_not_asked:model_no", errorCode(r))
+        assertEquals(emptyList<Any>(), plays(http))
+    }
+    @Test fun aYesToADifferentThingPlaysNothing() = spotify().use { http ->
+        val r = exchange(SpotifyTool(auth(http), { false }, api = http.base), "Should I play Morning Run?", "yes",
+            buildJsonObject { put("action", "play"); put("query", "Song"); put("kind", "track") })!!
+        assertEquals("owner_not_asked:model_no", errorCode(r))
+        assertEquals(emptyList<Any>(), plays(http))
+    }
+    @Test fun aYesWithNoQuestionPlaysNothing() = spotify().use { http ->
+        val r = exchange(SpotifyTool(auth(http), { false }, api = http.base), null, "yes", play("morning run"))!!
+        assertEquals("owner_not_asked:model_no", errorCode(r))
+        assertEquals(emptyList<Any>(), plays(http))
+    }
+    /** Two playlists called "Focus": the uri decides, and its label comes from Spotify's own choices, never the model's words (Astra P2). */
+    @Test fun aYesToOneOfTwoSameNamedPlaylistsPlaysOnlyThatOne() = spotify().use { http ->
+        val focus = play("focus"); val q = "Should I play Focus (by someone, 7 songs)?"
+        fun pick(uri: String) = buildJsonObject { put("action", "play"); put("query", "Focus (by someone, 7 songs)"); put("uri", uri) }
+        val wrong = exchange(SpotifyTool(auth(http), { false }, api = http.base), q, "yes", pick("spotify:playlist:f1"), first = listOf(focus), opening = "play focus")!!
+        assertEquals("owner_not_asked:model_no", errorCode(wrong))
+        assertEquals(emptyList<Any>(), plays(http))
+        val right = exchange(SpotifyTool(auth(http), { false }, api = http.base), q, "yes", pick("spotify:playlist:f2"), first = listOf(focus), opening = "play focus")!!
+        assertNotNull(right.toString(), right["playing"])
+        assertTrue(plays(http).single().body.contains("spotify:playlist:f2"))
+    }
+
     @Test fun theOwnersOwnPlaylistPlaysOnTheActiveDevice() = spotify().use { http ->
         val r = turn(SpotifyTool(auth(http), { false }, api = http.base), play("morning run"))!!
         assertEquals("Playing Morning Run on Pixel.", r["playing"]!!.jsonPrimitive.content)

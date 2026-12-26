@@ -44,7 +44,7 @@ internal class VoiceWork(private val scope: CoroutineScope, private val agent: (
         // Both sides of the talk, kept with the last conversation whether or not it has a session: a click within RESUME_MS carries it on.
         val transcript = if (active) prev!!.transcript.also { it.carry() } else Transcript(now)
         return VoiceDesk(scope, { text, context -> agent().start(text, TurnOrigin.OWNER, DENIED, voice = true, context = context) },
-            { id, text, context -> agent().followUp(id, text, deny = DENIED, voice = true, context = context) }, load,
+            { id, text, context, asked -> agent().followUp(id, text, deny = DENIED, voice = true, context = context, asked = asked) }, load,
             { com.misura.core.agent.ownerUtterances(turns(it)).lastOrNull() }, reply, onStep = { lastAt = now(); onStep(it) }, resume = resume,
             handedOver = if (resume != null) prev.ownWords else emptyList(), transcript = transcript,
             waitingForApproval = { agent().awaitingApproval(it) }, sends = sends(),

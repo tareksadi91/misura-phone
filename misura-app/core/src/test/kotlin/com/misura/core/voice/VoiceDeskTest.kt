@@ -3,6 +3,7 @@ package com.misura.core.voice
 import com.misura.core.agent.MessageCard
 import com.misura.core.agent.*
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import kotlinx.coroutines.CompletableDeferred
@@ -22,8 +23,10 @@ class VoiceDeskTest {
         val sessions = mutableMapOf<String, Session>(); var typed: String? = null
         /** The background each hand-over carried (the voice transcript), in order. */
         val ctx = mutableListOf<String?>()
+        /** The question each follow-up answered, as the voice said it (null = none). */
+        val questions = mutableListOf<String?>()
         val desk = VoiceDesk(scope, { t, c -> asked += "start:$t"; ctx += c; sessions["s"] = Session("s", SessionStatus.THINKING, 0, 0); "s" },
-            { id, t, c -> asked += "more:$t"; ctx += c; sessions[id] = sessions[id]!!.copy(status = SessionStatus.THINKING); CompletableDeferred<Unit>().also { jobs += it } },
+            { id, t, c, q -> asked += "more:$t"; ctx += c; questions += q; sessions[id] = sessions[id]!!.copy(status = SessionStatus.THINKING); CompletableDeferred<Unit>().also { jobs += it } },
             { sessions[it] }, { typed ?: asked.last().substringAfter(":") }, { c, t -> replies += c to untag(t) })
         fun heard(t: String, id: String = t, final: Boolean = true) = desk.on(VoiceEvent.Heard(id, t, final))
         /** Most cases here go on with the same request (corrections), thread 1; [thread] = null is a new request, its own thread. */
@@ -128,7 +131,7 @@ class VoiceDeskTest {
     @Test fun aCarriedOnSessionKeepsWhatTheLastConversationHandedOver() = runTest {
         val replies = mutableListOf<Pair<String, String>>()
         var s = Session("s", SessionStatus.THINKING, 0, 0)
-        val desk = VoiceDesk(this, { _, _ -> error("no new session") }, { _, _, _ -> Job().also { it.complete() } }, { s }, { "quiet open late" }, { c, t -> replies += c to untag(t) },
+        val desk = VoiceDesk(this, { _, _ -> error("no new session") }, { _, _, _, _ -> Job().also { it.complete() } }, { s }, { "quiet open late" }, { c, t -> replies += c to untag(t) },
             resume = "s", handedOver = listOf("coffee", "quiet"))
         desk.on(VoiceEvent.Heard("i", "open late", true)); desk.on(VoiceEvent.HandOver("c", 1)); testScheduler.runCurrent()
         s = s.copy(status = SessionStatus.IDLE, say = Say.Answer("Place")); desk.settled(s); advanceUntilIdle()
@@ -140,12 +143,12 @@ class VoiceDeskTest {
         val replies = mutableListOf<Pair<String, String>>()
         var s: Session? = Session("s", SessionStatus.THINKING, 0, 0)
         val turn = Job()
-        val desk = VoiceDesk(this, { _, _ -> "s" }, { _, _, _ -> turn }, { s }, { null }, { c, t -> replies += c to untag(t) }, resume = "s")
+        val desk = VoiceDesk(this, { _, _ -> "s" }, { _, _, _, _ -> turn }, { s }, { null }, { c, t -> replies += c to untag(t) }, resume = "s")
         desk.on(VoiceEvent.Heard("i", "more", true)); desk.on(VoiceEvent.HandOver("c", 1)); testScheduler.runCurrent()
         s = null; turn.complete(); advanceUntilIdle()
         replies shouldBe listOf("c" to VoiceDesk.FAILED)
         desk.close()
-        val failing = VoiceDesk(this, { _, _ -> "s" }, { _, _, _ -> Job() }, { error("store down") }, { null }, { c, t -> replies += c to untag(t) }, resume = "s")
+        val failing = VoiceDesk(this, { _, _ -> "s" }, { _, _, _, _ -> Job() }, { error("store down") }, { null }, { c, t -> replies += c to untag(t) }, resume = "s")
         failing.on(VoiceEvent.Heard("j", "again", true)); failing.on(VoiceEvent.HandOver("d", 1)); advanceUntilIdle()
         replies.last() shouldBe ("d" to VoiceDesk.FAILED)
         failing.close()
@@ -177,7 +180,7 @@ class VoiceDeskTest {
     }
     @Test fun aFailedHandOverSaysSo() = runTest {
         val replies = mutableListOf<String>()
-        val desk = VoiceDesk(this, { _, _ -> error("store down") }, { _, _, _ -> Job() }, { null }, { null }, { _, t -> replies += t })
+        val desk = VoiceDesk(this, { _, _ -> error("store down") }, { _, _, _, _ -> Job() }, { null }, { null }, { _, t -> replies += t })
         desk.on(VoiceEvent.Heard("i", "x", true)); desk.on(VoiceEvent.HandOver("a")); advanceUntilIdle()
         replies shouldBe listOf(VoiceDesk.FAILED); desk.close()
     }
@@ -186,7 +189,7 @@ class VoiceDeskTest {
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
         repeat(200) {
             val asked = CompletableDeferred<String>()
-            val desk = VoiceDesk(scope, { t, _ -> asked.complete(t); "s" }, { _, _, _ -> Job() }, { null }, { null }, { _, _ -> }, holdMs = 10_000)
+            val desk = VoiceDesk(scope, { t, _ -> asked.complete(t); "s" }, { _, _, _, _ -> Job() }, { null }, { null }, { _, _ -> }, holdMs = 10_000)
             repeat(20) { i -> desk.on(VoiceEvent.Heard("$i", "$i", true)) }; desk.on(VoiceEvent.HandOver("a"))
             kotlinx.coroutines.withTimeout(5_000) { asked.await() } shouldBe (0..19).joinToString(" ")
             desk.close()
@@ -245,6 +248,52 @@ class VoiceDeskTest {
     }
     /** Owner, 15 Dec: a line that already names the options was followed by the card's buttons as a spoken list ("Choices: Walk, Bike,
      *  Transit."). The line is said as it is; the buttons go along only as a note for the voice, never as a list to read out. */
+    /** 26 Dec pocket: "Should I play …?" "Yes." The follow-up carries what the voice actually said, so the owner-ask check can read a bare yes. */
+    @Test fun aReplyToAQuestionCarriesWhatTheVoiceSaid() = rig {
+        heard("play something for running"); call("a"); step(); settle("Should I play Morning Run?"); step()
+        desk.on(VoiceEvent.Said("o1", "Want me to play your Morning Run playlist?")); step()
+        heard("yes", "y"); call("b"); step()
+        asked.last() shouldBe "more:yes"
+        questions shouldBe listOf<String?>("Want me to play your Morning Run playlist?")
+    }
+    /** Codex P1: a wordless answer_send beside the owner's other words in one breath is still a yes the voice made up. */
+    @Test fun aMadeUpYesBesideOtherWordsCarriesNoQuestion() = rig {
+        heard("play something for running"); call("a"); step(); settle("Should I play Morning Run?"); step()
+        desk.on(VoiceEvent.Said("o1", "Want me to play your Morning Run playlist?")); step()
+        heard("what's the weather", "w"); desk.on(VoiceEvent.Calls(listOf(VoiceEvent.Answer("b", send = true), VoiceEvent.HandOver("c", null)), "w")); go()
+        asked shouldContain "more:yes" // the made-up yes still goes over, as before
+        questions.size shouldBe asked.count { it.startsWith("more:") }
+        questions.all { it == null } shouldBe true
+    }
+    /** Codex P2: the voice says "Let me do that" after the owner's yes, before handing over; the question is still what came before the yes. */
+    @Test fun whatTheVoiceSaysAfterTheYesIsNotTheQuestion() = rig {
+        heard("play something for running"); call("a"); step(); settle("Should I play Morning Run?"); step()
+        desk.on(VoiceEvent.Said("o1", "Want me to play your Morning Run playlist?")); heard("yes", "y")
+        desk.on(VoiceEvent.Said("o2", "Let me do that.")); call("b"); step()
+        questions shouldBe listOf<String?>("Want me to play your Morning Run playlist?")
+    }
+    /** Codex re-check: the ack can come before the yes's final transcript, and a split reply can go over before it: the question is still what was said when the owner began. */
+    @Test fun theQuestionIsWhatWasSaidWhenTheOwnerBegan() = rig {
+        heard("play something for running"); call("a"); step(); settle("Should I play Morning Run?"); step()
+        desk.on(VoiceEvent.Said("o1", "Want me to play your Morning Run playlist?")); step()
+        heard("yes, and what time", "y", final = false); desk.on(VoiceEvent.Said("o2", "Let me do that.")); step()
+        desk.on(VoiceEvent.HandOver("b", 1, "yes")); step()
+        questions shouldBe listOf<String?>("Want me to play your Morning Run playlist?")
+    }
+    /** Codex round 3: the new question's transcript comes only after the owner began; the old question must not stand in for it. */
+    @Test fun anEarlierLineNeverStandsInForALateQuestion() = rig {
+        desk.on(VoiceEvent.Said("o0", "Want me to play Morning Run?")); step()
+        heard("play something for the evening"); call("a"); step(); settle("Should I play Evening Mix?"); step()
+        heard("yes", "y"); desk.on(VoiceEvent.Said("o1", "Want me to play Evening Mix?")); call("b"); step()
+        asked.last() shouldBe "more:yes"
+        questions shouldBe listOf<String?>(null)
+    }
+    @Test fun wordsWithNoQuestionInFrontCarryNone() = rig {
+        heard("coffee"); call("a"); step(); settle("Cafe A is open."); step()
+        desk.on(VoiceEvent.Said("o1", "Cafe A is open.")); heard("and tea"); call("b"); step()
+        questions shouldBe listOf<String?>(null)
+    }
+
     @Test fun aQuestionsOptionsAreNotAddedAsASpokenList() {
         val line = "37 minutes on foot, 10 by bike, 11 by tram. How do you want to go?"
         val said = VoiceDesk.spoken(Session("s", SessionStatus.IDLE, 0, 0, say = Say.Question(line, listOf("Walk", "Bike", "Transit"))))

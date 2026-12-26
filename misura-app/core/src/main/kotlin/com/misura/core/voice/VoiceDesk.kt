@@ -208,7 +208,8 @@ class VoiceDesk(
     private var watching = false
 
     // ---- Owner turns: one breath is one decision, against what was at the front when the owner began. ----
-    private class Start(val n: Int, val front: Item?)
+    /** [asked]: the voice's last spoken line when this owner speech began: the question it answers, whatever is said or transcribed after (Codex). */
+    private class Start(val n: Int, val front: Item?, val asked: String?)
     private var starts = 0
     private var lastStart: Start? = null
     private val startOf = HashMap<String, Start>()
@@ -297,7 +298,7 @@ class VoiceDesk(
     /** The owner began to speak: what is at the front and already asked for is what their words answer. */
     private fun begin(): Start {
         val front = floor.firstOrNull()?.takeIf { it.spoken && it.kind != FloorKind.RESULT }
-        val s = Start(++starts, front)
+        val s = Start(++starts, front, front?.let { transcript.lastSaid() })
         if (front != null && front.firstStart == 0) front.firstStart = s.n
         lastStart = s
         return s
@@ -417,7 +418,7 @@ class VoiceDesk(
         onStep("owner turn: " + (target?.let { "${it.kind.name.lowercase()} thread ${threadOf(it.session) ?: "?"}" } ?: "none") + ", ${b.calls.size} calls")
         when (target?.kind) {
             FloorKind.READBACK -> toReadback(target, cs, start, text, lastWords)
-            FloorKind.QUESTION -> toQuestion(target, cs, text)
+            FloorKind.QUESTION -> toQuestion(target, cs, text, start?.asked)
             else -> for (c in cs) when (c) {
                 // A yes the voice made up with nothing said since the readback was given: read it again (never a send).
                 is VoiceEvent.Answer -> if (start == null && head?.kind == FloorKind.READBACK && head.spoken) answerReadback(head, c.callId, c.send, first = false)
@@ -449,7 +450,7 @@ class VoiceDesk(
     }
 
     /** The owner's turn to Misura's question: its answer goes on in the question's thread, in the owner's own words; it never sends. */
-    private suspend fun toQuestion(item: Item, cs: List<VoiceEvent>, text: String) {
+    private suspend fun toQuestion(item: Item, cs: List<VoiceEvent>, text: String, asked: String?) {
         val n = threadOf(item.session)
         // The voice's answer tool, else the part it gave that thread, else the first part it gave no thread (the front's thread is the default).
         val answer = cs.firstOrNull { it is VoiceEvent.Answer } ?: cs.firstOrNull { it is VoiceEvent.HandOver && n != null && it.thread == n }
@@ -460,7 +461,7 @@ class VoiceDesk(
         val words = own ?: (answer as? VoiceEvent.Answer)?.let { if (it.send) "yes" else "no" } ?: text
         // The question these words answer is what the voice actually said, never the card's line. Only the reply's own words answer it: a
         // yes the voice made up answers nothing, even beside other words in the same breath (Astra; Codex P1).
-        handOver(id(answer), n, words, asked = own?.let { transcript.lastAsked() })
+        handOver(id(answer), n, words, asked = own?.let { asked })
         for (c in cs) if (c !== answer) when (c) {
             is VoiceEvent.HandOver -> handOver(c.callId, c.thread, c.words ?: text)
             is VoiceEvent.Answer -> reply(c.callId, NOTHING_ASKED)

@@ -272,6 +272,14 @@ class VoiceDeskTest {
         desk.on(VoiceEvent.Said("o2", "Let me do that.")); call("b"); step()
         questions shouldBe listOf<String?>("Want me to play your Morning Run playlist?")
     }
+    /** Codex re-check: the ack can come before the yes's final transcript, and a split reply can go over before it: the question is still what was said when the owner began. */
+    @Test fun theQuestionIsWhatWasSaidWhenTheOwnerBegan() = rig {
+        heard("play something for running"); call("a"); step(); settle("Should I play Morning Run?"); step()
+        desk.on(VoiceEvent.Said("o1", "Want me to play your Morning Run playlist?")); step()
+        heard("yes, and what time", "y", final = false); desk.on(VoiceEvent.Said("o2", "Let me do that.")); step()
+        desk.on(VoiceEvent.HandOver("b", 1, "yes")); step()
+        questions shouldBe listOf<String?>("Want me to play your Morning Run playlist?")
+    }
     @Test fun wordsWithNoQuestionInFrontCarryNone() = rig {
         heard("coffee"); call("a"); step(); settle("Cafe A is open."); step()
         desk.on(VoiceEvent.Said("o1", "Cafe A is open.")); heard("and tea"); call("b"); step()

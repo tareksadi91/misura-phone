@@ -57,9 +57,9 @@ class SpotifyRouteTest {
     private var devicesLeft = ArrayDeque<String>()
 
     /** Runs one owner turn: the model calls spotify with [args]; the isolated owner check answers [asked]. */
-    private fun turn(tool: SpotifyTool, args: JsonObject, asked: Boolean = true, words: String = "play my morning run playlist"): JsonObject? =
-        turnAll(tool, listOf(args), { asked }, words).lastOrNull()
-    private fun turnAll(tool: SpotifyTool, calls: List<JsonObject>, asked: (String) -> Boolean, words: String): List<JsonObject> = runBlocking {
+    private fun turn(tool: SpotifyTool, args: JsonObject, asked: Boolean = true, words: String = "play my morning run playlist", origin: TurnOrigin = TurnOrigin.OWNER): JsonObject? =
+        turnAll(tool, listOf(args), { asked }, words, origin).lastOrNull()
+    private fun turnAll(tool: SpotifyTool, calls: List<JsonObject>, asked: (String) -> Boolean, words: String, origin: TurnOrigin = TurnOrigin.OWNER): List<JsonObject> = runBlocking {
         val results = mutableListOf<JsonObject>(); var step = 0
         val brain = object : Brain {
             override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
@@ -73,7 +73,7 @@ class SpotifyRouteTest {
         }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val sessions = InMemorySessionStoreForTest()
-        val id = Agent(sessions, brain, listOf(tool), System::currentTimeMillis, scope).start(words, TurnOrigin.OWNER)
+        val id = Agent(sessions, brain, listOf(tool), System::currentTimeMillis, scope).start(words, origin)
         withTimeout(10_000) { while (sessions.load(id)?.status !in setOf(SessionStatus.IDLE, SessionStatus.FAILED)) delay(10) }
         scope.cancel(); results
     }
@@ -131,6 +131,14 @@ class SpotifyRouteTest {
         val r = turn(SpotifyTool(auth(http), { false }, api = http.base), play("morning run"), asked = false)!!
         assertTrue(r.toString(), r["error"]!!.jsonPrimitive.content.contains("playback change"))
         assertEquals(emptyList<Any>(), plays(http))
+        // 26 Dec phone: two refusals in a row and the trace could not say why. Now it does, as one word (never the owner's words).
+        assertEquals("owner_not_asked:model_no", errorCode(r))
+    }
+
+    @Test fun wordsThatAreNotTheOwnersSayWhyNothingPlayed() = spotify().use { http ->
+        val r = turn(SpotifyTool(auth(http), { false }, api = http.base), play("morning run"), origin = TurnOrigin.DEBUG)!!
+        assertEquals(emptyList<Any>(), plays(http))
+        assertEquals("owner_not_asked:non_owner", errorCode(r))
     }
 
     @Test fun twoOfTheOwnersPlaylistsWithTheSameNameAreAskedAboutThenTheChosenOnePlaysOnce() = spotify().use { http ->

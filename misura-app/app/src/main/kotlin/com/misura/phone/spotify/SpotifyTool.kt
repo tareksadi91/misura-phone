@@ -36,7 +36,9 @@ class SpotifyTool(
     override val spec = ToolSpec("spotify",
         "The owner's own Spotify account. action = play (query = what to play, kind = playlist | track | album | artist; " +
             "default playlist: the owner's own playlists first), pause, resume, next, previous, or now (what is playing). " +
-            "When the result lists choices, ask the owner which one, then call the same action again with that choice's uri (or device).",
+            "When the result lists choices, ask the owner which one, then call the same action again with that choice's uri (or device). " +
+            // 26 Dec phone: "play" on one of five found items came here by title, was refused twice, and never played; the hand plays a find in ~6 s.
+            "Something use_app found in this conversation (an item with an id) plays with use_app item = its id and goal = \"play\", never here by its title.",
         schema("action" to "string", "query" to "string", "kind" to "string", "uri" to "string", "device" to "string"))
     override val app = "com.spotify.music"
     override val acts = true

@@ -259,7 +259,7 @@ class ChatDrafterTest {
             r.tasks.save(r.tasks.load(card.taskId)!!.copy(state = state))
             r.sessions.load(id)!!.message shouldBe card
             val speech = mutableListOf<String>()
-            val desk = VoiceDesk(this, { _, _ -> id }, { _, _, _ -> error("no follow-up") }, r.sessions::load,
+            val desk = VoiceDesk(this, { _, _ -> id }, { _, _, _, _ -> error("no follow-up") }, r.sessions::load,
                 { "check status" }, { _, text -> speech += text.replace(Regex("^\\[thread \\d+\\] "), "") }, waitingForApproval = r.agent::awaitingApproval)
             desk.on(VoiceEvent.Heard("status", "check status", true)); desk.on(VoiceEvent.HandOver("status")); advanceUntilIdle()
             speech.single() shouldBe "Check the message status on the phone."

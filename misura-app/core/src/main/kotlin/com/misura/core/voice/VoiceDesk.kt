@@ -80,8 +80,9 @@ class VoiceDesk(
     private val scope: CoroutineScope,
     /** Opens a session with these words (and the transcript as background) and returns its id. */
     private val start: suspend (text: String, context: String?) -> String,
-    /** Says these words to the session; the job ends when the turn they began has ended (at once when a running step took them). */
-    private val followUp: suspend (id: String, text: String, context: String?) -> Job,
+    /** Says these words to the session; the job ends when the turn they began has ended (at once when a running step took them).
+     *  [asked]: the voice's own spoken question these words answer, or null. */
+    private val followUp: suspend (id: String, text: String, context: String?, asked: String?) -> Job,
     private val load: suspend (String) -> Session?,
     /** The owner's latest words in that session, wherever they were said. */
     private val latestWords: suspend (String) -> String?,
@@ -455,8 +456,10 @@ class VoiceDesk(
             ?: cs.firstOrNull { it is VoiceEvent.HandOver && it.thread == null }
         if (answer == null) { for (c in cs) if (c is VoiceEvent.HandOver) handOver(c.callId, c.thread, c.words ?: text); return } // other threads only: it still waits
         floor.remove(item); onStep("floor pop question thread $n: answered")
-        val words = ownWords(answer) ?: text.takeIf { it.isNotEmpty() && cs.size == 1 } ?: (answer as? VoiceEvent.Answer)?.let { if (it.send) "yes" else "no" } ?: text
-        handOver(id(answer), n, words)
+        val own = ownWords(answer) ?: text.takeIf { it.isNotEmpty() && cs.size == 1 }
+        val words = own ?: (answer as? VoiceEvent.Answer)?.let { if (it.send) "yes" else "no" } ?: text
+        // The question these words answer is what the voice actually said, never the card's line; a yes the voice made up answers nothing (Astra).
+        handOver(id(answer), n, words, asked = if (own != null || text.isNotEmpty()) transcript.lastAsked() else null)
         for (c in cs) if (c !== answer) when (c) {
             is VoiceEvent.HandOver -> handOver(c.callId, c.thread, c.words ?: text)
             is VoiceEvent.Answer -> reply(c.callId, NOTHING_ASKED)
@@ -512,7 +515,7 @@ class VoiceDesk(
         reply(c.callId, STOPPED)
     }
 
-    private suspend fun handOver(call: String, thread: Int?, text: String) {
+    private suspend fun handOver(call: String, thread: Int?, text: String, asked: String? = null) {
         if (text.isEmpty()) { onStep("hand-over without words"); reply(call, NO_WORDS); return }
         onStep("hand-over (${text.length} chars)${thread?.let { " to thread $it" } ?: ""}")
         try {
@@ -529,7 +532,7 @@ class VoiceDesk(
                 look()
             } else {
                 stopped -= id; ours.getOrPut(id) { mutableListOf() } += text; register(id, call)
-                val job = followUp(id, text, context); running += id; scope.launch { job.join(); work.trySend { running -= id; look() } }
+                val job = followUp(id, text, context, asked); running += id; scope.launch { job.join(); work.trySend { running -= id; look() } }
             }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) { onStep("hand-over failed ${e.javaClass.simpleName}"); reply(call, FAILED) }

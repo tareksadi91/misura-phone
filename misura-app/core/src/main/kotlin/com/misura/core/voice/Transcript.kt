@@ -50,6 +50,9 @@ class Transcript(private val clock: () -> Long = { 0L }) {
         fit()
     }
 
+    /** The voice's last spoken line before the owner's latest words: the question those words answer, if it asked one. Null = none. */
+    @Synchronized fun lastAsked(): String? = lines.lastOrNull { it.who != "Owner" }?.let { it.text + it.mark }
+
     /** Everything so far came from the last conversation, carried on by a click. */
     @Synchronized fun carry() = lines.forEach { it.carried = true }
     /** The carried-on session is gone (cleared on the phone): its talk goes with it; this conversation's own lines stay. */

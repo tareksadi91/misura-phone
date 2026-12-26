@@ -46,6 +46,7 @@ class MediaTool(
     // Each action needs its own ask: a "pause" never covers a skip in the same turn. Code's own verbs.
     override fun ownerAction(args: JsonObject) = when (args.str("action")) {
         "pause" -> "pause"; "resume" -> "resume playback"; "next" -> "skip to the next track"; "previous" -> "go back a track"; else -> null }
+    override fun ownerTarget(args: JsonObject) = ownerAction(args)?.let { "$it “${args.str("app") ?: "whatever is playing"}”" }
     override fun label(args: JsonObject) = when (args.str("action")) {
         "now" -> "Checking what's playing"; "pause" -> "Pausing"; "resume" -> "Resuming"; "next" -> "Next track"; "previous" -> "Previous track"; else -> "Media" }
     override fun summary(result: JsonObject) = (result["playing"] as? JsonPrimitive)?.content

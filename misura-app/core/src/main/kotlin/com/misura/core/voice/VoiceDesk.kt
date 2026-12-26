@@ -458,8 +458,9 @@ class VoiceDesk(
         floor.remove(item); onStep("floor pop question thread $n: answered")
         val own = ownWords(answer) ?: text.takeIf { it.isNotEmpty() && cs.size == 1 }
         val words = own ?: (answer as? VoiceEvent.Answer)?.let { if (it.send) "yes" else "no" } ?: text
-        // The question these words answer is what the voice actually said, never the card's line; a yes the voice made up answers nothing (Astra).
-        handOver(id(answer), n, words, asked = if (own != null || text.isNotEmpty()) transcript.lastAsked() else null)
+        // The question these words answer is what the voice actually said, never the card's line. Only the reply's own words answer it: a
+        // yes the voice made up answers nothing, even beside other words in the same breath (Astra; Codex P1).
+        handOver(id(answer), n, words, asked = own?.let { transcript.lastAsked() })
         for (c in cs) if (c !== answer) when (c) {
             is VoiceEvent.HandOver -> handOver(c.callId, c.thread, c.words ?: text)
             is VoiceEvent.Answer -> reply(c.callId, NOTHING_ASKED)

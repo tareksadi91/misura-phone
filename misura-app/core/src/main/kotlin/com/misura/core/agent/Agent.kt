@@ -518,7 +518,7 @@ class Agent(
         // The same words keep the same origin: a saved prompt tried again is still not the owner's words (legacy null stays null).
         turn(sessionId, buildJsonObject { put("role", "user"); put("parts", JsonArray(texts)) }, last.origin,
             // The owner's words keep the limit they were said under (Codex P1); a routine's retry tap gives every tool, as before.
-            if (last.origin == TurnOrigin.OWNER) last.deny else emptySet(), voice = last.voice)
+            if (last.origin == TurnOrigin.OWNER) last.deny else emptySet(), voice = last.voice, asked = last.asked)
     }
 
     /**

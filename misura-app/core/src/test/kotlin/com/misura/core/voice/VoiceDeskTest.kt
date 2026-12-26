@@ -3,6 +3,7 @@ package com.misura.core.voice
 import com.misura.core.agent.MessageCard
 import com.misura.core.agent.*
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import kotlinx.coroutines.CompletableDeferred
@@ -255,12 +256,21 @@ class VoiceDeskTest {
         asked.last() shouldBe "more:yes"
         questions shouldBe listOf<String?>("Want me to play your Morning Run playlist?")
     }
-    /** A yes the voice made up (its answer tool, nothing said) goes over as "yes" but answers no question: it can't count as the owner's ask. */
-    @Test fun aYesTheVoiceMadeUpCarriesNoQuestion() = rig {
+    /** Codex P1: a wordless answer_send beside the owner's other words in one breath is still a yes the voice made up. */
+    @Test fun aMadeUpYesBesideOtherWordsCarriesNoQuestion() = rig {
         heard("play something for running"); call("a"); step(); settle("Should I play Morning Run?"); step()
         desk.on(VoiceEvent.Said("o1", "Want me to play your Morning Run playlist?")); step()
-        desk.on(VoiceEvent.SpeechStarted); desk.on(VoiceEvent.Answer("b", send = true)); go()
+        heard("what's the weather", "w"); desk.on(VoiceEvent.Calls(listOf(VoiceEvent.Answer("b", send = true), VoiceEvent.HandOver("c", null)), "w")); go()
+        asked shouldContain "more:yes" // the made-up yes still goes over, as before
+        questions.size shouldBe asked.count { it.startsWith("more:") }
         questions.all { it == null } shouldBe true
+    }
+    /** Codex P2: the voice says "Let me do that" after the owner's yes, before handing over; the question is still what came before the yes. */
+    @Test fun whatTheVoiceSaysAfterTheYesIsNotTheQuestion() = rig {
+        heard("play something for running"); call("a"); step(); settle("Should I play Morning Run?"); step()
+        desk.on(VoiceEvent.Said("o1", "Want me to play your Morning Run playlist?")); heard("yes", "y")
+        desk.on(VoiceEvent.Said("o2", "Let me do that.")); call("b"); step()
+        questions shouldBe listOf<String?>("Want me to play your Morning Run playlist?")
     }
     @Test fun wordsWithNoQuestionInFrontCarryNone() = rig {
         heard("coffee"); call("a"); step(); settle("Cafe A is open."); step()

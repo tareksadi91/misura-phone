@@ -50,8 +50,14 @@ class Transcript(private val clock: () -> Long = { 0L }) {
         fit()
     }
 
-    /** The voice's last spoken line before the owner's latest words: the question those words answer, if it asked one. Null = none. */
-    @Synchronized fun lastAsked(): String? = lines.lastOrNull { it.who != "Owner" }?.let { it.text + it.mark }
+    /**
+     * The voice's last spoken line before the owner's latest words: the question those words answer, if it asked one. What the voice says
+     * after them ("Let me do that" before handing over, Codex P2) is not it. Null = no owner words or nothing said before them.
+     */
+    @Synchronized fun lastAsked(): String? {
+        val reply = lines.indexOfLast { it.who == "Owner" }
+        return lines.take(maxOf(reply, 0)).lastOrNull { it.who != "Owner" }?.let { it.text + it.mark }
+    }
 
     /** Everything so far came from the last conversation, carried on by a click. */
     @Synchronized fun carry() = lines.forEach { it.carried = true }

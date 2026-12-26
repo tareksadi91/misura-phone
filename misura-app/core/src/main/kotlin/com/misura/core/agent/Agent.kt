@@ -679,23 +679,26 @@ class Agent(
             return if (index < 0) null else authorized!!.removeAt(index).args
         }
         // Same isolation as ownerArgs: only the owner's own turns and today's date. One yes/no per tool and action, per turn; anything but a clear yes refuses.
-        val ownerAsks = mutableMapOf<Triple<String, String, List<String>>, Boolean>()
-        suspend fun ownerAsked(name: String, action: String): Boolean {
+        // Per check: null = the owner asked; else why not, one word for the trace (26 Dec: two refusals in a row and no way to tell why).
+        val ownerAsks = mutableMapOf<Triple<String, String, List<String>>, String?>()
+        suspend fun ownerRefusal(name: String, action: String): String? {
             val history = store.turns(id)
-            if (!latestWordsAreOwners(history)) return false
+            if (!latestWordsAreOwners(history)) return "non_owner"
             // Words a running step took are not in the thread yet: no check has seen them, so a change waits (the model hears the refusal).
-            if (queues[id]?.let { q -> synchronized(steering) { q.said.isNotEmpty() } } == true) return false
+            if (queues[id]?.let { q -> synchronized(steering) { q.said.isNotEmpty() } } == true) return "pending_speech"
             // The answer belongs to the owner's words as the check saw them: new words (steering) always get a fresh check.
             val seen = ownerUtterances(history)
-            ownerAsks[Triple(name, action, seen)]?.let { return it }
+            Triple(name, action, seen).let { k -> if (k in ownerAsks) return ownerAsks[k] }
             if (++calls > maxCalls) throw TooManySteps()
             val date = java.time.Instant.ofEpochMilli(clock()).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
             val subject = tools.getValue(name).ownerSubject
             val reply = withTimeout(callTimeoutMs) { brain.next("Today is $date. Did the owner, in their own latest words, ask to $action $subject? Answer with the tool.", ownerMemoryTurns(history), listOf(OWNER_ASKED)) }
             reply.usage?.let { onStep("session $id owner-ask check: ${it.line()}") }
             val answer = (reply as? BrainReply.Calls)?.calls?.singleOrNull()?.takeIf { it.name == OWNER_ASKED_TOOL }?.args?.get("asked")
-            return ((answer as? JsonPrimitive)?.takeIf { !it.isString }?.content == "true").also { ownerAsks[Triple(name, action, seen)] = it }
+            val why = when ((answer as? JsonPrimitive)?.takeIf { !it.isString }?.content) { "true" -> null; "false" -> "model_no"; else -> "invalid_reply" }
+            return why.also { ownerAsks[Triple(name, action, seen)] = it }
         }
+        suspend fun ownerAsked(name: String, action: String): Boolean = ownerRefusal(name, action) == null
         suspend fun memoryArgs(t: Tool, args: JsonObject): JsonObject? {
             if (t !is MemoryTargets || !args.containsKey("replaces")) return args
             val topic = args.text("replaces") ?: return null
@@ -842,6 +845,7 @@ class Agent(
                                 }
                             }
                             else -> tools[c.name]?.let { t ->
+                                var refused: String? = null // why the owner-ask check said no, set by its branch below
                                 if (handed.isNotEmpty() && (c.name to t.effectKey(c.args)) in handed) error("not done again: this was already handed over in this turn", "repeat")
                                 else if (c.name == "use_app" && c.args.text("app") in handedApps) error("not done: this turn already handed something to that app; do not do it again there", "repeat_app")
                                 else if (t.userOnly && outside) {
@@ -855,8 +859,8 @@ class Agent(
                                     if (asked) unsaved[c.name] = NOT_SAVED_AFTER_OUTSIDE
                                     error("not done: you read outside text in this turn, so nothing is written to memory now. If the user asked for it themselves, tell them to say it again on its own.", "after_outside_text")
                                 }
-                                else if (t.ownerRequest && t.ownerAction(c.args)?.let { !ownerAsked(c.name, it) } == true)
-                                    error(t.ownerRefusal, "owner_not_asked")
+                                else if (t.ownerRequest && t.ownerAction(c.args)?.let { ownerRefusal(c.name, it) }?.also { why -> refused = why } != null)
+                                    error(t.ownerRefusal, "owner_not_asked:$refused")
                                 else {
                                     // The note's modality is the turn's own flag; whatever the model wrote there is replaced.
                                     val args = if (t.userOnly) ownerArgs(c.name)?.let { memoryArgs(t, it) }

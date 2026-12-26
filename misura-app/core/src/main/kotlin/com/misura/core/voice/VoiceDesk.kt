@@ -195,6 +195,8 @@ class VoiceDesk(
         val from: From, var deadline: Long? = null) {
         /** Which speaker call gave it to the voice (0 = not yet). */
         var given = 0
+        /** [Transcript.saidSoFar] when it was given: only a line the voice said after that can be its question (Codex: a late transcript left the old one). */
+        var saidBefore = 0
         /** Its speech request went out: from here it can take an answer. A yes over it counts (owner, 4 Dec); no playback check. */
         var spoken = false
         /** The first owner speech begun after it was spoken: only that turn can approve a readback (small talk between = read again). */
@@ -298,7 +300,7 @@ class VoiceDesk(
     /** The owner began to speak: what is at the front and already asked for is what their words answer. */
     private fun begin(): Start {
         val front = floor.firstOrNull()?.takeIf { it.spoken && it.kind != FloorKind.RESULT }
-        val s = Start(++starts, front, front?.let { transcript.lastSaid() })
+        val s = Start(++starts, front, front?.let { transcript.lastSaid(after = it.saidBefore) })
         if (front != null && front.firstStart == 0) front.firstStart = s.n
         lastStart = s
         return s
@@ -656,6 +658,7 @@ class VoiceDesk(
             if (head.call == null && !voiceReady) return false
             if (!fresh(head)) { requeue(head.session); return true }
             this.last = head.session
+            head.saidBefore = transcript.saidSoFar()
             head.given = if (head.call != null) reply(head.call!!, tag(head.session) + head.text) else tell(tag(head.session) + head.text)
             onStep("floor give ${head.kind.name.lowercase()} thread ${threadOf(head.session) ?: "?"} (${head.text.length} chars)")
             // Every item stays until its speech request went out (Codex P2, 16 Dec: a line lost while the provider still held it carries it

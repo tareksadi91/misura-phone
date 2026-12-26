@@ -10,7 +10,7 @@ import com.misura.core.agent.rankMemory
  * marks and line breaks. [clock] stamps [changedAt], the conversation's last line, for carrying it on to the next click.
  */
 class Transcript(private val clock: () -> Long = { 0L }) {
-    private class Line(val id: String?, val who: String, var text: String) {
+    private class Line(val id: String?, val who: String, var text: String, val n: Int = 0) {
         var over = false
         /** From a conversation this one carried on. */
         var carried = false
@@ -39,7 +39,7 @@ class Transcript(private val clock: () -> Long = { 0L }) {
         val words = text.trim()
         if (words.isEmpty()) return
         val line = lines.lastOrNull { it.id == itemId }
-        if (line != null) { line.text = words; touched() } else add(Line(itemId, "Misura", words).also { if (cut.remove(itemId)) it.over = true })
+        if (line != null) { line.text = words; touched() } else add(Line(itemId, "Misura", words, ++saidLines).also { if (cut.remove(itemId)) it.over = true })
     }
 
     @Synchronized fun talkedOver(itemIds: Collection<String>) {
@@ -50,8 +50,12 @@ class Transcript(private val clock: () -> Long = { 0L }) {
         fit()
     }
 
-    /** The voice's last spoken line so far, or null. */
-    @Synchronized fun lastSaid(): String? = lines.lastOrNull { it.who != "Owner" }?.let { it.text + it.mark }
+    /** How many lines the voice has said so far: a mark for [lastSaid]. */
+    @Synchronized fun saidSoFar(): Int = saidLines
+    private var saidLines = 0
+
+    /** The voice's last spoken line, only if it came after mark [after] ([saidSoFar] then); else null. */
+    @Synchronized fun lastSaid(after: Int): String? = lines.lastOrNull { it.who != "Owner" }?.takeIf { it.n > after }?.let { it.text + it.mark }
 
     /** Everything so far came from the last conversation, carried on by a click. */
     @Synchronized fun carry() = lines.forEach { it.carried = true }

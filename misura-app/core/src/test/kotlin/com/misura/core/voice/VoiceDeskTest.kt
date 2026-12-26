@@ -280,6 +280,14 @@ class VoiceDeskTest {
         desk.on(VoiceEvent.HandOver("b", 1, "yes")); step()
         questions shouldBe listOf<String?>("Want me to play your Morning Run playlist?")
     }
+    /** Codex round 3: the new question's transcript comes only after the owner began; the old question must not stand in for it. */
+    @Test fun anEarlierLineNeverStandsInForALateQuestion() = rig {
+        desk.on(VoiceEvent.Said("o0", "Want me to play Morning Run?")); step()
+        heard("play something for the evening"); call("a"); step(); settle("Should I play Evening Mix?"); step()
+        heard("yes", "y"); desk.on(VoiceEvent.Said("o1", "Want me to play Evening Mix?")); call("b"); step()
+        asked.last() shouldBe "more:yes"
+        questions shouldBe listOf<String?>(null)
+    }
     @Test fun wordsWithNoQuestionInFrontCarryNone() = rig {
         heard("coffee"); call("a"); step(); settle("Cafe A is open."); step()
         desk.on(VoiceEvent.Said("o1", "Cafe A is open.")); heard("and tea"); call("b"); step()

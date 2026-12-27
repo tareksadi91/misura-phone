@@ -6,6 +6,8 @@ import com.misura.phone.access.AppAccess
 
 /** Reads notifications unless their exact package is blocked here or protected from the agent ([AppAccess]). */
 class MisuraListener : NotificationListenerService() {
+    /** Keys of notifications seen posted since the listener started, so the diagnostics log tells a new one from an update in place. */
+    private val seen: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private val access by lazy { NotificationAccess(this) }
     override fun onListenerConnected() {
         AppAccess.init(this)
@@ -24,9 +26,18 @@ class MisuraListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val c = capture(sbn) ?: return
-        runCatching { ProbeLog.append(this, sbn.packageName, c) }
+        runCatching {
+            val importance = Ranking().takeIf { currentRanking?.getRanking(sbn.key, it) == true }?.importance
+            ProbeLog.append(this, sbn.packageName, c, ProbeLog.marks(sbn, importance, update = !seen.add(sbn.key)))
+        }
         onCaptured?.invoke(sbn, c)
         onShown?.invoke(sbn, c)
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification, rankingMap: RankingMap, reason: Int) {
+        if (sbn.packageName == packageName || !access.allows(sbn.packageName) || !AppAccess.allows(sbn.packageName)) return
+        seen.remove(sbn.key)
+        runCatching { ProbeLog.removed(this, sbn.packageName, Integer.toHexString(sbn.key.hashCode()), reason) }
     }
 
     /** The notification as read, or null when its package is Misura, blocked here or protected from the agent. */

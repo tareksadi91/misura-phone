@@ -22,22 +22,53 @@ object ProbeLog {
         clean(file(ctx), BuildConfig.DIAGNOSTICS, System.currentTimeMillis())
     }
 
-    @Synchronized fun append(ctx: Context, pkg: String, c: Captured) {
+    @Synchronized fun append(ctx: Context, pkg: String, c: Captured, marks: Map<String, String> = emptyMap()) {
         clean(ctx)
-        append(file(ctx), pkg, c, BuildConfig.DIAGNOSTICS, System.currentTimeMillis())
+        append(file(ctx), pkg, c, BuildConfig.DIAGNOSTICS, System.currentTimeMillis(), marks)
     }
 
-    internal fun append(file: File, pkg: String, c: Captured, debug: Boolean, now: Long) {
-        clean(file, debug, now)
-        if (!debug) return
-        val line = buildJsonObject {
-            put("at", now); put("pkg", pkg.take(255))
+    /** Notification [key] (opaque hash) went away: [reason] is Android's REASON_* number (8 = the app cancelled it, 2 = swiped). */
+    @Synchronized fun removed(ctx: Context, pkg: String, key: String, reason: Int) {
+        clean(ctx)
+        write(file(ctx), BuildConfig.DIAGNOSTICS, System.currentTimeMillis()) { put("pkg", pkg.take(255)); put("key", key); put("removed", reason) }
+    }
+
+    internal fun append(file: File, pkg: String, c: Captured, debug: Boolean, now: Long, marks: Map<String, String> = emptyMap()) =
+        write(file, debug, now) {
+            put("pkg", pkg.take(255))
             put("replyAction", c.replyActionIndex ?: -1); put("authRequired", c.replyAuthRequired)
             put("messageCount", c.msgs.size)
-        }.toString() + "\n"
+            marks.forEach { (k, v) -> put(k, v.take(64)) }
+        }
+
+    private fun write(file: File, debug: Boolean, now: Long, fields: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit) {
+        clean(file, debug, now)
+        if (!debug) return
+        val line = buildJsonObject { put("at", now); fields() }.toString() + "\n"
         file.parentFile?.mkdirs()
         if (file.length() + line.toByteArray(Charsets.UTF_8).size > MAX_BYTES) file.writeText("")
         file.appendText(line)
+    }
+
+    /**
+     * How a notification is built, never what it says: which one ([id]), its channel and category, Android's flags (ongoing, foreground
+     * service, promoted Live Update…), the template, whether the app draws its own view, and whether title, text, progress or a running
+     * clock are set. Read to learn what an app's live notification (a rental, a delivery) looks like (live tile plan, 27 Dec).
+     */
+    fun marks(sbn: android.service.notification.StatusBarNotification, importance: Int?, update: Boolean): Map<String, String> {
+        val n = sbn.notification; val x = n.extras
+        @Suppress("DEPRECATION") val custom = n.contentView != null || n.bigContentView != null || n.headsUpContentView != null
+        return buildMap {
+            put("key", Integer.toHexString(sbn.key.hashCode())); put("update", update.toString()); put("importance", importance?.toString().orEmpty())
+            put("tap", n.contentIntent?.let { if (android.os.Build.VERSION.SDK_INT >= 31 && it.isActivity) "activity" else "other" } ?: "none")
+            put("channel", n.channelId.orEmpty()); put("category", n.category.orEmpty())
+            put("flags", Integer.toHexString(n.flags)); put("template", x.getString(android.app.Notification.EXTRA_TEMPLATE).orEmpty().substringAfterLast('$'))
+            put("custom", custom.toString()); put("promoteAsked", x.getBoolean("android.requestPromotedOngoing").toString())
+            put("title", (x.getCharSequence(android.app.Notification.EXTRA_TITLE) != null).toString())
+            put("text", (x.getCharSequence(android.app.Notification.EXTRA_TEXT) != null).toString())
+            put("progress", (x.getInt(android.app.Notification.EXTRA_PROGRESS_MAX) > 0 || x.getBoolean(android.app.Notification.EXTRA_PROGRESS_INDETERMINATE)).toString())
+            put("clock", x.getBoolean(android.app.Notification.EXTRA_SHOW_CHRONOMETER).toString())
+        }
     }
 
     internal fun clean(file: File, debug: Boolean, now: Long) {

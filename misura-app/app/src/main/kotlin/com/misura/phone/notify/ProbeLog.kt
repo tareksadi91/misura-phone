@@ -69,6 +69,9 @@ object ProbeLog {
             put("hasTitle", (x.getCharSequence(android.app.Notification.EXTRA_TITLE) != null).toString())
             put("hasText", (x.getCharSequence(android.app.Notification.EXTRA_TEXT) != null || x.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT) != null).toString())
             put("progress", (x.getInt(android.app.Notification.EXTRA_PROGRESS_MAX) > 0 || x.getBoolean(android.app.Notification.EXTRA_PROGRESS_INDETERMINATE)).toString())
+            // What could fill the tile's cover: a big picture, the large icon (a car, a restaurant), the app's colour (live tile, 27 Dec).
+            put("picture", (x.containsKey(android.app.Notification.EXTRA_PICTURE) || x.containsKey(android.app.Notification.EXTRA_PICTURE_ICON)).toString())
+            put("largeIcon", (n.getLargeIcon() != null).toString()); put("color", if (n.color != 0) Integer.toHexString(n.color) else "")
             put("clock", x.getBoolean(android.app.Notification.EXTRA_SHOW_CHRONOMETER).toString())
             // The notification's time lies ahead (an ETA) or the clock counts down. ponytail: whether Android actually shows it (show-when,
             // MetricStyle's own timers) is not derived; the template says MetricStyle.

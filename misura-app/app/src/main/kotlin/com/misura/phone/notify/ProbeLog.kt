@@ -61,14 +61,20 @@ object ProbeLog {
         return buildMap {
             put("key", Integer.toHexString(sbn.key.hashCode())); put("update", update.toString()); put("importance", importance?.toString().orEmpty())
             put("tap", n.contentIntent?.let { if (android.os.Build.VERSION.SDK_INT >= 31 && it.isActivity) "activity" else "other" } ?: "none")
-            put("channel", n.channelId.orEmpty()); put("category", n.category.orEmpty())
-            put("flags", Integer.toHexString(n.flags)); put("template", x.getString(android.app.Notification.EXTRA_TEMPLATE).orEmpty().substringAfterLast('$'))
+            // Channel ids are the app's own strings (a chat app can put a conversation id in them): an opaque hash, matched to `dumpsys
+            // notification` on the phone by hand. Category and template only when they are Android's own names.
+            put("channel", n.channelId?.let { Integer.toHexString(it.hashCode()) }.orEmpty()); put("category", n.category?.takeIf { it in CATEGORIES }.orEmpty())
+            put("flags", Integer.toHexString(n.flags)); put("template", x.getString(android.app.Notification.EXTRA_TEMPLATE)?.takeIf { it.startsWith("android.app.Notification$") }?.substringAfterLast('$').orEmpty())
             put("custom", custom.toString()); put("promoteAsked", x.getBoolean("android.requestPromotedOngoing").toString())
             put("title", (x.getCharSequence(android.app.Notification.EXTRA_TITLE) != null).toString())
-            put("text", (x.getCharSequence(android.app.Notification.EXTRA_TEXT) != null).toString())
+            put("text", (x.getCharSequence(android.app.Notification.EXTRA_TEXT) != null || x.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT) != null).toString())
             put("progress", (x.getInt(android.app.Notification.EXTRA_PROGRESS_MAX) > 0 || x.getBoolean(android.app.Notification.EXTRA_PROGRESS_INDETERMINATE)).toString())
             put("clock", x.getBoolean(android.app.Notification.EXTRA_SHOW_CHRONOMETER).toString())
         }
+    }
+
+    private val CATEGORIES = with(android.app.Notification::class.java) {
+        fields.filter { it.name.startsWith("CATEGORY_") && it.type == String::class.java }.mapNotNull { runCatching { it.get(null) as String }.getOrNull() }.toSet()
     }
 
     internal fun clean(file: File, debug: Boolean, now: Long) {

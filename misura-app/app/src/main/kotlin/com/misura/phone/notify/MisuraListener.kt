@@ -17,6 +17,8 @@ class MisuraListener : NotificationListenerService() {
         if (com.misura.phone.sleep.SleepMode.get(this) != com.misura.phone.sleep.Variant.OFF) com.misura.phone.work.WorkingService.ensure(this)
         // What is already in the shade when the listener (re)connects, after an update or a restart mid-trip, goes through the same checks
         // to [onShown] (trip facts), never to the inbox router: those were routed when they were posted.
+        // Already in the shade = seen: their next post is an update in place (diagnostics log).
+        runCatching { activeNotifications.forEach { seen.add(it.key) } }
         onShown?.let { shown -> runCatching { activeNotifications.toList() }.getOrDefault(emptyList()).forEach { sbn -> capture(sbn)?.let { shown(sbn, it) } } }
         // Media sessions are read through this same access (habit widgets, 18 Dec): their initial state is read now.
         onConnection?.invoke(true)

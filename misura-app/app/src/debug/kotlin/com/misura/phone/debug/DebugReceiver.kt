@@ -124,14 +124,16 @@ class DebugReceiver : BroadcastReceiver() {
                         if (i.getStringExtra("clear") == "yes") out.delete()
                         else { val lines = t.read(i.getStringExtra("session")).takeLast(5_000); out.writeText(lines.joinToString("\n", postfix = "\n")); Log.i("MisuraTrace", "exported ${lines.size} lines") }
                     }
-                    "forget-debug" -> {
+                    "forget-debug" -> MisuraGraph.scope.launch {
                         // Deletes every conversation the debug `ask` started (first words marked DEBUG), never one the owner began, through
-                        // the agent's own delete (drafts retired first). M0 ends with it, so test runs leave nothing in Earlier.
+                        // the agent's own delete (drafts retired first). M0 ends with it, so test runs leave nothing in Earlier. Its own job, not
+                        // the broadcast's: a long Earlier takes longer than Android lets a broadcast run (phone, 27 Dec: ANR at 60 s).
                         val gone = MisuraGraph.sessions.recent(5000).filter { s ->
                             MisuraGraph.sessions.turns(s.id).firstOrNull { it.role == "user" }?.origin == com.misura.core.agent.TurnOrigin.DEBUG
                         }
-                        gone.forEach { MisuraGraph.agent.delete(it.id).await() }
-                        Log.i("MisuraDebug", "forget-debug: ${gone.size}")
+                        Log.i("MisuraDebug", "forget-debug: deleting ${gone.size}")
+                        gone.forEach { runCatching { MisuraGraph.agent.delete(it.id).await() } }
+                        Log.i("MisuraDebug", "forget-debug: done ${gone.size}")
                     }
                     "reset" -> {
                         val now = System.currentTimeMillis()

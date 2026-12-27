@@ -66,8 +66,8 @@ object ProbeLog {
             put("channel", n.channelId?.let { Integer.toHexString(it.hashCode()) }.orEmpty()); put("category", n.category?.takeIf { it in CATEGORIES }.orEmpty())
             put("flags", Integer.toHexString(n.flags)); put("template", x.getString(android.app.Notification.EXTRA_TEMPLATE)?.removePrefix("android.app.Notification$")?.takeIf { it in TEMPLATES }.orEmpty())
             put("custom", custom.toString()); put("promoteAsked", x.getBoolean("android.requestPromotedOngoing").toString())
-            put("title", (x.getCharSequence(android.app.Notification.EXTRA_TITLE) != null).toString())
-            put("text", (x.getCharSequence(android.app.Notification.EXTRA_TEXT) != null || x.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT) != null).toString())
+            put("hasTitle", (x.getCharSequence(android.app.Notification.EXTRA_TITLE) != null).toString())
+            put("hasText", (x.getCharSequence(android.app.Notification.EXTRA_TEXT) != null || x.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT) != null).toString())
             put("progress", (x.getInt(android.app.Notification.EXTRA_PROGRESS_MAX) > 0 || x.getBoolean(android.app.Notification.EXTRA_PROGRESS_INDETERMINATE)).toString())
             put("clock", x.getBoolean(android.app.Notification.EXTRA_SHOW_CHRONOMETER).toString())
         }

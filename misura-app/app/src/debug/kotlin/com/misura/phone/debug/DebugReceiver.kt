@@ -36,6 +36,7 @@ import kotlinx.coroutines.launch
  *   removes one; `widget` alone lists ids. Phase 1 of Home widgets (18 Dec): how the first habits are made; release builds have no receiver.
  * `media`: for each active media session (through the listener's access) logs the package, whether it has a duration (and its ms), whether it
  *   has a media id (and a short hash of it), a short hash of (title, duration), the playback state and position. Never a title (habit done rule check, 18 Dec).
+ * `forget-debug`: deletes every conversation the debug `ask` started (first words marked DEBUG), never the owner's; M0 ends with it.
  * `reset`: closes every open expectation and cancels every unfinished task that can be cancelled (manual testing).
  */
 class DebugReceiver : BroadcastReceiver() {
@@ -122,6 +123,15 @@ class DebugReceiver : BroadcastReceiver() {
                         val out = java.io.File(ctx.filesDir, "trace-export.jsonl")
                         if (i.getStringExtra("clear") == "yes") out.delete()
                         else { val lines = t.read(i.getStringExtra("session")).takeLast(5_000); out.writeText(lines.joinToString("\n", postfix = "\n")); Log.i("MisuraTrace", "exported ${lines.size} lines") }
+                    }
+                    "forget-debug" -> {
+                        // Deletes every conversation the debug `ask` started (first words marked DEBUG), never one the owner began, through
+                        // the agent's own delete (drafts retired first). M0 ends with it, so test runs leave nothing in Earlier.
+                        val gone = MisuraGraph.sessions.recent(5000).filter { s ->
+                            MisuraGraph.sessions.turns(s.id).firstOrNull { it.role == "user" }?.origin == com.misura.core.agent.TurnOrigin.DEBUG
+                        }
+                        gone.forEach { MisuraGraph.agent.delete(it.id).await() }
+                        Log.i("MisuraDebug", "forget-debug: ${gone.size}")
                     }
                     "reset" -> {
                         val now = System.currentTimeMillis()

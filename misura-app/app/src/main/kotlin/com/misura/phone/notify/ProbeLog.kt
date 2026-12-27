@@ -70,7 +70,9 @@ object ProbeLog {
             put("hasText", (x.getCharSequence(android.app.Notification.EXTRA_TEXT) != null || x.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT) != null).toString())
             put("progress", (x.getInt(android.app.Notification.EXTRA_PROGRESS_MAX) > 0 || x.getBoolean(android.app.Notification.EXTRA_PROGRESS_INDETERMINATE)).toString())
             put("clock", x.getBoolean(android.app.Notification.EXTRA_SHOW_CHRONOMETER).toString())
-            put("future", (n.`when` > System.currentTimeMillis() && x.getBoolean(android.app.Notification.EXTRA_SHOW_WHEN)).toString()) // an ETA shown as time left
+            // The notification's time lies ahead (an ETA) or the clock counts down. ponytail: whether Android actually shows it (show-when,
+            // MetricStyle's own timers) is not derived; the template says MetricStyle.
+            put("future", (n.`when` > System.currentTimeMillis() || x.getBoolean(android.app.Notification.EXTRA_CHRONOMETER_COUNT_DOWN)).toString())
         }
     }
 

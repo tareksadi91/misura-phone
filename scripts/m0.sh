@@ -96,6 +96,6 @@ tap Remove; sleep 4
 ask "List my routines";                           row 14 "Routine remove" "$(pass '[[ $text == *"0 routines"* ]]') $(echo "$text" | cut -c1-160)"
 a input keyevent KEYCODE_HOME
 # Leave Earlier as the owner left it: delete only the conversations this run's debug asks started.
-a "am broadcast -n com.misura.phone/.debug.DebugReceiver --es cmd forget-debug" >/dev/null; sleep 3
+a "am broadcast -n com.misura.phone/.debug.DebugReceiver --es cmd forget-debug" >/dev/null  # runs on in the app after the broadcast returns
 echo; echo "Hand tasks 15–25: see docs/M0.md. Detail: detail.md" >> "$out"
 cat "$out"

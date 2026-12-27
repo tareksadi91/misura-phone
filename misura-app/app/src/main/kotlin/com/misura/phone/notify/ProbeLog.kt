@@ -70,11 +70,12 @@ object ProbeLog {
             put("hasText", (x.getCharSequence(android.app.Notification.EXTRA_TEXT) != null || x.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT) != null).toString())
             put("progress", (x.getInt(android.app.Notification.EXTRA_PROGRESS_MAX) > 0 || x.getBoolean(android.app.Notification.EXTRA_PROGRESS_INDETERMINATE)).toString())
             put("clock", x.getBoolean(android.app.Notification.EXTRA_SHOW_CHRONOMETER).toString())
+            put("future", (n.`when` > System.currentTimeMillis() && x.getBoolean(android.app.Notification.EXTRA_SHOW_WHEN)).toString()) // an ETA shown as time left
         }
     }
 
     private val TEMPLATES = setOf("BigTextStyle", "BigPictureStyle", "InboxStyle", "MessagingStyle", "MediaStyle", "DecoratedCustomViewStyle",
-        "DecoratedMediaCustomViewStyle", "CallStyle", "ProgressStyle")
+        "DecoratedMediaCustomViewStyle", "CallStyle", "ProgressStyle", "MetricStyle")
     private val CATEGORIES = with(android.app.Notification::class.java) {
         fields.filter { it.name.startsWith("CATEGORY_") && it.type == String::class.java }.mapNotNull { runCatching { it.get(null) as String }.getOrNull() }.toSet()
     }

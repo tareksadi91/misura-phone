@@ -64,7 +64,7 @@ object ProbeLog {
             // Channel ids are the app's own strings (a chat app can put a conversation id in them): an opaque hash, matched to `dumpsys
             // notification` on the phone by hand. Category and template only when they are Android's own names.
             put("channel", n.channelId?.let { Integer.toHexString(it.hashCode()) }.orEmpty()); put("category", n.category?.takeIf { it in CATEGORIES }.orEmpty())
-            put("flags", Integer.toHexString(n.flags)); put("template", x.getString(android.app.Notification.EXTRA_TEMPLATE)?.takeIf { it.startsWith("android.app.Notification$") }?.substringAfterLast('$').orEmpty())
+            put("flags", Integer.toHexString(n.flags)); put("template", x.getString(android.app.Notification.EXTRA_TEMPLATE)?.removePrefix("android.app.Notification$")?.takeIf { it in TEMPLATES }.orEmpty())
             put("custom", custom.toString()); put("promoteAsked", x.getBoolean("android.requestPromotedOngoing").toString())
             put("title", (x.getCharSequence(android.app.Notification.EXTRA_TITLE) != null).toString())
             put("text", (x.getCharSequence(android.app.Notification.EXTRA_TEXT) != null || x.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT) != null).toString())
@@ -73,6 +73,8 @@ object ProbeLog {
         }
     }
 
+    private val TEMPLATES = setOf("BigTextStyle", "BigPictureStyle", "InboxStyle", "MessagingStyle", "MediaStyle", "DecoratedCustomViewStyle",
+        "DecoratedMediaCustomViewStyle", "CallStyle", "ProgressStyle")
     private val CATEGORIES = with(android.app.Notification::class.java) {
         fields.filter { it.name.startsWith("CATEGORY_") && it.type == String::class.java }.mapNotNull { runCatching { it.get(null) as String }.getOrNull() }.toSet()
     }

@@ -26,10 +26,12 @@ class MisuraListener : NotificationListenerService() {
     override fun onListenerDisconnected() { if (instance === this) { instance = null; onConnection?.invoke(false) } }
     override fun onDestroy() { if (instance === this) { instance = null; onConnection?.invoke(false) }; super.onDestroy() }
 
-    override fun onNotificationPosted(sbn: StatusBarNotification) {
+    override fun onNotificationPosted(sbn: StatusBarNotification) = posted(sbn, null)
+    override fun onNotificationPosted(sbn: StatusBarNotification, rankingMap: RankingMap) = posted(sbn, rankingMap)
+    private fun posted(sbn: StatusBarNotification, rankingMap: RankingMap?) {
         val c = capture(sbn) ?: return
         runCatching {
-            val importance = Ranking().takeIf { currentRanking?.getRanking(sbn.key, it) == true }?.importance
+            val importance = Ranking().takeIf { rankingMap?.getRanking(sbn.key, it) == true }?.importance // the ranking sent with this post, not a later one
             ProbeLog.append(this, sbn.packageName, c, ProbeLog.marks(sbn, importance, update = !seen.add(sbn.key)))
         }
         onCaptured?.invoke(sbn, c)

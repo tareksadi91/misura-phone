@@ -36,4 +36,13 @@ class ProbeLogTest {
         ProbeLog.clean(file, debug = true, now = 102)
         assertFalse(file.exists())
     }
+
+    @Test fun marksAreWrittenAndCapped() {
+        val file = temp.newFile()
+        ProbeLog.append(file, "app.test", capture, debug = true, now = 100, marks = mapOf("channel" to "c".repeat(100), "flags" to "62"))
+        val line = file.readText()
+        assertTrue(line.contains("\"flags\":\"62\""))
+        assertTrue(line.contains("\"channel\":\"${"c".repeat(64)}\""))
+        assertFalse(line.contains("private-"))
+    }
 }

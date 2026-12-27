@@ -6,6 +6,8 @@ import com.misura.phone.access.AppAccess
 
 /** Reads notifications unless their exact package is blocked here or protected from the agent ([AppAccess]). */
 class MisuraListener : NotificationListenerService() {
+    /** Keys of notifications seen posted since the listener started, so the diagnostics log tells a new one from an update in place. */
+    private val seen: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private val access by lazy { NotificationAccess(this) }
     override fun onListenerConnected() {
         AppAccess.init(this)
@@ -15,6 +17,8 @@ class MisuraListener : NotificationListenerService() {
         if (com.misura.phone.sleep.SleepMode.get(this) != com.misura.phone.sleep.Variant.OFF) com.misura.phone.work.WorkingService.ensure(this)
         // What is already in the shade when the listener (re)connects, after an update or a restart mid-trip, goes through the same checks
         // to [onShown] (trip facts), never to the inbox router: those were routed when they were posted.
+        // Already in the shade = seen: their next post is an update in place (diagnostics log).
+        runCatching { activeNotifications.forEach { seen.add(it.key) } }
         onShown?.let { shown -> runCatching { activeNotifications.toList() }.getOrDefault(emptyList()).forEach { sbn -> capture(sbn)?.let { shown(sbn, it) } } }
         // Media sessions are read through this same access (habit widgets, 18 Dec): their initial state is read now.
         onConnection?.invoke(true)
@@ -22,11 +26,22 @@ class MisuraListener : NotificationListenerService() {
     override fun onListenerDisconnected() { if (instance === this) { instance = null; onConnection?.invoke(false) } }
     override fun onDestroy() { if (instance === this) { instance = null; onConnection?.invoke(false) }; super.onDestroy() }
 
-    override fun onNotificationPosted(sbn: StatusBarNotification) {
+    override fun onNotificationPosted(sbn: StatusBarNotification) = posted(sbn, null)
+    override fun onNotificationPosted(sbn: StatusBarNotification, rankingMap: RankingMap) = posted(sbn, rankingMap)
+    private fun posted(sbn: StatusBarNotification, rankingMap: RankingMap?) {
         val c = capture(sbn) ?: return
-        runCatching { ProbeLog.append(this, sbn.packageName, c) }
+        runCatching {
+            val importance = Ranking().takeIf { rankingMap?.getRanking(sbn.key, it) == true }?.importance // the ranking sent with this post, not a later one
+            ProbeLog.append(this, sbn.packageName, c, ProbeLog.marks(sbn, importance, update = !seen.add(sbn.key)))
+        }
         onCaptured?.invoke(sbn, c)
         onShown?.invoke(sbn, c)
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification, rankingMap: RankingMap, reason: Int) {
+        if (sbn.packageName == packageName || !access.allows(sbn.packageName) || !AppAccess.allows(sbn.packageName)) return
+        seen.remove(sbn.key)
+        runCatching { ProbeLog.removed(this, sbn.packageName, Integer.toHexString(sbn.key.hashCode()), reason) }
     }
 
     /** The notification as read, or null when its package is Misura, blocked here or protected from the agent. */

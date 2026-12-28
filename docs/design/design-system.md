@@ -349,7 +349,7 @@ The map of Home's widgets; the sections above (next-up tile, habit widget, pick 
 | Habit after an event (23 Dec) | an app screen seen (gym check-in) | habit title | | as its done rule | Open | done, or 3 h after the event |
 | **Live (proposed 27 Dec)** | an app's own live notification (rental, ride, delivery) | the notification's title, else "Running" | | its text, else "Since 14:47 · 12 min" (Misura's count); with progress, above the strip | Open (the notification's own tap) | the app removes the notification, or swiped (that one) |
 
-Code note (debt): next-up and habit tiles are two composables (`NextUpTile`, `HabitTile` with `HabitFace`) that share tokens, not one component. The live tile reuses `HabitTile`/`HabitFace` (no week, no done); folding `NextUpTile` into the same face is the clean-up when either changes next.
+Code (27 Dec): one component, `screen/Tile.kt`. `TileFace` (top App | Event, title, middle Facts | Week, line, progress, end Button | Done, cover) drawn by `Tile` (Medium, Large) and `TileLine` (Small); `tileHeight` beside it is the only place Home's allocator gets a tile's height from. Each use only maps onto the face (`NextUp.toTile`, `HabitFace.toTile`; live next). `Tile` never knows which use made the face: a new use maps onto existing parts, or this section changes first. The label row always keeps the mark's height (16 u), with or without a mark.
 
 ### Two looks: how UI changes are made (rule, 8 Dec)
 

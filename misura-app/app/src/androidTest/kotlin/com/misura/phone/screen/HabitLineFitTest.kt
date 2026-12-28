@@ -34,7 +34,7 @@ class HabitLineFitTest {
                 androidx.compose.ui.unit.Density(androidx.compose.ui.platform.LocalDensity.current.density, 1.0f)) {
                 Box(Modifier.width(310.dp)) { HabitTile(face, size == Size.LARGE, {}, {}, emptyList()) } }  } }
         val results = mutableListOf<TextLayoutResult>()
-        rule.onNode(hasTestTag("habit-line"), useUnmergedTree = true).fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(results)
+        rule.onNode(hasTestTag("tile-detail"), useUnmergedTree = true).fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(results)
         assertFalse("${face.line} is cut at 310 dp", results.single().let { it.hasVisualOverflow || it.isLineEllipsized(0) })
     }
 

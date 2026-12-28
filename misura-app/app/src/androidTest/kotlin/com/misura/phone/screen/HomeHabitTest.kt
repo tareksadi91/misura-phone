@@ -142,7 +142,7 @@ class HomeHabitTest {
     private fun waitFor(m: SemanticsMatcher, ms: Long = 8_000) = rule.waitUntil(ms) { count(m) > 0 }
     private fun settle() { Thread.sleep(800); rule.waitForIdle() }
     private val tile = hasTestTag("habit-tile")
-    private val row = hasTestTag("habit-row")
+    private val row = hasTestTag("tile-row")
     private val nextUpTile = hasTestTag("tile-title")
 
     /** Owner, 23 Dec: a tile that can only open its app says Open, not Play. */
@@ -241,7 +241,7 @@ class HomeHabitTest {
         check(lineTop > tileBottom && lineTop - tileBottom < with(rule.density) { 64.dp.toPx() } && lineTop < px / 2) { "line at $lineTop, tile ends $tileBottom" }
         rule.onNode(nextUpTile).performTouchInput { swipeLeft() }
         waitFor(tile)
-        val habitTop = rule.onNode(hasTestTag("habit-label")).fetchSemanticsNode().boundsInRoot.top
+        val habitTop = rule.onNode(hasTestTag("tile-label")).fetchSemanticsNode().boundsInRoot.top
         check(kotlin.math.abs(habitTop - slotTop) <= with(rule.density) { 2.dp.toPx() }) { "habit tile label at $habitTop, next-up's was at $slotTop" }
     }
 
@@ -249,7 +249,7 @@ class HomeHabitTest {
         Looks.use(Look.NOTHING)
         keep(); home()
         waitFor(tile)
-        val label = rule.onNode(hasTestTag("habit-label")).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].joinToString { it.text }
+        val label = rule.onNode(hasTestTag("tile-label")).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].joinToString { it.text }
         check(label == label.uppercase() && label.isNotBlank()) { "label \"$label\"" }
     }
 

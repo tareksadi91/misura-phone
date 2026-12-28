@@ -1240,26 +1240,19 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
     // then widgets by urgency, then shortcuts 4–6. One slot under the clock holds the only tile (next-up whenever it has something, else
     // the most urgent habit with a tile size); every other widget is a line directly under it. A widget never moves the clock, the date or a task line (none of the fit above reads it).
     // The facts line gives way first (Codex P3): the tile is placed without facts; the line is added only from the room left over.
-    fun nextUpHeight(n: com.misura.core.nextup.NextUp): androidx.compose.ui.unit.Dp {
-        val button = heightOf(n.action, com.misura.phone.cards.T.btn, 1) + com.misura.phone.screen.TILE_BUTTON_PAD
-        val label = maxOf(16.u, heightOf(n.label, com.misura.phone.cards.T.src, 1))
-        val title = heightOf(n.title, com.misura.phone.cards.T.who, 1)
-        val detail = heightOf(n.detail, com.misura.phone.screen.detail(), 1)
-        val body = if (n.progress != null) detail + 6.u + button + 12.u else 6.u + maxOf(detail, button) + 8.u
-        return 12.u + 24.u + label + title + body
-    }
+    // Every tile's height comes from the tile's own spacing (screen/Tile.kt tileHeight); only the measured text differs per use.
+    fun nextUpHeight(n: com.misura.core.nextup.NextUp) = com.misura.phone.screen.tileHeight(
+        label = heightOf(n.label, com.misura.phone.cards.T.src, 1), title = heightOf(n.title, com.misura.phone.cards.T.who, 1),
+        line = heightOf(n.detail, com.misura.phone.screen.detail(), 1),
+        button = heightOf(n.action, com.misura.phone.cards.T.btn, 1) + com.misura.phone.screen.TILE_BUTTON_PAD, progress = n.progress != null)
     val tail = earlierReserve + (if (noteShown) heightOf(note!!.second, ST.step) else 0.dp) + (if (open.isEmpty() && shortcuts.isEmpty()) cueHeight else 0.dp) +
         (if (headlineFits) heightOf("What should we do?", ST.home) + 24.u else 0.dp)
-    // A habit tile has the next-up tile's anatomy (label, title, one line beside the button), large adds the week's row.
-    fun habitHeight(h: com.misura.phone.widget.HabitNow, large: Boolean): androidx.compose.ui.unit.Dp {
-        val button = heightOf(com.misura.phone.screen.HABIT_PLAY, com.misura.phone.cards.T.btn, 1) + com.misura.phone.screen.TILE_BUTTON_PAD
-        val label = maxOf(16.u, heightOf(h.record.spec.title, com.misura.phone.cards.T.src, 1))
-        val title = heightOf(h.record.spec.title, com.misura.phone.cards.T.who, 1)
-        val line = heightOf(h.record.spec.title, com.misura.phone.screen.detail(), 1) // one line, whatever it says
-        val week = if (large) 4.u + com.misura.phone.screen.WEEK_GAP + heightOf("M", com.misura.phone.cards.T.src, 1) +
-            com.misura.phone.screen.WEEK_LABEL_GAP + com.misura.phone.screen.WEEK_DOT else 0.dp
-        return 12.u + 24.u + label + title + week + 6.u + maxOf(line, button) + 8.u
-    }
+    // One line whatever it says; the button reserves Play's height even when done (the done mark is smaller).
+    fun habitHeight(h: com.misura.phone.widget.HabitNow, large: Boolean) = com.misura.phone.screen.tileHeight(
+        label = heightOf(h.record.spec.title, com.misura.phone.cards.T.src, 1), title = heightOf(h.record.spec.title, com.misura.phone.cards.T.who, 1),
+        line = heightOf(h.record.spec.title, com.misura.phone.screen.detail(), 1),
+        button = heightOf(com.misura.phone.screen.HABIT_PLAY, com.misura.phone.cards.T.btn, 1) + com.misura.phone.screen.TILE_BUTTON_PAD,
+        weekLabel = if (large) heightOf("M", com.misura.phone.cards.T.src, 1) else null)
     val habitScope = rememberCoroutineScope()
     val shownHabits = if (onEarlier == null || habitActions == null) emptyList() else habits.filter { it.today.shows }
     val candidates = listOfNotNull(nextUp?.takeIf { onEarlier != null }?.let {

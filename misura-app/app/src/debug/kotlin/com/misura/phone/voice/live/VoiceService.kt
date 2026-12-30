@@ -337,10 +337,6 @@ class VoiceService : Service() {
             if (talked) main.postDelayed({ if (mine()) tone(END_HZ, END_GAIN, onLink = false) }, 700)
         }
         focus?.let { audio.abandonAudioFocusRequest(it) }; focus = null
-        // Another app took the audio for good (2 Dec walk: Spotify, started by Misura itself): the conversation ended without a word and the
-        // owner could not tell whether Misura still listened. Once the call link is closed, one line on the headphones, over the music.
-        // It claims only what is known: the focus loss alone does not prove music is playing (Astra).
-        if (talked && why == TAKEN) main.postDelayed({ if (mine()) com.misura.phone.nav.PocketGuide.instance?.sayOnHeadphones(GONE_QUIET) }, 1_200)
         val r = run
         // After the end tone has played and been released (onDestroy drops pending callbacks).
         main.postDelayed({ if (r == run && !active && !waiting) { if (wake.isHeld) wake.release(); stopSelf() } }, 2_600)
@@ -385,7 +381,6 @@ class VoiceService : Service() {
     companion object {
         const val TAG = "MisuraVoice"
         private const val TAKEN = "audio taken by another app"
-        const val GONE_QUIET = "I've stopped listening. Click when you need me."
         private const val CHANNEL = "voice"
         private const val NOTE = 41
         private const val CAP_MS = 20 * 60_000L

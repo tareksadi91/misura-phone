@@ -73,12 +73,13 @@ class NavVoice(private val app: Context) {
         val pcm = com.misura.phone.MisuraGraph.openAiVoiceKey()?.let { key -> openAi(key, line, current) }
         // Checked again after the speech came back: a reroute or a stop while it was made drops it (Codex P2).
         if (e != epoch || w != waiting) return
-        // A line about the conversation having ended is stale once a new one is on (a click while it was made, Codex P2).
+        // A headphones-only line is stale once a conversation is on (a click while it was made, Codex P2).
         if (headphonesOnly && com.misura.phone.voice.live.VoiceWork.running) return
         val ears = if (headphonesOnly) headphones() ?: run { Log.i(TAG, "not said: no headphones"); return }  else null
         if (headphonesOnly && pcm == null) { Log.i(TAG, "not said: no voice"); return }
         val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).setAudioAttributes(attrs).build()
-        audio.requestAudioFocus(focus)
+        // A line only for headphones is private and optional: not said when Android refuses the audio (a call, another app's exclusive turn).
+        if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED && headphonesOnly) { Log.i(TAG, "not said: audio refused"); return }
         try {
             if (pcm != null) {
                 // The last checks right before sound: a reroute, a stop or a new conversation meanwhile drops it (Codex re-check).
@@ -132,7 +133,7 @@ class NavVoice(private val app: Context) {
         try {
             if (ears != null) {
                 t.preferredDevice = ears; t.setVolume(0f)
-                val loud = { runCatching { t.setVolume(if (t.routedDevice?.type == ears.type && still()) 1f else 0f) } }
+                val loud = { runCatching { t.setVolume(if (t.routedDevice?.id == ears.id && still()) 1f else 0f) } }
                 t.addOnRoutingChangedListener({ _ -> loud() }, android.os.Handler(android.os.Looper.getMainLooper()))
                 t.write(pcm, 0, pcm.size); t.play(); delay(60); loud()
                 val until = System.currentTimeMillis() + pcm.size / 48L + 150
@@ -150,8 +151,10 @@ class NavVoice(private val app: Context) {
         } finally { t.release() }
     }
 
-    /** Headphones on their music route (the call link is closed by then). */
-    private fun headphones() = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
+    /** Headphones on their music route (the call link is closed by then); never a car or a speaker. */
+    private fun headphones() = headphones(audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()) { address ->
+        runCatching { app.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter.getRemoteDevice(address).bluetoothClass?.deviceClass }.getOrNull()
+    }
 
     /** During a conversation the headset link is the way to the ears; otherwise Android's own route (headphones when connected). */
     private fun headset() = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
@@ -181,7 +184,18 @@ class NavVoice(private val app: Context) {
         kotlinx.coroutines.withTimeoutOrNull(15_000) { done.await() }
     }
 
-    private companion object { const val TAG = "MisuraNav" }
+    companion object {
+        private const val TAG = "MisuraNav"
+        /** The kinds Bluetooth reports for things worn on the head. Hands-free is left out: car kits report it too. */
+        private val WORN = setOf(android.bluetooth.BluetoothClass.Device.AUDIO_VIDEO_HEADPHONES, android.bluetooth.BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET)
+
+        /**
+         * The Bluetooth music output that is headphones, by the device class Bluetooth reports for it ([classOf] by address). A car, a
+         * speaker or a device that reports no class is never one: private lines are said only into someone's ears (Astra, 30 Dec).
+         */
+        internal fun headphones(outputs: List<AudioDeviceInfo>, classOf: (String) -> Int?): AudioDeviceInfo? =
+            outputs.firstOrNull { (it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET) && classOf(it.address) in WORN }
+    }
 }
 
 /** Receives the SDK's step feed (about once a second while navigating) and hands it to [PocketGuide]. Bound by the SDK only. */

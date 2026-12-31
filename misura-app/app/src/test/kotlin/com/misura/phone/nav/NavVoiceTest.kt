@@ -173,4 +173,19 @@ class NavVoiceTest {
             assertEquals(listOf(2), played.toList())
         }
     }
+
+    /** Private lines go only into headphones: a car, a speaker or a device with no reported class is never chosen. */
+    @Test fun onlyHeadphonesCountAsHeadphones() {
+        fun bt(type: Int) = org.robolectric.shadows.AudioDeviceInfoBuilder.newBuilder().setType(type).build()
+        val a2dp = bt(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
+        val speaker = bt(android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+        val D = android.bluetooth.BluetoothClass.Device::class.java
+        fun c(name: String) = D.getField(name).getInt(null)
+        assertSame(a2dp, NavVoice.headphones(listOf(speaker, a2dp)) { c("AUDIO_VIDEO_HEADPHONES") })
+        assertSame(a2dp, NavVoice.headphones(listOf(a2dp)) { c("AUDIO_VIDEO_WEARABLE_HEADSET") })
+        for (other in listOf("AUDIO_VIDEO_CAR_AUDIO", "AUDIO_VIDEO_LOUDSPEAKER", "AUDIO_VIDEO_HIFI_AUDIO", "AUDIO_VIDEO_HANDSFREE"))
+            assertNull(other, NavVoice.headphones(listOf(a2dp)) { c(other) })
+        assertNull("no class", NavVoice.headphones(listOf(a2dp)) { null })
+        assertNull("speaker", NavVoice.headphones(listOf(speaker)) { c("AUDIO_VIDEO_HEADPHONES") })
+    }
 }

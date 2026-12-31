@@ -69,6 +69,12 @@ class AnnouncerTest {
         r.a.heard("k2", 0, msg("c2", sender = "Sender B")); assertEquals(1, r.said.size)
     }
 
+    @Test fun aLineNotHeardHoldsNothingBack() {
+        val r = Rig().apply { heardToEnd = false }
+        r.a.heard("k", 0, msg("c1")); r.heardToEnd = true; r.now += 1_000
+        r.a.heard("k2", 0, msg("c2", text = "TEXT-2")); assertEquals(2, r.said.size)
+    }
+
     @Test fun aLongMessageIsCutWithAPointerToThePhone() {
         val r = Rig()
         r.a.heard("k", 0, msg(text = "word ".repeat(200))); r.a.readPending()

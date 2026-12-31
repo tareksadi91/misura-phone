@@ -60,11 +60,13 @@ class Announcer(
             if (t !is Teaser.Say) { log("announce skipped: not worth it"); return@launch }
             // Checked again: the switch, a conversation or a route, or another line said while this one was written.
             val late = synchronized(this@Announcer) {
-                when { !on() -> "off"; busy() -> "busy"; clock() - lastAny < QUIET_MS -> "too soon"; else -> null.also { lastAny = clock() } }
+                when { !on() -> "off"; busy() -> "busy"; clock() - lastAny < QUIET_MS -> "too soon"; else -> null }
             }
             if (late != null) { log("announce skipped: $late"); return@launch }
+            // Held while it plays; kept only when it was heard (headphones gone mid-line hold nothing back, Codex re-check 2).
+            val before = synchronized(this@Announcer) { lastAny.also { lastAny = clock() } }
             log("announce ${t.line.length} chars")
-            say(t.line.let { if (it.last() in ".!?…") it else "$it." } + " $ASK") { said -> synchronized(this@Announcer) { if (said) pending = Pending(m, clock() + WINDOW_MS) }; log("announce said=$said") }
+            say(t.line.let { if (it.last() in ".!?…") it else "$it." } + " $ASK") { said -> synchronized(this@Announcer) { if (said) pending = Pending(m, clock() + WINDOW_MS) else lastAny = before }; log("announce said=$said") }
         }
     }
 
@@ -121,7 +123,9 @@ class Announcer(
             if (runCatching { l.currentRanking?.getRanking(key, r) }.getOrNull() != true) return Sound.QUIET
             return when {
                 r.lastAudiblyAlertedMillis >= posted - 1_000 -> Sound.RANG
-                r.matchesInterruptionFilter() && r.importance >= android.app.NotificationManager.IMPORTANCE_DEFAULT -> Sound.MAY
+                // The phone set to silent since the first ring keeps follow-ups quiet too (Codex re-check 2).
+                r.matchesInterruptionFilter() && r.importance >= android.app.NotificationManager.IMPORTANCE_DEFAULT &&
+                    l.getSystemService(android.media.AudioManager::class.java).ringerMode != android.media.AudioManager.RINGER_MODE_SILENT -> Sound.MAY
                 else -> Sound.QUIET
             }
         }

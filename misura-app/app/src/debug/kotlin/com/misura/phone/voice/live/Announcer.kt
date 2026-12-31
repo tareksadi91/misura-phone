@@ -20,8 +20,10 @@ class Announcer(
     private val on: () -> Boolean,
     /** A conversation or a guided route is on. */
     private val busy: () -> Boolean,
-    /** Android made this notification buzz or ring, by its key. */
-    private val mayInterrupt: (String) -> Boolean,
+    /** What Android did with a post, by its key and post time. */
+    private val sound: (String, Long) -> Sound,
+    /** Headphones are connected: nothing leaves the phone for a line nobody can hear (Codex re-check). */
+    private val ears: () -> Boolean,
     private val appName: (String) -> String,
     /** The line for a message, or skip (core [com.misura.core.inbox.teaser]). */
     private val write: suspend (Msg, String) -> Teaser,
@@ -34,22 +36,33 @@ class Announcer(
     private class Pending(val m: Msg, val until: Long)
     private var pending: Pending? = null
     private var lastAny = Long.MIN_VALUE / 2
+    /** Notifications that rang when they came: a chat updated in place rings once, so its quiet follow-ups count (31 Dec, Telegram). */
+    private val rang = LinkedHashSet<String>()
 
-    @Synchronized fun heard(key: String, m: Msg) {
+    /** Android's answer for one post: it rang or buzzed now; it stayed quiet but may make a sound (not muted, no Do Not Disturb); or neither. */
+    enum class Sound { RANG, MAY, QUIET }
+
+    @Synchronized fun heard(key: String, posted: Long, m: Msg) {
+        val s = sound(key, posted)
+        if (s == Sound.RANG) { rang += key; if (rang.size > 200) rang.remove(rang.first()) } // ponytail: oldest out, a long-gone chat
         val why = when {
             !on() -> return
             busy() -> "busy"
-            !mayInterrupt(key) -> "silent"
+            !(s == Sound.RANG || (s == Sound.MAY && key in rang)) -> "silent"
             clock() - lastAny < QUIET_MS -> "too soon"
+            !ears() -> "no headphones"
             else -> null
         }
         if (why != null) { log("announce skipped: $why"); return }
-        lastAny = clock() // taken now: a second message while the line is written waits its turn
         val app = appName(m.app)
         scope.launch {
             val t = write(m, app)
             if (t !is Teaser.Say) { log("announce skipped: not worth it"); return@launch }
-            if (busy()) { log("announce skipped: busy"); return@launch } // a conversation or a route began while it was written
+            // Checked again: the switch, a conversation or a route, or another line said while this one was written.
+            val late = synchronized(this@Announcer) {
+                when { !on() -> "off"; busy() -> "busy"; clock() - lastAny < QUIET_MS -> "too soon"; else -> null.also { lastAny = clock() } }
+            }
+            if (late != null) { log("announce skipped: $late"); return@launch }
             log("announce ${t.line.length} chars")
             say(t.line.let { if (it.last() in ".!?…") it else "$it." } + " $ASK") { said -> synchronized(this@Announcer) { if (said) pending = Pending(m, clock() + WINDOW_MS) }; log("announce said=$said") }
         }
@@ -79,7 +92,8 @@ class Announcer(
             val a = Announcer(
                 on = { Announce.on(app) },
                 busy = { VoiceWork.running || com.misura.phone.nav.PocketGuide.instance?.navigating == true },
-                mayInterrupt = { key -> mayInterrupt(key) },
+                sound = { key, posted -> sound(key, posted) },
+                ears = { com.misura.phone.nav.PocketGuide.instance?.hasHeadphones() == true },
                 appName = { pkg -> runCatching { app.packageManager.run { getApplicationLabel(getApplicationInfo(pkg, 0)).toString() } }.getOrDefault("a chat app") },
                 write = { m, name -> com.misura.core.inbox.teaser(com.misura.phone.MisuraGraph.sideBrain, m, name) { Log.i("MisuraVoice", it) } },
                 scope = com.misura.phone.MisuraGraph.scope,
@@ -94,19 +108,22 @@ class Announcer(
                 log = { Log.i("MisuraVoice", it) },
             )
             instance = a
-            Announce.hook = { sbn, m -> a.heard(sbn.key, m) }
+            Announce.hook = { sbn, m -> a.heard(sbn.key, sbn.postTime, m) }
         }
 
         /**
-         * Android made it buzz or ring (Codex re-check: a muted chat posts silently on a channel that may make sound, so importance and Do Not
-         * Disturb alone let it through). What the owner feels in the pocket is what gets announced; a phone on full silent announces nothing.
+         * From the ranking Android holds for the post. It rang: its last audible alert is this post's (an update that stays quiet, as a chat
+         * app's second message under FLAG_ONLY_ALERT_ONCE, gets none: Codex re-check). May: allowed to make a sound now.
          */
-        private fun mayInterrupt(key: String): Boolean {
+        private fun sound(key: String, posted: Long): Sound {
             val r = NotificationListenerService.Ranking()
-            val l = com.misura.phone.notify.MisuraListener.instance ?: return false
-            if (runCatching { l.currentRanking?.getRanking(key, r) }.getOrNull() != true) return false
-            // Ever, not at this post: a chat app updates its notification in place and buzzes only once (Telegram's second message, 31 Dec).
-            return r.lastAudiblyAlertedMillis > 0
+            val l = com.misura.phone.notify.MisuraListener.instance ?: return Sound.QUIET
+            if (runCatching { l.currentRanking?.getRanking(key, r) }.getOrNull() != true) return Sound.QUIET
+            return when {
+                r.lastAudiblyAlertedMillis >= posted - 1_000 -> Sound.RANG
+                r.matchesInterruptionFilter() && r.importance >= android.app.NotificationManager.IMPORTANCE_DEFAULT -> Sound.MAY
+                else -> Sound.QUIET
+            }
         }
     }
 }

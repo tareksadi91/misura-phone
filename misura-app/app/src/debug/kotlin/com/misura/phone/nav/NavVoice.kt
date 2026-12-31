@@ -175,6 +175,8 @@ class NavVoice(private val app: Context) {
         } finally { t.release() }
     }
 
+    fun hasHeadphones() = headphones() != null
+
     /** Headphones on their music route (the call link is closed by then); never a car or a speaker. */
     private fun headphones() = headphones(audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()) { address ->
         runCatching { app.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter.getRemoteDevice(address).bluetoothClass?.deviceClass }.getOrNull()

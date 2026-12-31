@@ -134,6 +134,9 @@ class PocketGuide(private val app: Application) : Guide {
     /** One line on the headphones only (never the phone's speaker), ducking whatever plays there. */
     fun sayOnHeadphones(line: String, done: (Boolean) -> Unit = {}) = voice.say(line, headphonesOnly = true, done = done)
 
+    /** Headphones are connected (by the kind Bluetooth reports; never a car or a speaker). */
+    fun hasHeadphones() = voice.hasHeadphones()
+
     /** A route is being guided: its turns come first. */
     val navigating get() = going != null
 

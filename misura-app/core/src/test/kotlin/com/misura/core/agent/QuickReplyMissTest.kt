@@ -32,6 +32,12 @@ class QuickReplyMissTest {
         saysName("tell Bobby hi", "Bob") shouldBe false
     }
 
+    /** 31 Dec (owner: a Telegram group he named failed): a group goes through use_app with "to the group <name>", never draft_message, whose to is one person. */
+    @Test fun aGroupIsSentThroughUseAppNeverAsAPersonsDraft() {
+        DRAFT.description.contains("never a group: a message to a group the user names goes through use_app") shouldBe true
+        DRAFT.description.contains("to the group <its exact name>") shouldBe true
+    }
+
     /** First contact (4 Dec): the miss names one app in order (named → confirmed → else the conversation, the only messenger, or one question) and one combined run. */
     @Test fun theMissNamesOneAppInOrderAndOneRunThatFindsOpensAndTypes() {
         val none = Draft.NoChat("Bob", emptyList(), listOf("WhatsApp" to "com.whatsapp"))
@@ -49,7 +55,7 @@ class QuickReplyMissTest {
             m.contains("types only for exactly one candidate") shouldBe true
             m.contains("starting with it as whole words like Fipo for Fipo Wein") shouldBe true; m.contains("never a longer name") shouldBe false
             // 31 Dec (owner: "send to the Nachbar chat" group failed): a named group is a candidate, a person's name never reaches one.
-            m.contains("A group is a candidate only when the user named that group") shouldBe true; m.contains("a person's name never sends into a group") shouldBe true
+            m.contains("A person's name never sends into a group") shouldBe true
             m.contains("never a group") shouldBe false
             m.contains("read-only") shouldBe false
         }

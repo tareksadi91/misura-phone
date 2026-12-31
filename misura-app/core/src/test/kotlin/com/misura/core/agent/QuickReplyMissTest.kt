@@ -46,8 +46,11 @@ class QuickReplyMissTest {
             val m = missLine(d, "hi", app)
             m.startsWith("\"Bob\" can't be reached by a quick reply") shouldBe true
             m.contains("finds the chat, opens it, types the words") shouldBe true
-            m.contains("exactly one candidate that is a person's chat") shouldBe true
-            m.contains("starting with it as whole words like Fipo for Fipo Wein") shouldBe true; m.contains("never a longer name") shouldBe false; m.contains("never a group") shouldBe true
+            m.contains("types only for exactly one candidate") shouldBe true
+            m.contains("starting with it as whole words like Fipo for Fipo Wein") shouldBe true; m.contains("never a longer name") shouldBe false
+            // 31 Dec (owner: "send to the Nachbar chat" group failed): a named group is a candidate, a person's name never reaches one.
+            m.contains("A group is a candidate only when the user named that group") shouldBe true; m.contains("a person's name never sends into a group") shouldBe true
+            m.contains("never a group") shouldBe false
             m.contains("read-only") shouldBe false
         }
     }

@@ -17,8 +17,6 @@ internal class VoiceLink(
     private val onStep: (String) -> Unit = {},
     /** A new socket after a lost one in the same conversation: once ready, the voice says it is back before anything else. */
     private val back: Boolean = false,
-    /** What the voice says first, once ready, on a first socket (a message the owner clicked to hear). */
-    private val opening: String? = null,
 ) {
     private val lock = Any()
     private var socket: VoiceSocket? = null
@@ -59,7 +57,7 @@ internal class VoiceLink(
         for (e in events) when (e) {
             is VoiceEvent.Ready -> synchronized(lock) { if (!ready && !closed) {
                 ready = true; onStep("ready"); early.forEach { socket?.send(codec.audio(it)) }; early.clear()
-                if (back) send { codec.tell(BACK) } else opening?.let { send { codec.tell(it) } }
+                if (back) send { codec.tell(BACK) }
                 desk.ready()
             } }
             is VoiceEvent.Audio -> { lastActivity = System.currentTimeMillis(); if (!isClosed()) out.play(e.itemId, e.pcm) }

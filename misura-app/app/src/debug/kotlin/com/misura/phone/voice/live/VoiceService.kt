@@ -88,9 +88,7 @@ class VoiceService : Service() {
         if (active) { stopWhy = "second click"; return START_NOT_STICKY }
         if (waiting) { waiting = false; end("cancelled"); return START_NOT_STICKY }
         val r = ++run
-        // The click that answers an announcement: the conversation opens with that message (taken now, so a later click never gets it).
-        opening = Announcer.instance?.claim()
-        log("conversation $r${if (opening != null) " for an announced message" else ""}")
+        log("conversation $r")
         if (missing().isNotEmpty()) { end("permission missing"); return START_NOT_STICKY }
         wake.acquire(CAP_MS + 60_000); waiting = true; retried = false; stopWhy = null
         if (headset != null) startLink()
@@ -162,9 +160,6 @@ class VoiceService : Service() {
     /** One socket and its link (a desk that carries the conversation on). */
     private class Conn(val link: VoiceLink, val ws: WebSocket)
 
-    /** The announced message this conversation opens with, until its first socket takes it. */
-    @Volatile private var opening: String? = null
-
     /** A socket lost without an answer from the provider (no network, DNS, a missed pong): the conversation reconnects instead of ending. */
     @Volatile private var dropped: String? = null
 
@@ -183,7 +178,7 @@ class VoiceService : Service() {
         dropped = null
         try {
             log("voice $first")
-            conn = connect(first, client, out, back = false, opening = opening.also { opening = null }).let { (c, why) -> c ?: return why ?: "no connection" }
+            conn = connect(first, client, out, back = false).let { (c, why) -> c ?: return why ?: "no connection" }
             val mic = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, VOICE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, VOICE_RATE * 2).also { rec = it }
             if (mic.state != AudioRecord.STATE_INITIALIZED) return "microphone unavailable"
             audio.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }?.let { mic.preferredDevice = it }
@@ -240,7 +235,7 @@ class VoiceService : Service() {
     }
 
     /** Signs in and opens one socket with a fresh link. Null and why when it cannot; a lost socket later sets [dropped]. */
-    private fun connect(codec: VoiceCodec, client: OkHttpClient, out: HeadsetOut, back: Boolean, opening: String? = null): Pair<Conn?, String?> {
+    private fun connect(codec: VoiceCodec, client: OkHttpClient, out: HeadsetOut, back: Boolean): Pair<Conn?, String?> {
         // The sign-in may ask the network: on its own thread, so a click ends the conversation at once and nothing opens afterwards.
         val signIn = java.util.concurrent.FutureTask { codec.headers() }
         Thread(signIn, "misura-voice-key").apply { isDaemon = true }.start()
@@ -248,7 +243,7 @@ class VoiceService : Service() {
         val headers = try { signIn.get() } catch (e: java.util.concurrent.ExecutionException) { return null to "sign-in ${e.cause?.javaClass?.simpleName}" }
         stopWhy?.let { return null to it }
         val request = Request.Builder().url(codec.url).apply { headers.forEach { (k, v) -> header(k, v) } }.build()
-        val link = VoiceLink(codec, out, { reply -> MisuraGraph.voice.open(reply, ::log) }, { why -> if (active && stopWhy == null) stopWhy = why }, ::log, back, opening)
+        val link = VoiceLink(codec, out, { reply -> MisuraGraph.voice.open(reply, ::log) }, { why -> if (active && stopWhy == null) stopWhy = why }, ::log, back)
         // For the log when the connection drops (2 Dec: one drop, cause unknown): when the last message came in and how long its handling
         // took. Protocol pongs never reach onMessage, so these show the provider's messages, not the ping exchange.
         val since = SystemClock.elapsedRealtime()

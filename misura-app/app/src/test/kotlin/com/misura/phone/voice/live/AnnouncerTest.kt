@@ -22,26 +22,32 @@ class AnnouncerTest {
     }
     private fun msg(conv: String = "c1", sender: String = "Sender A", text: String = "TEXT-1") = Msg("$conv|$text", "app.chat", conv, sender, false, false, text, 0)
 
-    @Test fun aClickInTheWindowOpensTheConversationWithThatMessageOnce() {
+    @Test fun aClickInTheWindowReadsThatMessageOnce() {
         val r = Rig()
         r.a.heard("k", msg())
         assertEquals(listOf("Sender A on Chat. Press to hear it."), r.said) // who and where, never the words
         r.now += Announcer.WINDOW_MS
-        val opening = r.a.claim()
-        assertNotNull(opening); assertTrue("TEXT-1" in opening!!); assertTrue("Sender A" in opening)
-        assertNull(r.a.claim()) // taken once: a later click is a plain conversation
+        assertTrue(r.a.readPending())
+        assertEquals("Sender A wrote: TEXT-1", r.said.last()) // by speech alone, never put to a model that acts
+        assertFalse(r.a.readPending()) // taken once: a later click is a plain conversation
     }
 
     @Test fun aClickAfterTheWindowIsAPlainConversation() {
         val r = Rig()
         r.a.heard("k", msg()); r.now += Announcer.WINDOW_MS + 1
-        assertNull(r.a.claim())
+        assertFalse(r.a.readPending()); assertEquals(1, r.said.size)
     }
 
-    @Test fun aLineNotHeardToItsEndOpensNothing() {
+    @Test fun aLineNotHeardToItsEndArmsNothing() {
         val r = Rig().apply { heardToEnd = false }
         r.a.heard("k", msg())
-        assertNull(r.a.claim())
+        assertFalse(r.a.readPending())
+    }
+
+    @Test fun aLongMessageIsCutWithAPointerToThePhone() {
+        val r = Rig()
+        r.a.heard("k", msg(text = "word ".repeat(200))); r.a.readPending()
+        assertTrue(r.said.last().endsWith("The rest is on your phone.")); assertTrue(r.said.last().length < 460)
     }
 
     @Test fun offBusySilentAndTooSoonAnnounceNothing() {

@@ -49,7 +49,7 @@ class VoiceRouteTest {
         val work = VoiceWork(scope, { agent }, store::load, store::turns, { clock })
         init { agent = Agent(store, brain, listOf(tool("look"), tool("remember"), tool("routine"), tool("shortcut")), { 0 }, scope, onSettled = work.joined { others += it.id }) }
         /** A click: a new conversation on the same phone. */
-        fun connect(back: Boolean = false, opening: String? = null) = VoiceLink(OpenAiVoice("k"), object : VoiceOut { override fun play(itemId: String, pcm: ByteArray) { played += itemId }; override fun interrupt() = cuts }, { reply -> work.open(reply) }, { ends += it }, back = back, opening = opening)
+        fun connect(back: Boolean = false) = VoiceLink(OpenAiVoice("k"), object : VoiceOut { override fun play(itemId: String, pcm: ByteArray) { played += itemId }; override fun interrupt() = cuts }, { reply -> work.open(reply) }, { ends += it }, back = back)
             .also { it.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() { sent += "CLOSE" } }) }
         var link = connect()
         fun heard(t: String) { link.message("""{"type":"input_audio_buffer.committed","item_id":"$t"}"""); link.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"$t","transcript":"$t"}""") }
@@ -405,16 +405,6 @@ class VoiceRouteTest {
         (r.sent.indexOfFirst { com.misura.core.voice.VoiceDesk.ROSTER in it } in 0 until r.sent.indexOf(told.single())) shouldBe true
         r.sent.last() shouldBe """{"type":"response.create"}"""
         r.results().shouldBeEmpty() // no call of the new conversation is answered with it
-        r.link.close(); advanceUntilIdle()
-    }
-    /** 31 Dec: a click that answers an announcement opens the conversation with that message: said once the voice is ready, before anything else. */
-    @Test fun anAnnouncedMessageIsWhatTheConversationOpensWith() = runTest {
-        val r = Rig(this)
-        r.link.close(); r.link = r.connect(opening = "OPENING-LINE")
-        r.sent.none { "OPENING-LINE" in it } shouldBe true // not before the voice is ready
-        r.link.message("""{"type":"session.updated","session":{}}"""); advanceUntilIdle()
-        r.sent.count { "OPENING-LINE" in it } shouldBe 1
-        r.sent.last() shouldBe """{"type":"response.create"}""" // the voice speaks it now
         r.link.close(); advanceUntilIdle()
     }
     /** 12 Dec walk: the line dropped mid-work. The new socket in the same conversation says it is back first, then the result, once, on its thread. */

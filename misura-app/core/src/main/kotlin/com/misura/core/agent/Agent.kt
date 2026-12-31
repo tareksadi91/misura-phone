@@ -134,7 +134,7 @@ private val ASK = ToolSpec("ask", "Ask the user a question, with up to 4 short c
         }
         put("required", JsonArray(listOf(JsonPrimitive("line"))))
     })
-private val DRAFT = ToolSpec(DRAFT_MESSAGE, "First route for messaging: draft directly by chat name, without contacts or notification lookups. The user sends with one tap. to = one person's name as the user says it; text = the exact message; app = the installed package when the user names a messaging app; Once it is sent you are told, and you carry on with anything left. Ends the turn.",
+internal val DRAFT = ToolSpec(DRAFT_MESSAGE, "First route for messaging: draft directly by chat name, without contacts or notification lookups. The user sends with one tap. to = one person's name as the user says it (never a group: a message to a group the user names goes through use_app with the goal: send exactly \"<text>\" to the group <its exact name>); text = the exact message; app = the installed package when the user names a messaging app; Once it is sent you are told, and you carry on with anything left. Ends the turn.",
     schema("to" to "string", "text" to "string", "app" to "string", required = listOf("to", "text")))
 private val DRAFT_APP = Regex("android|[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
 private val ANSWER = ToolSpec("answer", "Answer with line for an ordinary outcome, or lookup_id for a sourced web answer. The app displays the referenced answer and its sources. quiet = true only right after a message went out and nothing of the request is left: ends without a line. Ends the turn.", schema("line" to "string", "lookup_id" to "string", "quiet" to "boolean"))
@@ -1157,7 +1157,7 @@ internal fun missLine(d: Draft.NoChat, body: String, app: String?): String = qui
     app != null -> "Use use_app with $app and the goal: send exactly \"$body\" to ${d.to}. "
     d.reached.isNotEmpty() -> reachedLine(d, body)
     else -> "Use the app this conversation already showed them in; else the only messaging app installed; else ask the user which app, once, before any use_app run (never try one app after another). Then use use_app with that app and the goal: send exactly \"$body\" to ${d.to}. "
-} + "That one run finds the chat, opens it, types the words and stops for the user's go right before Send: no separate search first, never stop at a typed draft. It types only for exactly one candidate that is a person's chat (their name, or a name starting with it as whole words like Fipo for Fipo Wein, maybe with decoration after it; never a group). Several, none, or a run that did not finish: ask for the exact chat name${if (app == null) ", and which app if the user has not chosen one" else ""}. " +
+} + "That one run finds the chat, opens it, types the words and stops for the user's go right before Send: no separate search first, never stop at a typed draft. It types only for exactly one candidate: a chat named what the user said, or a name starting with it as whole words like Fipo for Fipo Wein, maybe with decoration after it. A person's name never sends into a group. Several, none, or a run that did not finish: ask for the exact chat name${if (app == null) ", and which app if the user has not chosen one" else ""}. " +
     "Reachable by quick reply now: ${d.known.take(10).joinToString().ifEmpty { "nobody" }} (newest first). Learned chat apps: ${d.apps.joinToString { (name, pkg) -> "$name = $pkg" }.ifEmpty { "none" }}"
 
 /** A tool result's prepared message: {"prepared": {"taskId": …}}. The task is the truth; the id only finds it. */

@@ -10,7 +10,7 @@ import android.view.View
 
 /**
  * What Bluetooth opens on the headset's button, also over the lock (debug manifest). Black, takes no touch, shows nothing and leaves once the
- * service is up. Only the Bluetooth stack may start it (the manifest's permission), and the service listens only through a connected headset.
+ * service is up (or at once when the click asks for an announced message). Only the Bluetooth stack may start it (the manifest's permission), and the service listens only through a connected headset.
  */
 class VoiceEntry : Activity() {
     private val main = Handler(Looper.getMainLooper())
@@ -21,6 +21,8 @@ class VoiceEntry : Activity() {
     }
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); go() }
     private fun go() {
+        // A click right after an announcement reads that message instead of opening a conversation.
+        if (Announcer.instance?.readPending() == true) { main.removeCallbacksAndMessages(null); main.postDelayed(::finish, 300); return }
         try { startForegroundService(Intent(this, VoiceService::class.java)) } catch (e: RuntimeException) { Log.w(VoiceService.TAG, "start refused ${e.javaClass.simpleName}") }
         main.removeCallbacksAndMessages(null); main.postDelayed(::finish, 2_500)
     }

@@ -271,8 +271,12 @@ object MisuraGraph {
         val listener = android.content.ComponentName(app, MisuraListener::class.java)
         MisuraListener.onConnection = { up -> if (up) media.connect(listener) else media.disconnect() }
         scope.launch { runCatching { widgets.current(System.currentTimeMillis(), java.time.ZoneId.systemDefault()) }; if (MisuraListener.instance != null) media.connect(listener) }
-        MisuraListener.onCaptured = { _, c ->
-            scope.launch { c.msgs.forEach { m -> runCatching { router.route(m, System.currentTimeMillis()) } } }
+        MisuraListener.onCaptured = { sbn, c ->
+            scope.launch {
+                // Every message is routed; only the newest one worth hearing is announced (a chat update can carry unseen older lines, Codex P2).
+                c.msgs.filter { m -> runCatching { router.route(m, System.currentTimeMillis()) }.getOrNull()?.let { com.misura.phone.voice.live.Announce.worthHearing(it, m) } == true }
+                    .maxByOrNull { it.sentAt }?.let { com.misura.phone.voice.live.Announce.hook?.invoke(sbn, it) }
+            }
         }
         refreshVoiceWords()
     }

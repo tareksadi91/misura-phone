@@ -4,9 +4,12 @@ import android.content.Context
 import android.service.notification.NotificationListenerService
 import android.util.Log
 import com.misura.core.inbox.Msg
+import com.misura.core.inbox.Teaser
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 
 /**
- * Says who a new message is from on the owner's headphones, music ducked, and holds it [WINDOW_MS] after the line ends: a click on the
+ * Says who a new message is from and what about ([write]: one model call that may also judge it not worth it) on the owner's headphones, music ducked, and holds it [WINDOW_MS] after the line ends: a click on the
  * headset's key in that time reads the message out the same way ([readPending]). No click, nothing more (owner, 30 Dec). The message is
  * read by speech synthesis alone, never put to a model that can act (Codex P1: someone else's words must not steer tools or approve a
  * held draft); replying is the next click, an ordinary conversation.
@@ -20,6 +23,9 @@ class Announcer(
     /** Android made this notification buzz or ring, by its key. */
     private val mayInterrupt: (String) -> Boolean,
     private val appName: (String) -> String,
+    /** The line for a message, or skip (core [com.misura.core.inbox.teaser]). */
+    private val write: suspend (Msg, String) -> Teaser,
+    private val scope: CoroutineScope,
     /** Says the line on headphones only, then tells whether it was heard to its end. */
     private val say: (String, (Boolean) -> Unit) -> Unit,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -28,7 +34,6 @@ class Announcer(
     private class Pending(val m: Msg, val until: Long)
     private var pending: Pending? = null
     private var lastAny = Long.MIN_VALUE / 2
-    private val lastIn = HashMap<String, Long>()
 
     @Synchronized fun heard(key: String, m: Msg) {
         val why = when {
@@ -36,14 +41,18 @@ class Announcer(
             busy() -> "busy"
             !mayInterrupt(key) -> "silent"
             clock() - lastAny < QUIET_MS -> "too soon"
-            clock() - (lastIn[m.conversationKey] ?: Long.MIN_VALUE / 2) < SAME_CHAT_MS -> "same chat"
             else -> null
         }
         if (why != null) { log("announce skipped: $why"); return }
-        val now = clock(); lastAny = now; lastIn[m.conversationKey] = now
+        lastAny = clock() // taken now: a second message while the line is written waits its turn
         val app = appName(m.app)
-        log("announce ${m.sender.length + app.length} chars")
-        say(line(m.sender, app)) { said -> synchronized(this) { if (said) pending = Pending(m, clock() + WINDOW_MS) }; log("announce said=$said") }
+        scope.launch {
+            val t = write(m, app)
+            if (t !is Teaser.Say) { log("announce skipped: not worth it"); return@launch }
+            if (busy()) { log("announce skipped: busy"); return@launch } // a conversation or a route began while it was written
+            log("announce ${t.line.length} chars")
+            say(t.line.let { if (it.last() in ".!?…") it else "$it." } + " $ASK") { said -> synchronized(this@Announcer) { if (said) pending = Pending(m, clock() + WINDOW_MS) }; log("announce said=$said") }
+        }
     }
 
     /** A click: reads the message announced last if its window is still open (taken once) and says so; false = an ordinary click. */
@@ -57,12 +66,11 @@ class Announcer(
     companion object {
         const val WINDOW_MS = 6_000L
         const val QUIET_MS = 20_000L
-        const val SAME_CHAT_MS = 120_000L
         /** Longer is cut with a pointer to the phone: speech synthesis has 8 s, and a long read in the ears is not what a glance is. */
         private const val MAX_TEXT = 400
         @Volatile var instance: Announcer? = null
 
-        fun line(sender: String, app: String) = "$sender on $app. Press to hear it."
+        const val ASK = "Press to hear it."
 
         fun readback(m: Msg) = "${m.sender} wrote: " + (if (m.text.length <= MAX_TEXT) m.text else m.text.take(MAX_TEXT).substringBeforeLast(' ') + "… The rest is on your phone.")
 
@@ -73,6 +81,8 @@ class Announcer(
                 busy = { VoiceWork.running || com.misura.phone.nav.PocketGuide.instance?.navigating == true },
                 mayInterrupt = { key -> mayInterrupt(key) },
                 appName = { pkg -> runCatching { app.packageManager.run { getApplicationLabel(getApplicationInfo(pkg, 0)).toString() } }.getOrDefault("a chat app") },
+                write = { m, name -> com.misura.core.inbox.teaser(com.misura.phone.MisuraGraph.sideBrain, m, name) { Log.i("MisuraVoice", it) } },
+                scope = com.misura.phone.MisuraGraph.scope,
                 say = { line, done ->
                     // Foreground while it speaks: Android gives audio only to apps on screen or with a foreground service.
                     // ponytail: counted with routine runs; its own count if a third user turns up.
@@ -95,8 +105,8 @@ class Announcer(
             val r = NotificationListenerService.Ranking()
             val l = com.misura.phone.notify.MisuraListener.instance ?: return false
             if (runCatching { l.currentRanking?.getRanking(key, r) }.getOrNull() != true) return false
-            val posted = runCatching { l.activeNotifications.firstOrNull { it.key == key }?.postTime }.getOrNull() ?: return false
-            return r.lastAudiblyAlertedMillis >= posted - 1_000
+            // Ever, not at this post: a chat app updates its notification in place and buzzes only once (Telegram's second message, 31 Dec).
+            return r.lastAudiblyAlertedMillis > 0
         }
     }
 }

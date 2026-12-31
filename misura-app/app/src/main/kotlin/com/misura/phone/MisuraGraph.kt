@@ -37,6 +37,8 @@ object MisuraGraph {
     lateinit var inbox: RoomInboxStore; private set
     lateinit var sessions: RoomSessionStore; private set
     lateinit var tripFacts: com.misura.phone.store.RoomTripFactStore; private set
+    /** The configured main model for one-off reads outside any turn (trip facts, the line announcing a message). */
+    lateinit var sideBrain: com.misura.core.agent.Brain; private set
     /** Home's habit widgets (18 Dec): store, listened time, covers. */
     lateinit var widgets: com.misura.phone.widget.Widgets; private set
     /** The owner's own Spotify login (personal Web API use, owner 21 Dec); the tool is offered only while connected. */
@@ -251,10 +253,11 @@ object MisuraGraph {
         // Trip facts (16 Dec): a trip app's notification naming a calendar trip gets one model read, on the configured main model, outside any turn.
         tripFacts = RoomTripFactStore(db)
         val tripCalendar = com.misura.phone.nextup.NextUpCalendar(app)
-        val tripBrain = object : com.misura.core.agent.Brain {
+        sideBrain = object : com.misura.core.agent.Brain {
             override suspend fun next(system: String, turns: List<com.misura.core.agent.Turn>, tools: List<com.misura.core.agent.ToolSpec>) =
                 kotlinx.coroutines.withContext(routes.capture()) { ConfiguredBrain.next(system, turns, tools) }
         }
+        val tripBrain = sideBrain
         val tripFeed = com.misura.phone.nextup.TripFactFeed(com.misura.core.nextup.TripFactReader(tripBrain, tripCalendar::events, tripFacts, System::currentTimeMillis,
             log = { if (BuildConfig.DEBUG || BuildConfig.DIAGNOSTICS) android.util.Log.i("MisuraAgent", it) }), scope)
         MisuraListener.onShown = tripFeed::posted

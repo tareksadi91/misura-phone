@@ -1,6 +1,5 @@
 package com.misura.phone.voice.live
 
-import android.app.NotificationManager
 import android.content.Context
 import android.service.notification.NotificationListenerService
 import android.util.Log
@@ -18,7 +17,7 @@ class Announcer(
     private val on: () -> Boolean,
     /** A conversation or a guided route is on. */
     private val busy: () -> Boolean,
-    /** Android lets this notification make a sound now (not silent, not held back by Do Not Disturb), by its key. */
+    /** Android made this notification buzz or ring, by its key. */
     private val mayInterrupt: (String) -> Boolean,
     private val appName: (String) -> String,
     /** Says the line on headphones only, then tells whether it was heard to its end. */
@@ -88,11 +87,16 @@ class Announcer(
             Announce.hook = { sbn, m -> a.heard(sbn.key, m) }
         }
 
+        /**
+         * Android made it buzz or ring (Codex re-check: a muted chat posts silently on a channel that may make sound, so importance and Do Not
+         * Disturb alone let it through). What the owner feels in the pocket is what gets announced; a phone on full silent announces nothing.
+         */
         private fun mayInterrupt(key: String): Boolean {
             val r = NotificationListenerService.Ranking()
             val l = com.misura.phone.notify.MisuraListener.instance ?: return false
             if (runCatching { l.currentRanking?.getRanking(key, r) }.getOrNull() != true) return false
-            return r.matchesInterruptionFilter() && r.importance >= NotificationManager.IMPORTANCE_DEFAULT
+            val posted = runCatching { l.activeNotifications.firstOrNull { it.key == key }?.postTime }.getOrNull() ?: return false
+            return r.lastAudiblyAlertedMillis >= posted - 1_000
         }
     }
 }

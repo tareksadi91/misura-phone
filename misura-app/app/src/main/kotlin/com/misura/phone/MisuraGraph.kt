@@ -271,8 +271,9 @@ object MisuraGraph {
         val listener = android.content.ComponentName(app, MisuraListener::class.java)
         MisuraListener.onConnection = { up -> if (up) media.connect(listener) else media.disconnect() }
         scope.launch { runCatching { widgets.current(System.currentTimeMillis(), java.time.ZoneId.systemDefault()) }; if (MisuraListener.instance != null) media.connect(listener) }
-        MisuraListener.onCaptured = { _, c ->
-            scope.launch { c.msgs.forEach { m -> runCatching { router.route(m, System.currentTimeMillis()) } } }
+        MisuraListener.onCaptured = { sbn, c ->
+            scope.launch { c.msgs.forEach { m -> runCatching { router.route(m, System.currentTimeMillis()) }.getOrNull()
+                ?.let { r -> if (com.misura.phone.voice.live.Announce.worthHearing(r, m)) com.misura.phone.voice.live.Announce.hook?.invoke(sbn, m) } } }
         }
         refreshVoiceWords()
     }

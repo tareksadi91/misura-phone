@@ -188,6 +188,14 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                     var chosen by remember { mutableStateOf(com.misura.phone.hidden.SideKey.double(activity)) }
                     SideKeyGroup(kept, chosen) { chosen = it; com.misura.phone.hidden.SideKey.setDouble(activity, it) }
                 }
+                // Headphone voice is in debug builds only (as "Headphone conversations"); the announcer comes with it (30 Dec).
+                if (headphonesShown) {
+                    var announce by remember { mutableStateOf(com.misura.phone.voice.live.Announce.on(activity)) }
+                    Group("Headphones", note = if (announce) "Misura says who a message is from. Press the AI key on your headphones to hear it."
+                        else "Misura can tell you about new messages on your headphones.") {
+                        SwitchRow("Announce notifications", announce) { on -> com.misura.phone.voice.live.Announce.set(activity, on); announce = on }
+                    }
+                }
                 Group("Setup") {
                     SRow("Apps and notifications", chevron = true, onClick = { page = Page.APPS })
                     SRow("Phone access", value = if (phoneMissing == 0) "All on" else "${phoneRequired - phoneMissing} of $phoneRequired", chevron = true, onClick = { page = Page.PHONE })

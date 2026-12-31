@@ -31,7 +31,7 @@ import java.util.concurrent.TimeUnit
  * navigation-guidance usage, so a running conversation pauses for it and comes back (VoiceService).
  */
 class NavVoice(private val app: Context) {
-    private class Line(val epoch: Int, val waiting: Int, val text: String, val headphonesOnly: Boolean, val seq: Int)
+    private class Line(val epoch: Int, val waiting: Int, val text: String, val headphonesOnly: Boolean, val seq: Int, val done: (Boolean) -> Unit)
     private val lines = Channel<Line>(Channel.CONFLATED)
     /** Moves on with every [clear]: a line from an older epoch is never started, and one playing stops (Codex P1: no turn after stop). */
     @Volatile private var epoch = 0
@@ -44,16 +44,20 @@ class NavVoice(private val app: Context) {
     private var tts: TextToSpeech? = null
     private val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
 
-    init { CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { for (l in lines) if (l.epoch == epoch && l.waiting == waiting) runCatching { speak(l.epoch, l.waiting, l.text, l.headphonesOnly, l.seq) }.onFailure { Log.i(TAG, "speak failed ${it.javaClass.simpleName}") } } }
+    init { CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { for (l in lines) l.done(l.epoch == epoch && l.waiting == waiting && runCatching { speak(l.epoch, l.waiting, l.text, l.headphonesOnly, l.seq) }.onFailure { Log.i(TAG, "speak failed ${it.javaClass.simpleName}") }.getOrDefault(false)) } }
 
-    /** [headphonesOnly]: said in Misura's voice on connected headphones, else not at all (never the phone's speaker or its own voice). */
-    fun say(line: String, headphonesOnly: Boolean = false) = synchronized(this) {
+    /**
+     * [headphonesOnly]: said in Misura's voice on connected headphones, else not at all (never the phone's speaker or its own voice).
+     * [done] hears whether the line was said to its end (false: dropped, refused, cut off by a turn or a conversation).
+     */
+    fun say(line: String, headphonesOnly: Boolean = false, done: (Boolean) -> Unit = {}) = synchronized(this) {
         // Only navigation lines count for [dropWaiting]; the end-of-conversation line is not a turn (Codex re-check 2).
         // Conflation covers the channel, not a line already waiting on synthesis. Retire that one too;
         // playback checks only epoch, so a line that has started sounding still finishes.
-        if (headphonesOnly && handed != started) return@synchronized
-        val n = if (headphonesOnly) 0 else { waiting++; inFlight?.cancel(); ++handed }
-        lines.trySend(Line(epoch, waiting, line, headphonesOnly, n))
+        if (headphonesOnly && handed != started) { done(false); return@synchronized }
+        val n = if (headphonesOnly) handed else { waiting++; inFlight?.cancel(); ++handed }
+        // ponytail: a line the conflated channel replaces before it starts is never told (its caller only acts on true).
+        lines.trySend(Line(epoch, waiting, line, headphonesOnly, n, done))
         Unit
     }
     /** The last navigation line handed in, and the last one that started to sound: different = the newest was not heard yet. */
@@ -68,25 +72,29 @@ class NavVoice(private val app: Context) {
     /** Drops what waits and stops what plays. */
     fun clear() = synchronized(this) { epoch++; waiting++; inFlight?.cancel(); started = handed; tts?.stop(); Unit }
 
-    private suspend fun speak(e: Int, w: Int, line: String, headphonesOnly: Boolean, seq: Int) {
-        val current = { e == epoch && w == waiting && !(headphonesOnly && com.misura.phone.voice.live.VoiceWork.running) }
+    private suspend fun speak(e: Int, w: Int, line: String, headphonesOnly: Boolean, seq: Int): Boolean {
+        // A headphones-only line gives way to a conversation and to a navigation turn handed in after it ([seq] = the turns handed then).
+        val mine = { !(headphonesOnly && (com.misura.phone.voice.live.VoiceWork.running || handed != seq)) }
+        val current = { e == epoch && w == waiting && mine() }
         val pcm = com.misura.phone.MisuraGraph.openAiVoiceKey()?.let { key -> openAi(key, line, current) }
         // Checked again after the speech came back: a reroute or a stop while it was made drops it (Codex P2).
-        if (e != epoch || w != waiting) return
-        // A headphones-only line is stale once a conversation is on (a click while it was made, Codex P2).
-        if (headphonesOnly && com.misura.phone.voice.live.VoiceWork.running) return
-        val ears = if (headphonesOnly) headphones() ?: run { Log.i(TAG, "not said: no headphones"); return }  else null
-        if (headphonesOnly && pcm == null) { Log.i(TAG, "not said: no voice"); return }
+        if (e != epoch || w != waiting) return false
+        // A headphones-only line is stale once a conversation or a turn is on (a click while it was made, Codex P2).
+        if (!mine()) return false
+        val ears = if (headphonesOnly) headphones() ?: run { Log.i(TAG, "not said: no headphones"); return false }  else null
+        if (headphonesOnly && pcm == null) { Log.i(TAG, "not said: no voice"); return false }
         val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).setAudioAttributes(attrs).build()
         // A line only for headphones is private and optional: not said when Android refuses the audio (a call, another app's exclusive turn).
-        if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED && headphonesOnly) { Log.i(TAG, "not said: audio refused"); return }
+        if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED && headphonesOnly) { Log.i(TAG, "not said: audio refused"); return false }
         try {
             if (pcm != null) {
                 // The last checks right before sound: a reroute, a stop or a new conversation meanwhile drops it (Codex re-check).
-                if (e != epoch || w != waiting || (headphonesOnly && com.misura.phone.voice.live.VoiceWork.running)) return
-                sounding(seq); play(e, pcm, ears) { !(headphonesOnly && com.misura.phone.voice.live.VoiceWork.running) }
+                if (e != epoch || w != waiting || !mine()) return false
+                if (!headphonesOnly) sounding(seq); play(e, pcm, ears, mine)
             } else phoneVoice(e, w, line, seq)
-            Log.i(TAG, "${if (e == epoch) "said" else "cut off"} ${line.length} chars (${if (pcm != null) "Misura's voice" else "phone voice"})")
+            val said = e == epoch && mine()
+            Log.i(TAG, "${if (said) "said" else "cut off"} ${line.length} chars (${if (pcm != null) "Misura's voice" else "phone voice"})")
+            return said
         } finally { audio.abandonAudioFocusRequest(focus) }
     }
 

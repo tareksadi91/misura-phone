@@ -34,7 +34,7 @@ class PocketGuide(private val app: Application) : Guide {
     private var gen = 0
     private val voice by lazy { NavVoice(app) }
     private var narrator: TurnNarrator? = null
-    private var going: String? = null
+    @Volatile private var going: String? = null
     private var mode = "walking"
     private var last: com.google.android.libraries.mapsplatform.turnbyturn.model.NavInfo? = null
     private val arrived = Navigator.ArrivalListener { e: ArrivalEvent ->
@@ -132,7 +132,10 @@ class PocketGuide(private val app: Application) : Guide {
     fun say(line: String) = voice.say(line)
 
     /** One line on the headphones only (never the phone's speaker), ducking whatever plays there. */
-    fun sayOnHeadphones(line: String) = voice.say(line, headphonesOnly = true)
+    fun sayOnHeadphones(line: String, done: (Boolean) -> Unit = {}) = voice.say(line, headphonesOnly = true, done = done)
+
+    /** A route is being guided: its turns come first. */
+    val navigating get() = going != null
 
     /** Debug: puts the SDK's own position at [lat],[lng] (emulator), returning why not when there is no Navigator. */
     suspend fun simulateAt(lat: Double, lng: Double): String? = withContext(Dispatchers.Main) {
@@ -176,6 +179,7 @@ class PocketGuideInit : ContentProvider() {
     override fun onCreate(): Boolean {
         val app = context?.applicationContext as? Application ?: return false
         Guides.engine = PocketGuide(app).also { PocketGuide.instance = it }
+        com.misura.phone.voice.live.Announcer.install(app)
         return true
     }
     override fun query(u: Uri, p: Array<out String>?, s: String?, a: Array<out String>?, o: String?) = null
